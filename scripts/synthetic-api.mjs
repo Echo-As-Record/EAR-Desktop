@@ -18,16 +18,16 @@ export function createSyntheticApi(tls, beforeRequest) {
     event_start: at(offset, hour, minute).toISOString(),
     event_end: new Date(at(offset, hour, minute).getTime() + duration * 60000).toISOString(),
   })
-  const firstText = '先把一周的记录按日期整理，右侧按时间逐条阅读。需要核对时，可以从笔记回到原始转写。'
+  const firstText = '先把一周的记录按日期整理，右侧按时间逐条阅读。需要核对时，可以在同一天切换到分析笔记。'
   const summaryMarkdown = [
     '# 桌面端开发讨论', '', '本轮先交付 **按日阅读** 和分析笔记。', '',
-    '- 左侧按周选择日期。', '- 笔记保留对应的原始转写。', '',
+    '- 左侧按周选择日期。', '- 分别核对分析笔记和录音转写中的时间范围。', '',
     '~~~sh', 'npm run typecheck', '~~~',
   ].join('\n')
   const notes = [
     row('artifact', summary, { body_md: summaryMarkdown, evidence_ids: [first] }, 0, 9, 15, 29),
     row('artifact', laterNote, {
-      body_md: '# 发布前检查\n\n复查选日、切换视图和证据回查，再交给团队验收。',
+      body_md: '# 发布前检查\n\n复查选日、切换视图和滚动加载，再交给团队验收。',
       evidence_ids: [second],
     }, 0, 14, 10, 22),
     row('artifact', oldNote, { body_md: '# 上一周的笔记', evidence_ids: [] }, -7 - ((today.getDay() + 6) % 7), 10, 20),

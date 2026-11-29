@@ -8,7 +8,7 @@
 |---|---|
 | 检查授权 | 已有 `GET /v1/me`。在预设的云端 API 核对普通用户令牌与账号。 |
 | 读取逐句转写 | 已有 `GET /v1/records/transcript_segment`。按所选本地自然日的 UTC 边界查询，沿用服务端时间顺序和游标，每页请求 20 条。 |
-| 读取活动和分析结果 | 通过 `GET /v1/records/artifact` 读取分析产物，将 `payload.body_md` 渲染为 Markdown。正文中的链接只显示文字，图片和原始 HTML 不加载。`payload.evidence_ids` 中能读取为 `transcript_segment` 的引用可展开为原始转写。 |
+| 读取活动和分析结果 | 通过 `GET /v1/records/artifact` 读取分析产物，将 `payload.body_md` 渲染为 Markdown。正文中的链接只显示文字，图片和原始 HTML 不加载。 |
 | 周历覆盖 | `GET /v1/week-coverage` 按所选周查询五分钟覆盖格。桌面周历只显示当前云端返回的来源时间线覆盖，选日与结果浏览在覆盖不可读取时仍可用。 |
 | 查看单条证据 | 已有 `GET /v1/records/{type}/{id}`，可选版本号。访问仍受云端权限约束。 |
 | 查看每段录音的处理中、失败和完成状态 | 待约定云端可查询的任务状态接口，以及手机会话、上传分段、入库记录和分析产物之间的关联。仅凭查询不到转写，无法区分尚未生成、失败和没有权限。 |

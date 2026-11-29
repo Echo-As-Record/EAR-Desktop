@@ -36,67 +36,40 @@ async function read<T>(operation: Promise<Result<T>>): Promise<Result<T>> {
   }
 }
 
-function RecordTime({ item }: { item: EarRecord }) {
-  if (!item.start) return null
-  const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
-  const start = new Date(item.start)
-  const end = item.end ? new Date(item.end) : null
-  return <time dateTime={item.start}>
-    {end ? formatter.formatRange(start, end) : formatter.format(start)}
-  </time>
-}
-
-function Summary({ item }: { item: EarRecord }) {
-  const [evidence, setEvidence] = useState<EarRecord | null>(null)
-  const [error, setError] = useState<Failure | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  async function openEvidence(id: string) {
-    setLoading(true)
-    setEvidence(null)
-    setError(null)
-    const result = await read(timeline.transcript(id))
-    if (result.ok) setEvidence(result.value)
-    else setError(result.error)
-    setLoading(false)
-  }
-
-  return <article>
-    <RecordTime item={item} />
-    <div className="analysis-markdown">
-      <Markdown
-        skipHtml
-        disallowedElements={['a', 'img']}
-        unwrapDisallowed
-        components={{
-          h1: ({ children }) => <h3>{children}</h3>,
-          h2: ({ children }) => <h4>{children}</h4>,
-          h3: ({ children }) => <h5>{children}</h5>,
-          h4: ({ children }) => <h6>{children}</h6>,
-        }}
-      >
-        {item.text}
-      </Markdown>
-    </div>
-    {item.evidenceIds.length > 0 && <details>
-      <summary>原始证据（{item.evidenceIds.length}）</summary>
-      <ul className="evidence-links">
-        {item.evidenceIds.map((id, index) =>
-          <li key={id}><button type="button" disabled={loading} onClick={() => void openEvidence(id)}>
-            查看证据 {index + 1} 的转写
-          </button></li>)}
-      </ul>
-      {loading && <p role="status">正在读取证据…</p>}
-      {error && <p role="alert">{error === 'not_found' ? '该引用没有可查看的转写。' : message[error]}</p>}
-      {evidence && <blockquote><RecordTime item={evidence} /><p className="record-text">{evidence.text}</p></blockquote>}
-    </details>}
-  </article>
+function AnalysisNote({ text }: { text: string }) {
+  return <div className="analysis-markdown">
+    <Markdown
+      skipHtml
+      disallowedElements={['a', 'img']}
+      unwrapDisallowed
+      components={{
+        h1: ({ children }) => <h3>{children}</h3>,
+        h2: ({ children }) => <h4>{children}</h4>,
+        h3: ({ children }) => <h5>{children}</h5>,
+        h4: ({ children }) => <h6>{children}</h6>,
+      }}
+    >
+      {text}
+    </Markdown>
+  </div>
 }
 
 const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
 const shortDate = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
 const fullDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' })
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const headingDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+const headingWeekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' })
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
+
+function TimelineTime({ item }: { item: EarRecord }) {
+  const first = item.start ?? item.end
+  if (!first) return <span className="timeline-time">未记录</span>
+  const last = item.end === first ? null : item.end
+  return <span className="timeline-time">
+    <time dateTime={first}>{clock.format(new Date(first))}</time>
+    {last && <>–<time dateTime={last}>{clock.format(new Date(last))}</time></>}
+  </span>
+}
 
 function CoverageBar({ track, index }: { track: CoverageTrack; index: number }) {
   const bits = track.days[index]
@@ -117,6 +90,7 @@ function DayFeed({ kind, range, date, refreshRevision }: {
   const [page, setPage] = useState<EarPage>({ items: [], nextCursor: null })
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<{ reason: Failure; cursor: string | null } | null>(null)
+  const scrollArea = useRef<HTMLDivElement>(null)
   const sentinel = useRef<HTMLDivElement>(null)
   const request = useRef({ id: 0, pending: false })
   const loadedCursors = useRef(new Set<string>())
@@ -161,13 +135,14 @@ function DayFeed({ kind, range, date, refreshRevision }: {
   }, [load, refreshRevision])
 
   useEffect(() => {
+    const root = scrollArea.current
     const target = sentinel.current
     const cursor = page.nextCursor
-    if (loading || error || cursor === null || !target) return
+    if (loading || error || cursor === null || !root || !target) return
     let active = true
     const observer = new IntersectionObserver(entries => {
       if (active && entries.some(entry => entry.isIntersecting)) void load(cursor)
-    })
+    }, { root })
     observer.observe(target)
     return () => {
       active = false
@@ -181,29 +156,31 @@ function DayFeed({ kind, range, date, refreshRevision }: {
   </div>
 
   return <section className="reader" aria-labelledby="reading-date" aria-busy={loading}>
-    <header className="reader-heading"><h2 id="reading-date">{fullDate.format(date)}</h2></header>
-    {error?.cursor === null && retry}
-    {loading && !page.items.length && <p className="reader-state muted" role="status">正在加载…</p>}
-    {!loading && !error && !page.items.length && <p className="reader-state muted">
-      {kind === 'artifact' ? '当天没有可查看的分析笔记。' : '当天没有可查看的录音转写。'}
-    </p>}
-    <ol className="timeline">
-      {page.items.map(item => <li className="timeline-entry" key={item.id}>
-        <div className="timeline-marker">
-          {item.start ? <time dateTime={item.start}>{clock.format(new Date(item.start))}</time> : <span>未记录</span>}
-        </div>
-        <div className="timeline-body">
-          {kind === 'artifact' ? <Summary item={item} /> :
-            <article>
-              <RecordTime item={item} />
-              <p className="record-text">{item.text}</p>
-            </article>}
-        </div>
-      </li>)}
-    </ol>
-    {error && error.cursor !== null && retry}
-    {loading && page.items.length > 0 && <p className="reader-state muted" role="status">正在读取记录…</p>}
-    {page.nextCursor !== null && <div ref={sentinel} className="feed-end" aria-hidden="true" />}
+    <header className="reader-heading">
+      <h2 id="reading-date"><span>{headingDate.format(date)}</span>{' '}
+        <span className="reader-weekday">{headingWeekday.format(date)}</span></h2>
+    </header>
+    <div className="reader-scroll" ref={scrollArea} tabIndex={0} role="region" aria-label="当天记录">
+      {error?.cursor === null && retry}
+      {loading && !page.items.length && <p className="reader-state muted" role="status">正在加载…</p>}
+      {!loading && !error && !page.items.length && <p className="reader-state muted">
+        {kind === 'artifact' ? '当天没有可查看的分析笔记。' : '当天没有可查看的录音转写。'}
+      </p>}
+      <ol className="timeline">
+        {page.items.map(item => <li className="timeline-entry" key={item.id}>
+          <div className="timeline-axis" aria-hidden="true">
+            <span className="timeline-node"><Icon name={kind === 'artifact' ? 'notebook' : 'mic'} /></span>
+          </div>
+          <article className="timeline-body">
+            <TimelineTime item={item} />
+            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <p className="record-text">{item.text}</p>}
+          </article>
+        </li>)}
+      </ol>
+      {error && error.cursor !== null && retry}
+      {loading && page.items.length > 0 && <p className="reader-state muted" role="status">正在读取记录…</p>}
+      {page.nextCursor !== null && <div ref={sentinel} className="feed-end" aria-hidden="true" />}
+    </div>
   </section>
 }
 
