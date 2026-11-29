@@ -10,6 +10,7 @@ import { EarSession, connectionOrigin } from './ear-api.js'
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
 const sessions = new Map<number, EarSession>()
+const offlinePreview = process.argv.includes('--ear-offline-preview')
 
 function readCloudOrigin(key: string): string | null {
   try {
@@ -54,7 +55,7 @@ ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) =>
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
   const window = new BrowserWindow({
-    title: 'EAR Desktop',
+    title: offlinePreview ? 'EAR Desktop · 离线预览' : 'EAR Desktop',
     width: Math.min(1280, workArea.width),
     height: Math.min(820, workArea.height),
     minWidth: Math.min(400, workArea.width),
@@ -70,26 +71,29 @@ function openWindow(): void {
 
   const contents = window.webContents
   contents.session.setPermissionCheckHandler((sender, permission, _origin, details) =>
-    process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
+    !offlinePreview && process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
     && details.requestingUrl === rendererUrl && details.mediaType === 'audio')
   contents.session.setPermissionRequestHandler((sender, permission, resolve, details) => {
-    resolve(process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
+    resolve(!offlinePreview && process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
       && details.requestingUrl === rendererUrl && 'mediaTypes' in details
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
   })
-  const contentsId = contents.id
-  const session = new EarSession(cloudOrigin, fetch, () => {
-    if (!window.webContents.isDestroyed()) window.webContents.send(channels.sessionExpired)
-  })
-  sessions.set(contentsId, session)
-  window.webContents.once('destroyed', () => {
-    session.disconnect()
-    sessions.delete(contentsId)
-    void recordings?.finish(contentsId).catch(() => {})
-  })
+  if (!offlinePreview) {
+    const contentsId = contents.id
+    const session = new EarSession(cloudOrigin, fetch, () => {
+      if (!window.webContents.isDestroyed()) window.webContents.send(channels.sessionExpired)
+    })
+    sessions.set(contentsId, session)
+    window.webContents.once('destroyed', () => {
+      session.disconnect()
+      sessions.delete(contentsId)
+      void recordings?.finish(contentsId).catch(() => {})
+    })
+  }
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
-  void window.loadFile(renderer).catch(() => {
+  const options = offlinePreview ? { query: { mode: 'offline-preview' } } : undefined
+  void window.loadFile(renderer, options).catch(() => {
     console.error('EAR Desktop could not load its local interface.')
     app.quit()
   })

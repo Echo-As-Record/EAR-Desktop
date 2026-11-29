@@ -10,12 +10,14 @@
   },
   "scripts": {
     "dev": "npm run build && electron .",
+    "preview:offline": "npm run build && electron . --ear-offline-preview",
     "start": "electron .",
     "package:mac-preview": "node scripts/package-macos-preview.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json",
     "build": "tsc -p tsconfig.main.json && vite build && node scripts/write-cloud-config.mjs"
   },
   "dependencies": {
+    "@vscode/codicons": "0.0.46-24",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0"

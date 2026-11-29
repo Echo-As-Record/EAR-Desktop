@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import workletUrl from './recording-worklet.js?url&no-inline'
-import { maxSamples, sampleRate, type RecordingBridge, type RecordingList } from '../shared/recording.js'
+import { maxSamples, sampleRate, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
+import { Icon } from './icon.js'
+import { offlinePreview, previewRecordings } from './offline-preview.js'
 
 declare global {
   interface Window { earRecording: RecordingBridge }
@@ -86,6 +88,22 @@ async function capture(onEnded: () => void) {
   }
 }
 
+function simulateCapture(save: (item: LocalRecording) => void) {
+  const startedAt = new Date().toISOString()
+  const start = performance.now()
+  return {
+    readWaveform() {
+      const phase = (performance.now() - start) / 160
+      return Array.from({ length: waveBars }, (_, index) =>
+        0.1 + Math.abs(Math.sin(index * 0.43 - phase) * Math.cos(index * 0.19 + phase)) * 0.85)
+    },
+    async stop(onMicrophoneClosed: () => void) {
+      save({ id: crypto.randomUUID(), startedAt, durationMs: Math.round(performance.now() - start), state: 'saved' })
+      onMicrophoneClosed()
+    },
+  }
+}
+
 function displayDuration(seconds: number): string {
   return [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, '0')).join(':')
 }
@@ -101,6 +119,7 @@ function detail(error: unknown, fallback: string): string {
 }
 
 const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机已保存', uploaded: '已上传' }
+const previewStateLabel = { incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
 export function RecordingPanel({ visible, onRecording }: { visible: boolean; onRecording: (recording: boolean) => void }) {
@@ -111,9 +130,15 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
   const [error, setError] = useState<string | null>(null)
   const [uploading, setUploading] = useState<string | null>(null)
   const [token, setToken] = useState('')
+  const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
 
   async function refresh() {
+    if (offlinePreview) {
+      demoItems.current ??= previewRecordings()
+      setList({ available: true, uploadConfigured: false, deviceId: '', items: demoItems.current })
+      return
+    }
     try { setList(await window.earRecording.list()) }
     catch { setError('无法读取本机录音目录。') }
   }
@@ -140,7 +165,9 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
     setElapsed(0)
     setWaveform([])
     try {
-      current.current = await capture(() => { void stop() })
+      current.current = offlinePreview
+        ? simulateCapture(item => { demoItems.current = [item, ...(demoItems.current ?? [])] })
+        : await capture(() => { void stop() })
       setPhase('recording')
       onRecording(true)
     } catch (cause) {
@@ -164,6 +191,11 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
   }
 
   async function upload(id: string) {
+    if (offlinePreview) {
+      demoItems.current = demoItems.current?.map(item => item.id === id ? { ...item, state: 'uploaded' } : item) ?? null
+      await refresh()
+      return
+    }
     setError(null)
     setUploading(id)
     try { await window.earRecording.upload(id, token) }
@@ -176,20 +208,28 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
 
   return <section id="recording-panel" className="recording-panel" hidden={!visible} aria-labelledby="recording-heading">
     <div className="recording-inner">
-      <h2 id="recording-heading" tabIndex={-1}>桌面麦克风</h2>
-      <p className="muted">系统默认麦克风</p>
+      <div className="recording-device">
+        <span className="recorder-icon"><Icon name="mic-filled" /></span>
+        <div>
+          <h2 id="recording-heading" tabIndex={-1}>桌面麦克风</h2>
+          <p className="muted">{offlinePreview ? '模拟麦克风' : '系统默认麦克风'}</p>
+        </div>
+      </div>
       {list?.available && <div className="recording-card">
         <div className="recording-heading">
           <div>
             <p className={phase === 'recording' ? 'recording-status' : 'muted'}>
-              {phase === 'recording' ? '正在录音' : phase === 'saving' ? '正在保存录音' : '麦克风录音'}
+              {phase === 'recording' ? (offlinePreview ? '模拟录音中' : '正在录音')
+                : phase === 'saving' ? '正在保存录音' : '麦克风录音'}
             </p>
             {phase === 'recording' && <p className="recording-elapsed">{displayDuration(elapsed)}</p>}
           </div>
-          <button type="button" className={phase === 'recording' ? 'recording-stop' : 'primary'}
+          <button type="button" className="recording-action" data-capturing={phase === 'recording'}
             disabled={phase === 'starting' || phase === 'saving'}
             onClick={() => phase === 'recording' ? void stop() : void start()}>
-            {phase === 'recording' ? '停止录音' : phase === 'starting' ? '正在启动…' : phase === 'saving' ? '正在保存…' : '开始录音'}
+            <span className="recording-action-icon"><Icon name={phase === 'recording' ? 'primitive-square' : 'record-small'} /></span>
+            <span>{phase === 'recording' ? '停止录音' : phase === 'starting' ? '正在启动…'
+              : phase === 'saving' ? '正在保存…' : offlinePreview ? '模拟录音' : '开始录音'}</span>
           </button>
         </div>
         {phase === 'recording' && <svg className="recording-wave" viewBox="0 0 360 36" preserveAspectRatio="none" aria-hidden="true">
@@ -202,7 +242,8 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
       {error && <p className="error recording-message" role="alert">{error}</p>}
       {list && !list.available && <p className="muted recording-message">录音目前支持 macOS。</p>}
       {list?.available && <>
-        {list.uploadConfigured ? <div className="recording-auth">
+        {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
+          : list.uploadConfigured ? <div className="recording-auth">
           <label htmlFor="upload-token">上传令牌</label>
           <input id="upload-token" type="password" value={token} autoComplete="off" spellCheck={false}
             onChange={event => setToken(event.target.value)} />
@@ -217,10 +258,10 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
               {item.durationMs > 0 && <span className="recording-length">{displayDuration(Math.floor(item.durationMs / 1000))}</span>}
             </div>
             <div className="recording-controls">
-              <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{stateLabel[item.state]}</span>
-              {item.state === 'saved' && list.uploadConfigured && <button type="button" className="primary"
-                disabled={uploading !== null || !token.trim()} onClick={() => void upload(item.id)}>
-                {uploading === item.id ? '上传中…' : '上传'}
+              <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
+              {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
+                disabled={uploading !== null || (!offlinePreview && !token.trim())} onClick={() => void upload(item.id)}>
+                {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
               </button>}
             </div>
           </li>)}
