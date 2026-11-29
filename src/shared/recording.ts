@@ -18,6 +18,7 @@ export interface LocalRecording {
 
 export interface RecordingList {
   available: boolean
+  encoderMissing?: boolean
   uploadConfigured: boolean
   deviceId: string
   items: LocalRecording[]

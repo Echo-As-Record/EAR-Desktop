@@ -1,14 +1,12 @@
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   appendFileSync, mkdirSync, openAsBlob, openSync, closeSync, readFileSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { maxSamples, sampleRate, type LocalRecording, type RecordingList } from '../shared/recording.js'
 
-const run = promisify(execFile)
+import { recordingEncoder } from './recording-encoder.js'
 const captureId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const audioName = 'segment_0001.m4a'
 
@@ -32,10 +30,15 @@ function wavHeader(bytes: number): Buffer {
 export class Recordings {
   private active: { owner: number; recording: LocalRecording; bytes: number } | null = null
   private readonly uploading = new Set<string>()
-  readonly available = process.platform === 'darwin'
+  private readonly encode = recordingEncoder()
+  readonly available = this.encode !== undefined
   readonly deviceId: string
 
-  constructor(private readonly root: string, private readonly ingestOrigin: string | null) {
+  constructor(
+    private readonly root: string,
+    private readonly ingestOrigin: string | null,
+    private readonly request: typeof fetch = fetch,
+  ) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const identity = join(root, 'device-id')
     try {
@@ -67,7 +70,7 @@ export class Recordings {
       try { return [this.read(entry.name)] } catch { return [] }
     })
     items.sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-    return { available: this.available, uploadConfigured: this.ingestOrigin !== null, deviceId: this.deviceId, items }
+    return { available: this.available, encoderMissing: process.platform === 'win32' && !this.available, uploadConfigured: this.ingestOrigin !== null, deviceId: this.deviceId, items }
   }
 
   start(owner: number): void {
@@ -104,8 +107,8 @@ export class Recordings {
 
     const staging = this.path(row.id, 'encoding.m4a')
     try {
-      await run('/usr/bin/afconvert', ['-f', 'm4af', '-d', 'aac', '-c', '1', '-b', '32000', input, staging],
-        { timeout: 90_000 })
+      if (!this.encode) throw new Error('Audio encoder unavailable')
+      await this.encode(input, staging)
     } catch { throw new Error('无法编码 M4A，原始音频仍保存在本机。') }
     renameSync(staging, this.path(row.id, audioName))
     this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
@@ -139,7 +142,7 @@ export class Recordings {
 
       let response: Response
       try {
-        response = await fetch(new URL('/api/v1/record', this.ingestOrigin), {
+        response = await this.request(new URL('/api/v1/record', this.ingestOrigin), {
           method: 'POST', body: form, redirect: 'manual', signal: AbortSignal.timeout(120_000),
           headers: { Authorization: 'Bearer ' + token.trim(), 'X-Device-Id': this.deviceId },
         })

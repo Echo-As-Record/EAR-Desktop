@@ -240,7 +240,7 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
         </svg>}
       </div>}
       {error && <p className="error recording-message" role="alert">{error}</p>}
-      {list && !list.available && <p className="muted recording-message">录音目前支持 macOS。</p>}
+      {list && !list.available && <p className="muted recording-message">{list.encoderMissing ? 'Windows 录音需要 FFmpeg。安装后请重启 EAR Desktop。' : '此平台暂不支持录音。'}</p>}
       {list?.available && <>
         {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
           : list.uploadConfigured ? <div className="recording-auth">

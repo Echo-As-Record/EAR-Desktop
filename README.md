@@ -40,6 +40,12 @@ npm run preview:offline
 
 在「采集」中打开桌面麦克风并点「开始录音」。录音时显示计时和波形，切到总结或设置后侧栏仍显示「录音中」，点它可回到采集。停止后生成本地 M4A，录音列表显示「本机已保存」。为构建配置 `EAR_DESKTOP_INGEST_URL` 后，输入接收服务的上传令牌，再对所选录音点「上传」。收到接收服务回执后，列表显示「已上传」。查看已生成的转写或分析仍在时间线中刷新。 [接收服务配置与验收](docs/integration.md#上传与分析触发)
 
+## Windows 录音与安装包
+
+Windows x64 复用「采集」里的桌面麦克风、录音列表和手动上传。Windows 录音依赖 FFmpeg。把 `ffmpeg.exe` 所在目录加入 PATH，或在启动应用前将 `EAR_DESKTOP_FFMPEG_PATH` 设为该程序的绝对路径，然后重新打开应用。若系统禁用桌面应用麦克风访问，请在 Windows 隐私设置中检查麦克风权限。
+
+在 PowerShell 中用 `$env:EAR_DESKTOP_API_URL = 'https://ear.example.org'` 设置读结果的构建地址，用 `$env:EAR_DESKTOP_INGEST_URL = 'https://ingest.example.org'` 设置独立的上传地址。把示例地址替换为测试实例后运行 `npm run dev`。运行 `npm run package:win` 生成 Windows x64 安装包，详见[打包和验收](docs/development.md#windows-x64-打包)。
+
 ## 常见连接问题
 
 | 现象 | 检查 |

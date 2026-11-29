@@ -45,3 +45,13 @@ npm run package:mac-preview -- /path/to/output
 | 日志与权限 | 日志不含令牌或转写正文。私有试点验证两位用户分别只能看到自己的数据。 |
 
 本仓库负责桌面代码与交付。手机上传协议、云端 API 和模型部署属于对应的上游仓库。接口变更优先由提供方更新契约，桌面端同步结果解析和验收样例。
+
+## Windows x64 打包
+
+在 Windows x64 上执行 `npm ci`、`npm run typecheck`。用 PowerShell 设置构建所需的 `EAR_DESKTOP_API_URL` 和可选的 `EAR_DESKTOP_INGEST_URL`，再运行：
+
+```powershell
+npm run package:win
+```
+
+安装包与解包目录位于 `release/windows/`。本地打包配置使用 Electron Builder 的 NSIS x64 目标和当前用户安装模式。Windows 录音运行时依赖本机 FFmpeg，安装包只包含 EAR Desktop 与 Electron。对外发行需提供签名，并在干净 Windows 上验证安装、首次启动、升级和卸载。
