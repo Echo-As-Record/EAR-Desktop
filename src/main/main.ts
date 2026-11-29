@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { channels } from '../shared/ear.js'
 import { recordingChannels } from '../shared/recording.js'
 import { Recordings } from './recordings.js'
+import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
@@ -71,10 +72,10 @@ function openWindow(): void {
 
   const contents = window.webContents
   contents.session.setPermissionCheckHandler((sender, permission, _origin, details) =>
-    !offlinePreview && process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
+    !offlinePreview && supportsMicrophone(process.platform) && sender === contents && permission === 'media' && details.isMainFrame
     && details.requestingUrl === rendererUrl && details.mediaType === 'audio')
   contents.session.setPermissionRequestHandler((sender, permission, resolve, details) => {
-    resolve(!offlinePreview && process.platform === 'darwin' && sender === contents && permission === 'media' && details.isMainFrame
+    resolve(!offlinePreview && supportsMicrophone(process.platform) && sender === contents && permission === 'media' && details.isMainFrame
       && details.requestingUrl === rendererUrl && 'mediaTypes' in details
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
   })

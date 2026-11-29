@@ -1,0 +1,8 @@
+{
+  "appId": "org.echoasrecord.ear-desktop",
+  "productName": "EAR Desktop",
+  "directories": { "output": "release/windows" },
+  "files": ["dist/**/*", "package.json"],
+  "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
+  "nsis": { "oneClick": false, "perMachine": false }
+}
