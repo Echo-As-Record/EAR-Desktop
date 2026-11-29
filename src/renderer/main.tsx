@@ -1,13 +1,19 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import { dayRange, localDay, monday } from './calendar.js'
+import { DateJump } from './date-jump.js'
+import { Icon } from './icon.js'
+import { RecordingPanel } from './recording.js'
+import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
 import './styles.css'
 
 declare global {
   interface Window { ear: EarBridge }
 }
+
+const timeline = offlinePreview ? createPreviewTimeline() : window.ear
 
 const message: Record<Failure, string> = {
   invalid_token: '请输入 43 位普通用户令牌。',
@@ -30,71 +36,44 @@ async function read<T>(operation: Promise<Result<T>>): Promise<Result<T>> {
   }
 }
 
-function RecordTime({ item }: { item: EarRecord }) {
-  if (!item.start) return null
-  const formatter = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
-  const start = new Date(item.start)
-  const end = item.end ? new Date(item.end) : null
-  return <time dateTime={item.start}>
-    {end ? formatter.formatRange(start, end) : formatter.format(start)}
-  </time>
-}
-
-function Summary({ item }: { item: EarRecord }) {
-  const [evidence, setEvidence] = useState<EarRecord | null>(null)
-  const [error, setError] = useState<Failure | null>(null)
-  const [loading, setLoading] = useState(false)
-
-  async function openEvidence(id: string) {
-    setLoading(true)
-    setEvidence(null)
-    setError(null)
-    const result = await read(window.ear.transcript(id))
-    if (result.ok) setEvidence(result.value)
-    else setError(result.error)
-    setLoading(false)
-  }
-
-  return <article>
-    <RecordTime item={item} />
-    <div className="analysis-markdown">
-      <Markdown
-        skipHtml
-        disallowedElements={['a', 'img']}
-        unwrapDisallowed
-        components={{
-          h1: ({ children }) => <h3>{children}</h3>,
-          h2: ({ children }) => <h4>{children}</h4>,
-          h3: ({ children }) => <h5>{children}</h5>,
-          h4: ({ children }) => <h6>{children}</h6>,
-        }}
-      >
-        {item.text}
-      </Markdown>
-    </div>
-    {item.evidenceIds.length > 0 && <details>
-      <summary>原始证据（{item.evidenceIds.length}）</summary>
-      <ul className="evidence-links">
-        {item.evidenceIds.map((id, index) =>
-          <li key={id}><button type="button" disabled={loading} onClick={() => void openEvidence(id)}>
-            查看证据 {index + 1} 的转写
-          </button></li>)}
-      </ul>
-      {loading && <p role="status">正在读取证据…</p>}
-      {error && <p role="alert">{error === 'not_found' ? '该引用没有可查看的转写。' : message[error]}</p>}
-      {evidence && <blockquote><RecordTime item={evidence} /><p className="record-text">{evidence.text}</p></blockquote>}
-    </details>}
-  </article>
+function AnalysisNote({ text }: { text: string }) {
+  return <div className="analysis-markdown">
+    <Markdown
+      skipHtml
+      disallowedElements={['a', 'img']}
+      unwrapDisallowed
+      components={{
+        h1: ({ children }) => <h3>{children}</h3>,
+        h2: ({ children }) => <h4>{children}</h4>,
+        h3: ({ children }) => <h5>{children}</h5>,
+        h4: ({ children }) => <h6>{children}</h6>,
+      }}
+    >
+      {text}
+    </Markdown>
+  </div>
 }
 
 const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
 const shortDate = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric' })
 const fullDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'full' })
-const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+const headingDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' })
+const headingWeekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'long' })
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
 
-function CoverageBar({ track, index, kind }: { track: CoverageTrack; index: number; kind: keyof WeekCoverage }) {
+function TimelineTime({ item }: { item: EarRecord }) {
+  const first = item.start ?? item.end
+  if (!first) return <span className="timeline-time">未记录</span>
+  const last = item.end === first ? null : item.end
+  return <span className="timeline-time">
+    <time dateTime={first}>{clock.format(new Date(first))}</time>
+    {last && <>–<time dateTime={last}>{clock.format(new Date(last))}</time></>}
+  </span>
+}
+
+function CoverageBar({ track, index }: { track: CoverageTrack; index: number }) {
   const bits = track.days[index]
-  return <span className={'coverage-bar coverage-' + kind} aria-hidden="true" data-state={track.state}>
+  return <span className="coverage-bar" aria-hidden="true" data-state={track.state}>
     {Array.from(bits.matchAll(/1+/g), run => <span
       key={run.index}
       style={{ left: (run.index / bits.length * 100) + '%', width: (run[0].length / bits.length * 100) + '%' }}
@@ -102,73 +81,113 @@ function CoverageBar({ track, index, kind }: { track: CoverageTrack; index: numb
   </span>
 }
 
-function DayFeed({ kind, range, date, refreshCoverage }: {
+function DayFeed({ kind, range, date, refreshRevision }: {
   kind: RecordKind
   range: DayRange
   date: Date
-  refreshCoverage: () => void
+  refreshRevision: number
 }) {
   const [page, setPage] = useState<EarPage>({ items: [], nextCursor: null })
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<Failure | null>(null)
+  const [error, setError] = useState<{ reason: Failure; cursor: string | null } | null>(null)
+  const scrollArea = useRef<HTMLDivElement>(null)
+  const sentinel = useRef<HTMLDivElement>(null)
+  const request = useRef({ id: 0, pending: false })
+  const loadedCursors = useRef(new Set<string>())
 
   const load = useCallback(async (cursor: string | null) => {
+    if (request.current.pending) return
+    const id = ++request.current.id
+    request.current.pending = true
     setLoading(true)
     setError(null)
-    const result = await read(window.ear.records(kind, cursor, range))
-    if (result.ok) {
-      const next = result.value
-      setPage(previous => {
-        if (cursor === null) return next
-        const loaded = new Map(previous.items.map(item => [item.id, item]))
-        for (const item of next.items) loaded.set(item.id, item)
-        return { items: [...loaded.values()], nextCursor: next.nextCursor }
-      })
+    const result = await read(timeline.records(kind, cursor, range))
+    if (request.current.id !== id) return
+
+    if (!result.ok) {
+      setError({ reason: result.error, cursor })
     } else {
-      setError(result.error)
+      const next = result.value
+      if (cursor === null) {
+        loadedCursors.current.clear()
+        setPage(next)
+      } else if (next.nextCursor !== null && (next.nextCursor === cursor || loadedCursors.current.has(next.nextCursor))) {
+        setError({ reason: 'invalid_response', cursor })
+      } else {
+        loadedCursors.current.add(cursor)
+        setPage(previous => {
+          const items = new Map(previous.items.map(item => [item.id, item]))
+          for (const item of next.items) items.set(item.id, item)
+          return { items: [...items.values()], nextCursor: next.nextCursor }
+        })
+      }
     }
+    request.current.pending = false
     setLoading(false)
   }, [kind, range])
 
-  useEffect(() => { void load(null) }, [load])
+  useEffect(() => {
+    void load(null)
+    return () => {
+      request.current.id += 1
+      request.current.pending = false
+    }
+  }, [load, refreshRevision])
+
+  useEffect(() => {
+    const root = scrollArea.current
+    const target = sentinel.current
+    const cursor = page.nextCursor
+    if (loading || error || cursor === null || !root || !target) return
+    let active = true
+    const observer = new IntersectionObserver(entries => {
+      if (active && entries.some(entry => entry.isIntersecting)) void load(cursor)
+    }, { root })
+    observer.observe(target)
+    return () => {
+      active = false
+      observer.disconnect()
+    }
+  }, [error, load, loading, page.nextCursor])
+
+  const retry = error && <div className="reader-state reader-retry">
+    <p className="error" role="alert">{message[error.reason]}</p>
+    <button type="button" onClick={() => void load(error.cursor)}>重试</button>
+  </div>
 
   return <section className="reader" aria-labelledby="reading-date" aria-busy={loading}>
     <header className="reader-heading">
-      <h2 id="reading-date">{fullDate.format(date)}</h2>
-      <button type="button" disabled={loading} onClick={() => {
-        refreshCoverage()
-        void load(null)
-      }}>刷新</button>
+      <h2 id="reading-date"><span>{headingDate.format(date)}</span>{' '}
+        <span className="reader-weekday">{headingWeekday.format(date)}</span></h2>
     </header>
-    {error && <p className="reader-state error" role="alert">{message[error]}</p>}
-    {loading && <p className="reader-state muted" role="status">正在加载…</p>}
-    {!loading && !error && !page.items.length && <p className="reader-state muted">
-      {kind === 'artifact' ? '当天没有可查看的分析笔记。' : '当天没有可查看的录音转写。'}
-    </p>}
-    <ol className="timeline">
-      {page.items.map(item => <li className="timeline-entry" key={item.id}>
-        <div className="timeline-marker">
-          {item.start ? <time dateTime={item.start}>{clock.format(new Date(item.start))}</time> : <span>未记录</span>}
-        </div>
-        <div className="timeline-body">
-          {kind === 'artifact' ? <Summary item={item} /> :
-            <article>
-              <RecordTime item={item} />
-              <p className="record-text">{item.text}</p>
-            </article>}
-        </div>
-      </li>)}
-    </ol>
-    {page.nextCursor && <button className="load-more" type="button" disabled={loading} onClick={() => void load(page.nextCursor)}>
-      加载下一页
-    </button>}
+    <div className="reader-scroll" ref={scrollArea} tabIndex={0} role="region" aria-label="当天记录">
+      {error?.cursor === null && retry}
+      {loading && !page.items.length && <p className="reader-state muted" role="status">正在加载…</p>}
+      {!loading && !error && !page.items.length && <p className="reader-state muted">
+        {kind === 'artifact' ? '当天没有可查看的分析笔记。' : '当天没有可查看的录音转写。'}
+      </p>}
+      <ol className="timeline">
+        {page.items.map(item => <li className="timeline-entry" key={item.id}>
+          <div className="timeline-axis" aria-hidden="true">
+            <span className="timeline-node"><Icon name={kind === 'artifact' ? 'notebook' : 'mic'} /></span>
+          </div>
+          <article className="timeline-body">
+            <TimelineTime item={item} />
+            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <p className="record-text">{item.text}</p>}
+          </article>
+        </li>)}
+      </ol>
+      {error && error.cursor !== null && retry}
+      {loading && page.items.length > 0 && <p className="reader-state muted" role="status">正在读取记录…</p>}
+      {page.nextCursor !== null && <div ref={sentinel} className="feed-end" aria-hidden="true" />}
+    </div>
   </section>
 }
 
 function Timeline() {
   const [selected, setSelected] = useState(() => localDay(new Date()))
   const [kind, setKind] = useState<RecordKind>('artifact')
-  const [coverageRevision, setCoverageRevision] = useState(0)
+  const [refreshRevision, setRefreshRevision] = useState(0)
   const [coverage, setCoverage] = useState<{ week: number; result: Result<WeekCoverage> } | null>(null)
 
   const week = monday(selected).getTime()
@@ -176,15 +195,15 @@ function Timeline() {
   const ranges = useMemo(() => days.map(dayRange), [days])
   const selectedIndex = days.findIndex(day => day.getTime() === selected.getTime())
   const currentCoverage = coverage?.week === week ? coverage.result : null
-  const tracks = currentCoverage?.ok ? currentCoverage.value : null
+  const sourceCoverage = currentCoverage?.ok ? currentCoverage.value.timeline : null
 
   useEffect(() => {
     let current = true
-    void read(window.ear.weekCoverage(ranges)).then(result => {
+    void read(timeline.weekCoverage(ranges)).then(result => {
       if (current) setCoverage({ week, result })
     })
     return () => { current = false }
-  }, [week, ranges, coverageRevision])
+  }, [week, ranges, refreshRevision])
 
   function shiftWeek(offset: number) {
     const target = localDay(new Date(week), offset * 7)
@@ -195,40 +214,36 @@ function Timeline() {
   return <div className="workspace">
     <aside className="week-sidebar" aria-label="按周选日期">
       <div className="week-header">
-        <h2>日期</h2>
-        <button type="button" onClick={() => setSelected(localDay(new Date()))}>今天</button>
+        <DateJump selected={selected} onSelect={setSelected} />
+        <button className="today-button" type="button" onClick={() => setSelected(localDay(new Date()))}>今天</button>
       </div>
       <nav className="week-navigation" aria-label="切换周">
-        <button type="button" onClick={() => shiftWeek(-1)}>‹ 上一周</button>
-        <button type="button" onClick={() => shiftWeek(1)}>下一周 ›</button>
+        <button type="button" onClick={() => shiftWeek(-1)}><Icon name="chevron-left" />上一周</button>
+        <button type="button" onClick={() => shiftWeek(1)}>下一周<Icon name="chevron-right" /></button>
       </nav>
       <ol className="week-days">
         {days.map((day, index) => <li key={day.getTime()}>
           <button className="date-button" type="button" aria-current={index === selectedIndex ? 'date' : undefined}
             onClick={() => setSelected(day)} aria-label={fullDate.format(day)}
-            aria-describedby={tracks ? 'coverage-' + index : undefined}>
+            aria-describedby={sourceCoverage ? 'coverage-' + index : undefined}>
             <span className="date-label">
               <span>{shortDate.format(day)}</span><span>{weekday.format(day)}</span>
             </span>
-            {tracks && <>
-              <CoverageBar track={tracks.timeline} index={index} kind="timeline" />
-              <CoverageBar track={tracks.activity} index={index} kind="activity" />
+            {sourceCoverage && <>
+              <CoverageBar track={sourceCoverage} index={index} />
               <span className="sr-only" id={'coverage-' + index}>
-                {tracks.timeline.state === 'ready' ? '来源事件' : '来源事件覆盖不完整'}
-                {tracks.timeline.days[index].includes('1') ? '有记录。' : '未显示记录。'}
-                {tracks.activity.state === 'ready' ? '活动' : '活动覆盖不完整'}
-                {tracks.activity.days[index].includes('1') ? '有记录。' : '未显示记录。'}
+                {sourceCoverage.days[index].includes('1') ? '有采集记录。' : '暂无可显示的采集记录。'}
+                {sourceCoverage.state === 'partial' && '部分采集覆盖不可查看。'}
+                {sourceCoverage.state === 'unavailable' && '采集覆盖暂不可查看。'}
               </span>
             </>}
           </button>
         </li>)}
       </ol>
-      <div className="coverage-legend">
-        {tracks && <><span className="legend-timeline">来源事件</span><span className="legend-activity">活动</span></>}
-        {tracks && (tracks.timeline.state !== 'ready' || tracks.activity.state !== 'ready')
-          && <p>部分覆盖不可查看</p>}
-        {currentCoverage && !currentCoverage.ok && <p role="status">周覆盖暂不可用</p>}
-      </div>
+      <button className="records-update" type="button" onClick={() => setRefreshRevision(revision => revision + 1)}>
+        <Icon name="refresh" />更新记录
+      </button>
+      {currentCoverage && !currentCoverage.ok && <p className="coverage-status" role="status">采集覆盖暂不可用</p>}
     </aside>
     <div className="reader-pane">
       <div className="view-picker" role="group" aria-label="查看内容">
@@ -236,27 +251,104 @@ function Timeline() {
         <button type="button" aria-pressed={kind === 'transcript_segment'} onClick={() => setKind('transcript_segment')}>录音转写</button>
       </div>
       <DayFeed key={selected.getTime() + kind} date={selected} kind={kind} range={ranges[selectedIndex]}
-        refreshCoverage={() => setCoverageRevision(revision => revision + 1)} />
+        refreshRevision={refreshRevision} />
     </div>
+  </div>
+}
+
+const pageLabels = { summary: '总结', capture: '采集', settings: '设置' } as const
+type Page = keyof typeof pageLabels
+
+const pageIcons = { summary: 'notebook', capture: 'layers', settings: 'settings-gear' } as const
+
+function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
+  identity: Identity | null
+  connecting: boolean
+  onConnect: () => void
+  onDisconnect: () => void
+}) {
+  const popover = useRef<HTMLDivElement>(null)
+  function run(action: () => void) {
+    popover.current?.hidePopover()
+    action()
+  }
+  return <div className="account">
+    <button type="button" className="sidebar-item account-trigger" popoverTarget="account-popover">
+      <Icon name="account" />账号
+    </button>
+    <div ref={popover} id="account-popover" className="account-popover" popover="auto"
+      role="group" aria-label="账号操作">
+      <p className="account-name">{identity?.subject ?? '未登录'}</p>
+      {identity ? <button type="button" disabled={connecting} onClick={() => run(onDisconnect)}>
+        <Icon name="sign-out" />退出登录
+      </button> : <>
+        <button type="button" disabled={connecting} onClick={() => run(onConnect)}>
+          <Icon name="sign-in" />{offlinePreview ? '模拟登录' : '登录'}
+        </button>
+        <button type="button" disabled><Icon name="person-add" />注册 <span className="muted">暂未开放</span></button>
+      </>}
+    </div>
+  </div>
+}
+
+function Settings({ configured, identity, onCapture }: {
+  configured: boolean | null
+  identity: Identity | null
+  onCapture: () => void
+}) {
+  return <div className="settings-page">
+    <h2 className="page-title">设置</h2>
+    <section className="settings-group" aria-labelledby="capture-settings">
+      <h3 id="capture-settings">采集与权限</h3>
+      <dl className="settings-list">
+        <div><dt>麦克风</dt><dd><span>使用系统默认输入</span>
+          <button type="button" onClick={onCapture}>打开采集</button>
+        </dd></div>
+      </dl>
+    </section>
+    <section className="settings-group" aria-labelledby="cloud-settings">
+      <h3 id="cloud-settings">云端与存储</h3>
+      <dl className="settings-list">
+        <div><dt>EAR 云端</dt><dd>
+          {offlinePreview ? '离线预览 · 示例数据' : identity ? '已连接'
+            : configured === null ? '正在检查…' : configured ? '未连接' : '尚未配置'}
+        </dd></div>
+        <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : 'macOS 录音保存在本机'}</dd></div>
+      </dl>
+    </section>
+    <section className="settings-group" aria-labelledby="mcp-settings">
+      <h3 id="mcp-settings">MCP</h3>
+      <dl className="settings-list">
+        <div><dt>Codex</dt><dd>桌面端配置暂未提供</dd></div>
+        <div><dt>Claude Code</dt><dd>桌面端配置暂未提供</dd></div>
+      </dl>
+    </section>
   </div>
 }
 
 function App() {
   const [configured, setConfigured] = useState<boolean | null>(null)
   useEffect(() => {
+    if (offlinePreview) return
     void window.ear.configured().then(setConfigured, () => setConfigured(false))
   }, [])
   const [token, setToken] = useState('')
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [page, setPage] = useState<Page>('summary')
+  const [recording, setRecording] = useState(false)
 
-  useEffect(() => window.ear.onSessionExpired(() => {
-    setToken('')
-    setIdentity(null)
-    setError('unauthorized')
-    setConnecting(false)
-  }), [])
+  useEffect(() => {
+    if (offlinePreview) return
+    return window.ear.onSessionExpired(() => {
+      setToken('')
+      setIdentity(null)
+      setError('unauthorized')
+      setPage('summary')
+      setConnecting(false)
+    })
+  }, [])
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -284,30 +376,92 @@ function App() {
     }
   }
 
-  return <main className={identity ? "application" : "login-page"}>
-    <header className="page-heading">
-      <div><h1>EAR Desktop</h1>{!identity && <p className="muted">录音转写与分析</p>}</div>
-      {identity && <div className="account">
-        <span title={identity.subject}>{identity.subject}</span>
-        <button type="button" disabled={connecting} onClick={() => void disconnect()}>退出登录</button>
-      </div>}
-    </header>
-    {identity ? <>
-      {error && <p className="error" role="alert">{message[error]}</p>}
-      <Timeline />
-    </> : <section className="panel connection">
-      <h2>登录 EAR</h2>
-      {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
-      {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
-      {configured && <form onSubmit={event => void connect(event)}>
-        <label htmlFor="token">普通用户令牌</label>
-        <input id="token" type="password" required autoComplete="off" spellCheck={false}
-          value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
-        <p className="muted">关闭窗口后需要重新输入令牌。</p>
-        {error && <p className="error" role="alert">{message[error]}</p>}
-        <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
-      </form>}
-    </section>}
+  function openLogin() {
+    if (offlinePreview) {
+      setIdentity({ subject: '示例账号', role: 'user' })
+      return
+    }
+    setPage('summary')
+    requestAnimationFrame(() => document.getElementById('token')?.focus())
+  }
+
+  function signOut() {
+    if (offlinePreview) setIdentity(null)
+    else void disconnect()
+  }
+
+  function navigationButton(item: Page) {
+    return <button type="button" className="sidebar-item" aria-current={page === item ? 'page' : undefined}
+      onClick={() => setPage(item)} aria-label={item === 'capture' && recording ? '采集，录音中' : pageLabels[item]}>
+      <Icon name={pageIcons[item]} />{pageLabels[item]}
+      {item === 'capture' && recording && <span className="sidebar-recording">
+        <span>{offlinePreview ? '模拟录音中' : '录音中'}</span>
+      </span>}
+    </button>
+  }
+
+  return <main className="application">
+    <aside className="app-sidebar">
+      <nav className="app-navigation" aria-label="主导航">
+        {navigationButton('summary')}
+        {navigationButton('capture')}
+      </nav>
+      <div className="sidebar-footer">
+        {offlinePreview && <p className="preview-badge">离线预览 · 示例数据</p>}
+        <AccountMenu identity={identity} connecting={connecting} onConnect={openLogin} onDisconnect={signOut} />
+        {navigationButton('settings')}
+      </div>
+    </aside>
+    <div className="app-main">
+      {identity && error && <p className="settings-error error" role="alert">{message[error]}</p>}
+      <div className="app-page summary-page" hidden={page !== 'summary'}>
+        {(offlinePreview || identity) ? <Timeline /> : <section className="connection">
+          <h2>登录 EAR</h2>
+          {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
+          {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
+          {configured && <form onSubmit={event => void connect(event)}>
+            <label htmlFor="token">普通用户令牌</label>
+            <input id="token" type="password" required autoComplete="off" spellCheck={false}
+              value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
+            <p className="muted">关闭窗口后需要重新输入令牌。</p>
+            {error && <p className="error" role="alert">{message[error]}</p>}
+            <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
+          </form>}
+        </section>}
+      </div>
+      <div className="app-page capture-page" hidden={page !== 'capture'}>
+        <section className="sources" aria-labelledby="sources-title">
+          <h2 className="page-title" id="sources-title">数据来源</h2>
+          <section className="source-group" aria-labelledby="local-sources">
+            <h3 id="local-sources">这台设备</h3>
+            <button type="button" className="source-row source-selected" aria-controls="recording-panel"
+              onClick={() => document.getElementById('recording-heading')?.focus()}>
+              <span className="source-name"><span className="source-icon"><Icon name="mic" /></span><span><strong>桌面麦克风</strong><small>录音</small></span></span>
+              {recording && <span className="recording-status">{offlinePreview ? '模拟录音中' : '正在录音'}</span>}
+            </button>
+          </section>
+          <section className="source-group" aria-labelledby="remote-devices">
+            <h3 id="remote-devices">其他设备</h3>
+            <div className="source-row">
+              <span className="source-name"><span className="source-icon"><Icon name="device-mobile" /></span><span><strong>EarRecorder</strong><small>手机采集</small></span></span>
+            </div>
+          </section>
+          <section className="source-group" aria-labelledby="cloud-sources">
+            <h3 id="cloud-sources">云端导入</h3>
+            <div className="source-row">
+              <span className="source-name"><span className="source-icon"><Icon name="archive" /></span><span><strong>旧 EAR</strong><small>已有录音与转写</small></span></span>
+            </div>
+            <div className="source-row">
+              <span className="source-name"><span className="source-icon"><Icon name="comment-discussion" /></span><span><strong>LibreChat</strong><small>会话记录</small></span></span>
+            </div>
+          </section>
+        </section>
+        <RecordingPanel visible={page === 'capture'} onRecording={setRecording} />
+      </div>
+      <div className="app-page" hidden={page !== 'settings'}>
+        <Settings configured={configured} identity={identity} onCapture={() => setPage('capture')} />
+      </div>
+    </div>
   </main>
 }
 
