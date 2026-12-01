@@ -166,7 +166,6 @@
 .module-field input:not([type="checkbox"]) { width: min(45%, 18rem); min-width: 0; }
 
 @media (max-width: 560px) {
-  .app-navigation { flex-direction: row; align-items: center; }
   .sidebar-modules { width: 100%; max-height: min(11rem, 30vh); margin-top: 0; }
   .sidebar-modules > p { margin: 0.45rem; }
   .applications-header > button, .applications-header > .module-muted-label { margin-inline-start: 0; }
