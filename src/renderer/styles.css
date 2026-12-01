@@ -52,7 +52,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
   inset: 0;
   overflow: clip;
   display: grid;
-  grid-template-columns: clamp(8.5rem, 16vw, 10.75rem) minmax(0, 1fr);
+  grid-template-columns: clamp(8.5rem, 17vw, 11.75rem) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
 .app-sidebar {
@@ -70,7 +70,6 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
 .sidebar-item[aria-current="page"] .app-icon { color: var(--accent); }
 .sidebar-recording { margin-inline-start: auto; display: inline-flex; align-items: center; color: var(--error); font-size: 0.7rem; }
 .sidebar-recording::before { content: ''; width: 0.4rem; height: 0.4rem; border-radius: 50%; background: var(--recording-dot); margin-inline-end: 0.25rem; }
-.preview-badge { padding: 0.2rem 0.4rem; color: var(--muted); font-size: 0.7rem; }
 .account-trigger { anchor-name: --account-trigger; }
 .account-popover {
   position: fixed; position-anchor: --account-trigger; inset: auto;
@@ -384,6 +383,5 @@ button.source-selected, button.source-selected:not(:disabled):hover { background
   .app-navigation, .sidebar-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem; }
   .sidebar-footer { justify-content: end; }
   .sidebar-item { width: auto; gap: 0.3rem; }
-  .preview-badge { font-size: 0.65rem; }
   .account-popover { top: calc(anchor(bottom) + 0.3rem); right: 0.5rem; bottom: auto; left: auto; }
 }

@@ -3,14 +3,16 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { channels } from '../shared/ear.js'
+import { moduleChannels } from '../shared/modules.js'
 import { recordingChannels } from '../shared/recording.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
+import { ModuleView } from './module-view.js'
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
-const sessions = new Map<number, EarSession>()
+const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
 const offlinePreview = process.argv.includes('--ear-offline-preview')
 
 function readCloudOrigin(key: string): string | null {
@@ -31,7 +33,7 @@ function recordingStore(event: IpcMainInvokeEvent): Recordings {
   return recordings ??= new Recordings(join(app.getPath('userData'), 'recordings'), ingestOrigin)
 }
 
-function sessionFor(event: IpcMainInvokeEvent): EarSession {
+function windowSession(event: IpcMainInvokeEvent) {
   const session = sessions.get(event.sender.id)
   if (!session || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== rendererUrl) {
     throw new Error('Unexpected EAR request source')
@@ -39,13 +41,42 @@ function sessionFor(event: IpcMainInvokeEvent): EarSession {
   return session
 }
 
+function sessionFor(event: IpcMainInvokeEvent): EarSession { return windowSession(event).business }
+
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
 ipcMain.handle(channels.connect, (event, token: unknown) => sessionFor(event).connect(token))
-ipcMain.handle(channels.disconnect, event => sessionFor(event).disconnect())
+ipcMain.handle(channels.disconnect, event => {
+  const { business, admin, view } = windowSession(event)
+  view.clear()
+  business.disconnect()
+  admin.disconnect()
+})
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
   sessionFor(event).records(kind, cursor, day))
 ipcMain.handle(channels.weekCoverage, (event, days: unknown) => sessionFor(event).weekCoverage(days))
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
+
+ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
+ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown) => {
+  const { admin } = windowSession(event)
+  return admin.connect(token, 'admin')
+})
+ipcMain.handle(moduleChannels.adminDisconnect, event => {
+  const { admin } = windowSession(event)
+  admin.disconnect()
+})
+ipcMain.handle(moduleChannels.settings, event => windowSession(event).admin.settings())
+ipcMain.handle(moduleChannels.detail, (event, id: unknown) => windowSession(event).admin.moduleSetting(id))
+ipcMain.handle(moduleChannels.save, (event, id: unknown, revision: unknown, values: unknown) =>
+  windowSession(event).admin.saveSetting(id, revision, values))
+ipcMain.handle(moduleChannels.showView, (event, id: unknown, bounds: unknown) => {
+  const { business, view } = windowSession(event)
+  if (typeof id !== 'string') return false
+  const path = business.moduleView(id)
+  return path ? view.show(path, bounds) : false
+})
+ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => windowSession(event).view.resize(bounds))
+ipcMain.handle(moduleChannels.closeView, event => windowSession(event).view.close())
 
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
@@ -81,12 +112,20 @@ function openWindow(): void {
   })
   if (!offlinePreview) {
     const contentsId = contents.id
-    const session = new EarSession(cloudOrigin, fetch, () => {
-      if (!window.webContents.isDestroyed()) window.webContents.send(channels.sessionExpired)
+    const view = new ModuleView(window, cloudOrigin)
+    const admin = new EarSession(cloudOrigin, fetch, () => {
+      if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
     })
-    sessions.set(contentsId, session)
-    window.webContents.once('destroyed', () => {
-      session.disconnect()
+    const business = new EarSession(cloudOrigin, fetch, () => {
+      view.clear()
+      admin.disconnect()
+      if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
+    })
+    sessions.set(contentsId, { business, admin, view })
+    window.on('close', () => view.clear())
+    contents.once('destroyed', () => {
+      business.disconnect()
+      admin.disconnect()
       sessions.delete(contentsId)
       void recordings?.finish(contentsId).catch(() => {})
     })

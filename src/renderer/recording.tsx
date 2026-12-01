@@ -122,14 +122,18 @@ const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机�
 const previewStateLabel = { incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
-export function RecordingPanel({ visible, onRecording }: { visible: boolean; onRecording: (recording: boolean) => void }) {
+export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecording }: {
+  visible: boolean
+  uploadToken: string
+  onUploadToken: (token: string) => void
+  onRecording: (recording: boolean) => void
+}) {
   const [list, setList] = useState<RecordingList | null>(null)
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [waveform, setWaveform] = useState<number[]>([])
   const [error, setError] = useState<string | null>(null)
   const [uploading, setUploading] = useState<string | null>(null)
-  const [token, setToken] = useState('')
   const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
 
@@ -198,7 +202,7 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
     }
     setError(null)
     setUploading(id)
-    try { await window.earRecording.upload(id, token) }
+    try { await window.earRecording.upload(id, uploadToken) }
     catch (cause) { setError(detail(cause, '上传失败，录音仍保存在本机。')) }
     finally {
       await refresh()
@@ -245,8 +249,8 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
         {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
           : list.uploadConfigured ? <div className="recording-auth">
           <label htmlFor="upload-token">上传令牌</label>
-          <input id="upload-token" type="password" value={token} autoComplete="off" spellCheck={false}
-            onChange={event => setToken(event.target.value)} />
+          <input id="upload-token" type="password" value={uploadToken} autoComplete="off" spellCheck={false}
+            onChange={event => onUploadToken(event.target.value)} />
           <details><summary>本机设备 ID</summary><code>{list.deviceId}</code></details>
         </div> : <p className="muted recording-message">尚未配置上传服务，录音会保存在本机。</p>}
         <h3 className="recent-recordings">最近录音</h3>
@@ -260,7 +264,7 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
             <div className="recording-controls">
               <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
               {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
-                disabled={uploading !== null || (!offlinePreview && !token.trim())} onClick={() => void upload(item.id)}>
+                disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
               </button>}
             </div>

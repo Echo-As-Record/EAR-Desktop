@@ -2,6 +2,7 @@ import { createServer } from 'node:https'
 
 export const previewPort = 18877
 export const syntheticUserToken = 's'.repeat(43)
+export const syntheticAdminToken = 'a'.repeat(43)
 
 export function createSyntheticApi(tls, beforeRequest) {
   const first = '01950000-0000-7000-8000-000000000001'
@@ -47,6 +48,17 @@ export function createSyntheticApi(tls, beforeRequest) {
         Date.parse(record.event_end) > slot) ? '1' : '0'
     }).join('')),
   })
+  const activityView = {
+    id: 'activity_notes', category: 'application',
+    frontend: { label: '活动与笔记', view_id: 'activity-notes', assets: ['activity-notes.js'] },
+  }
+  const revision = { module_id: 'uploaded_recording', revision: 1, effective_revision: 1, restart_required: false }
+  const fields = {
+    batch_size: { type: 'integer', label: '每批处理录音数', description: '每批纳入处理的录音数量。',
+      apply: 'restart', min: 1, max: 20 },
+  }
+  const effective = { batch_size: 4 }
+  let stored = { ...effective }
 
   return createServer(tls, async (req, res) => {
     const url = new URL(req.url, 'https://127.0.0.1')
@@ -54,8 +66,42 @@ export function createSyntheticApi(tls, beforeRequest) {
     if (res.destroyed || res.writableEnded) return
     const send = (status, data) => res
       .writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
-    if (req.method !== 'GET') return send(405, { code: 'method_not_allowed' })
     const auth = req.headers.authorization
+    const admin = auth === 'Bearer ' + syntheticAdminToken
+    if (req.method === 'GET' && url.pathname === '/v1/web-views') {
+      if (auth) return send(400, { code: 'unexpected_authorization' })
+      return send(200, { modules: [activityView] })
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/session') return send(200, { test_no_auth: false })
+    if (req.method === 'GET' && url.pathname === '/results/' && url.searchParams.get('item') === 'activity-notes') {
+      if (auth) return send(400, { code: 'unexpected_authorization' })
+      return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" })
+        .end('<!doctype html><html lang="zh-CN"><title>活动与笔记</title><h1>合成云端活动页</h1></html>')
+    }
+    if (admin && req.method === 'GET' && url.pathname === '/v1/me') {
+      return send(200, { subject: 'desktop-admin-fixture', role: 'admin' })
+    }
+    if (url.pathname.startsWith('/v1/settings/modules')) {
+      if (!admin) return send(403, { code: 'admin_required' })
+      if (req.method === 'GET' && url.pathname === '/v1/settings/modules') return send(200, { modules: [revision] })
+      if (url.pathname !== '/v1/settings/modules/' + revision.module_id) return send(404, { code: 'not_found' })
+      if (req.method === 'PUT') {
+        const chunks = []
+        for await (const chunk of req) chunks.push(chunk)
+        const change = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        if (change.expected_revision !== revision.revision) return send(409, { code: 'module_settings_conflict' })
+        const size = change.values?.batch_size
+        if (!Number.isInteger(size) || size < 1 || size > 20) return send(422, { code: 'invalid_input' })
+        if (size !== stored.batch_size) {
+          stored = { batch_size: size }
+          revision.revision++
+          revision.restart_required = size !== effective.batch_size
+        }
+      } else if (req.method !== 'GET') return send(405, { code: 'method_not_allowed' })
+      return send(200, { ...revision, fields, stored, effective })
+    }
+    if (req.method !== 'GET') return send(405, { code: 'method_not_allowed' })
     if (auth === 'Bearer ' + 'r'.repeat(43)) {
       if (url.pathname === '/redirected') {
         throw new Error('The client followed a redirect')

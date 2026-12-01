@@ -34,7 +34,7 @@ export interface EarPage {
 }
 
 export type Failure = 'invalid_token' | 'unconfigured' | 'unauthorized' | 'forbidden' | 'not_found'
-  | 'connection' | 'redirect' | 'server' | 'invalid_response' | 'disconnected'
+  | 'connection' | 'redirect' | 'server' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input'
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
