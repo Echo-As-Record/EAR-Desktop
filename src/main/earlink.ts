@@ -54,10 +54,10 @@ function readStatus(value: unknown): HelperStatus {
 
 export function earLinkCommand(resourcesPath: string, appPath: string, isPackaged: boolean): Command | null {
   const executableName = process.platform === 'win32' ? 'earlink-desktop.exe' : 'earlink-desktop'
-  if (isPackaged) {
-    const executable = join(resourcesPath, 'earlink', executableName)
-    return existsSync(executable) ? { executable, args: [] } : null
-  }
+  // The macOS preview retains the original Electron executable name.
+  const bundled = join(resourcesPath, 'earlink', executableName)
+  if (existsSync(bundled)) return { executable: bundled, args: [] }
+  if (isPackaged) return null
 
   const override = process.env.EAR_DESKTOP_EARLINK_HELPER
   if (override && isAbsolute(override) && existsSync(override)) return { executable: override, args: [] }

@@ -3,7 +3,29 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { EarLinkService } from '../dist/main/earlink.js'
+import { EarLinkService, earLinkCommand } from '../dist/main/earlink.js'
+
+test('the bundled EarLink helper takes precedence in the stock Electron preview', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-command-'))
+  const previous = process.env.EAR_DESKTOP_EARLINK_HELPER
+  t.after(async () => {
+    if (previous === undefined) delete process.env.EAR_DESKTOP_EARLINK_HELPER
+    else process.env.EAR_DESKTOP_EARLINK_HELPER = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const resources = join(root, 'Resources')
+  const override = join(root, 'dev-helper')
+  await writeFile(override, '')
+  process.env.EAR_DESKTOP_EARLINK_HELPER = override
+  assert.equal(earLinkCommand(resources, root, true), null)
+  assert.deepEqual(earLinkCommand(resources, root, false), { executable: override, args: [] })
+
+  const binary = join(resources, 'earlink', process.platform === 'win32' ? 'earlink-desktop.exe' : 'earlink-desktop')
+  await mkdir(join(resources, 'earlink'), { recursive: true })
+  await writeFile(binary, '')
+  assert.deepEqual(earLinkCommand(resources, root, true), { executable: binary, args: [] })
+  assert.deepEqual(earLinkCommand(resources, root, false), { executable: binary, args: [] })
+})
 
 test('only committed EarLink recording IDs resolve to files inside the profile', { timeout: 5_000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-test-'))
