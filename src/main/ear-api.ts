@@ -1,4 +1,6 @@
 import type { CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
+import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
 class EarError extends Error {
   constructor(readonly code: Failure) { super(code) }
@@ -81,6 +83,7 @@ type Credentials = { origin: string; token: string }
 export class EarSession {
   private active: Credentials | null = null
   private lifetime = new AbortController()
+  private moduleViews = new Map<string, string>()
 
   constructor(
     readonly origin: string | null,
@@ -94,7 +97,7 @@ export class EarSession {
     this.lifetime = new AbortController()
   }
 
-  async connect(token: unknown): Promise<Result<Identity>> {
+  async connect(token: unknown, role: 'user' | 'admin' = 'user'): Promise<Result<Identity>> {
     this.disconnect()
     if (!this.origin) return { ok: false, error: 'unconfigured' }
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token.trim())) {
@@ -104,12 +107,13 @@ export class EarSession {
     const credentials = { origin: this.origin, token: token.trim() }
     return this.perform(async signal => {
       const identity = object(await this.get(credentials, '/v1/me', signal))
-      if (typeof identity.subject !== 'string' || !identity.subject || identity.role !== 'user') {
-        throw new EarError(identity.role === 'admin' ? 'forbidden' : 'invalid_response')
+      if (typeof identity.subject !== 'string' || !identity.subject || identity.role !== role) {
+        throw new EarError(identity.role === 'admin' || identity.role === 'user' ? 'forbidden' : 'invalid_response')
       }
+      if (role === 'admin') await this.get(credentials, '/v1/settings/modules', signal)
       if (signal.aborted) throw new EarError('disconnected')
       this.active = credentials
-      return { subject: identity.subject, role: identity.role }
+      return { subject: identity.subject, role }
     })
   }
 
@@ -155,6 +159,57 @@ export class EarSession {
     })
   }
 
+  async views(): Promise<Result<CloudModule[]>> {
+    if (!this.origin) return { ok: false, error: 'unconfigured' }
+    const credentials = { origin: this.origin, token: '' }
+    const [web, center] = await Promise.all([
+      this.perform(async signal => cloudModules(await this.get(credentials, '/v1/web-views', signal), false)),
+      this.perform(async signal => this.loopbackDirectory(credentials, signal)),
+    ])
+    if (!web.ok && (!center.ok || !center.value.length)) return web
+    const byId = new Map((web.ok ? web.value : []).map(item => [item.id, item]))
+    if (center.ok) for (const item of center.value) {
+      byId.set(item.id, { ...item, frontend: item.frontend ?? byId.get(item.id)?.frontend ?? null })
+    }
+    return { ok: true, value: this.rememberViews([...byId.values()]) }
+  }
+
+  async settings(): Promise<Result<ModuleRevision[]>> {
+    return this.authorized(async (active, signal) =>
+      moduleRevisions(await this.get(active, '/v1/settings/modules', signal)))
+  }
+
+  async moduleSetting(id: unknown): Promise<Result<ModuleSettings>> {
+    if (!moduleId(id)) return { ok: false, error: 'invalid_input' }
+    return this.authorized(async (active, signal) =>
+      moduleSettings(await this.get(active, `/v1/settings/modules/${id}`, signal), id))
+  }
+
+  async saveSetting(id: unknown, revision: unknown, values: unknown): Promise<Result<ModuleSettings>> {
+    if (!moduleId(id) || !revisionNumber(revision)) return { ok: false, error: 'invalid_input' }
+    try { values = settingValues(values) } catch { return { ok: false, error: 'invalid_input' } }
+    return this.authorized(async (active, signal) => moduleSettings(
+      await this.get(active, `/v1/settings/modules/${id}`, signal, { expected_revision: revision, values }), id,
+    ))
+  }
+
+  moduleView(id: string): string | undefined { return this.moduleViews.get(id) }
+
+  private async loopbackDirectory(credentials: Credentials, signal: AbortSignal): Promise<CloudModule[]> {
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(credentials.origin).hostname)) return []
+    const capabilities = object(await this.get(credentials, '/v1/session', signal))
+    if (capabilities.test_no_auth !== true || capabilities.module_center !== true) return []
+    return cloudModules(await this.get(credentials, '/v1/module-center', signal), true)
+  }
+
+  private rememberViews(modules: CloudModule[]): CloudModule[] {
+    this.moduleViews = new Map(modules.flatMap(module => {
+      const path = module.enabled !== false && module.frontend ? frontendPath(module.frontend) : null
+      return path ? [[module.id, path] as const] : []
+    }))
+    return modules
+  }
+
   private async authorized<T>(
     operation: (active: Credentials, signal: AbortSignal) => Promise<T>,
   ): Promise<Result<T>> {
@@ -175,13 +230,17 @@ export class EarSession {
       return signal.aborted ? { ok: false, error: 'disconnected' } : { ok: true, value }
     } catch (error) {
       if (signal.aborted) return { ok: false, error: 'disconnected' }
-      return { ok: false, error: error instanceof EarError ? error.code : 'connection' }
+      return { ok: false, error: error instanceof EarError ? error.code
+        : error instanceof ModuleResponseError ? 'invalid_response' : 'connection' }
     }
   }
 
-  private async get(credentials: Credentials, path: string, signal: AbortSignal): Promise<unknown> {
+  private async get(credentials: Credentials, path: string, signal: AbortSignal, body?: object): Promise<unknown> {
+    const headers: Record<string, string> = { Accept: 'application/json' }
+    if (credentials.token) headers.Authorization = `Bearer ${credentials.token}`
+    if (body) headers['Content-Type'] = 'application/json'
     const response = await this.request(new URL(path, credentials.origin), {
-      headers: { Authorization: `Bearer ${credentials.token}`, Accept: 'application/json' },
+      headers, method: body ? 'PUT' : 'GET', body: body ? JSON.stringify(body) : undefined,
       redirect: 'manual',
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     })
@@ -191,6 +250,8 @@ export class EarSession {
       if (response.status === 401) throw new EarError('unauthorized')
       if (response.status === 403) throw new EarError('forbidden')
       if (response.status === 404) throw new EarError('not_found')
+      if (response.status === 409) throw new EarError('conflict')
+      if (response.status === 422) throw new EarError('invalid_input')
       throw new EarError('server')
     }
     try {
