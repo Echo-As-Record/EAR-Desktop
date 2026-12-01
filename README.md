@@ -8,6 +8,7 @@ EAR 的 macOS 和 Windows 客户端。EarRecorder 在 iPhone 上录音并上传�
 |---|---|
 | [系统架构](docs/architecture.md) | 三端职责、进程边界、录音到结果的流程 |
 | [云端接口与 MCP](docs/integration.md) | 已有接口、待确认契约和凭据处理 |
+| [桌面采集插件协议草案](docs/capture-plugins.md) | 插件接口、安装与启用方式、上游模块映射 |
 | [开发与双平台交付](docs/development.md) | 工程结构、构建步骤和实施顺序 |
 | [联调与验收](docs/verification.md) | 如何复跑合成 HTTPS 联调，以及真实云端与 Windows 的验收清单 |
 
