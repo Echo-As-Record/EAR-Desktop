@@ -22,6 +22,7 @@ from qrcode.image.pure import PyPNGImage
 from earlink import EarLinkServer, PairingRequest
 from earlink.wire import ENDPOINT_ID, valid
 from recording_imports import ImportRejected, RecordingImports, recording_request
+from relay_admission import has_managed_admission, watch_admission
 
 
 REQUEST_LIMIT = 65_536
@@ -81,6 +82,15 @@ class DesktopEndpoint:
 
     def status(self) -> dict:
         return {"endpoint_id": self.server.endpoint_id, "peers": [asdict(peer) for peer in self.server.peers()]}
+
+    async def watch_relay_admission(self) -> None:
+        endpoint_id = self.server.endpoint_id
+
+        def notify(state: str) -> None:
+            send({"method": "relay.admission", "params": {"endpoint_id": endpoint_id, "state": state}})
+
+        with suppress(BrokenPipeError):
+            await watch_admission(self.server._running_endpoint().online, notify)
 
     async def approve_pairing(self, request: PairingRequest) -> bool:
         request_id = uuid.uuid4().hex
@@ -176,10 +186,13 @@ class DesktopEndpoint:
 
     async def run(self) -> None:
         await self.server.start()
+        admission = None
         try:
             await asyncio.to_thread(self.imports.remove_interrupted)
             self.ready = True
             send({"method": "ready", "params": self.status()})
+            if has_managed_admission(self.server.relay_url):
+                admission = asyncio.create_task(self.watch_relay_admission())
             queue = stdio_requests()
             while line := await queue.get():
                 try:
@@ -202,6 +215,9 @@ class DesktopEndpoint:
                     break
         finally:
             self.closing = True
+            if admission is not None:
+                admission.cancel()
+                await asyncio.gather(admission, return_exceptions=True)
             await self.server.close()
             await asyncio.gather(*(task for _, task in self.importing.values()), return_exceptions=True)
 

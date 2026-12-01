@@ -4,7 +4,7 @@ import Markdown from 'react-markdown'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import { DateJump } from './date-jump.js'
-import { EarLinkDevices, EarLinkRecordings } from './earlink.js'
+import { EarLinkDevices, EarLinkRecordings, EarLinkRelayApproval } from './earlink.js'
 import { Icon } from './icon.js'
 import { RecordingPanel } from './recording.js'
 import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
@@ -408,6 +408,7 @@ function App() {
   }
 
   return <main className="application">
+    {!offlinePreview && <EarLinkRelayApproval />}
     <aside className="app-sidebar">
       <nav className="app-navigation" aria-label="主导航">
         {navigationButton('summary')}

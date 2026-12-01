@@ -10,6 +10,8 @@ const recordingPattern = /^[a-f0-9]{32}$/
 const maxFrameLength = 1024 * 1024
 const startupTimeoutMs = 60_000
 const replyTimeoutMs = 15_000
+const productionRelay = 'https://relay.mythlink.cn:30000'
+export const earLinkRelayAdmin = `${productionRelay}/admin/`
 
 type Helper = ChildProcessByStdio<Writable, Readable, null>
 type Command = { executable: string; args: string[] }
@@ -71,6 +73,8 @@ export class EarLinkService {
   private child: Helper | null = null
   private state: EarLinkStatus['state'] = 'starting'
   private lastStatus: HelperStatus | null = null
+  private pendingRelayApprovalFor: string | null = null
+  private dismissedRelayApprovalFor: string | null = null
   private invitation: { text: string; expiresAt: number } | null = null
   private cachedRecordings: EarLinkRecording[] = []
   private readonly pairings = new Map<string, PendingPairing>()
@@ -109,6 +113,7 @@ export class EarLinkService {
       service.child = null
       service.state = 'failed'
       service.lastStatus = null
+      service.pendingRelayApprovalFor = null
       service.invitation = null
       service.pairings.clear()
       for (const request of service.pending.values()) request.reject(new Error('EarLink stopped.'))
@@ -169,7 +174,34 @@ export class EarLinkService {
       this.pairings.set(requestId, { requestId, endpointId, name: label, expiresAt: Date.now() + remaining })
       this.onChanged()
     }
+    if (frame.method === 'relay.admission') this.receiveRelayAdmission(frame.params)
     if (frame.method === 'recording.imported') this.onChanged()
+  }
+
+  private receiveRelayAdmission(params: unknown): void {
+    if (this.relayArgs[0] !== '--relay' || this.relayArgs[1] !== productionRelay || this.state !== 'ready'
+      || params === null || typeof params !== 'object' || Array.isArray(params)) return
+    const { endpoint_id: endpointId, state } = object(params)
+    if (!matches(endpointId, endpointPattern) || endpointId !== this.lastStatus?.endpointId
+      || (state !== 'checking' && state !== 'online' && state !== 'approval_pending' && state !== 'unavailable')) return
+
+    const previous = this.relayApproval()
+    this.pendingRelayApprovalFor = state === 'approval_pending' ? endpointId : null
+    if (state === 'online' && this.dismissedRelayApprovalFor === endpointId) this.dismissedRelayApprovalFor = null
+    if (this.relayApproval() !== previous) this.onChanged()
+  }
+
+  relayApproval(): string | null {
+    const endpointId = this.pendingRelayApprovalFor
+    return endpointId && endpointId === this.lastStatus?.endpointId && endpointId !== this.dismissedRelayApprovalFor
+      ? endpointId : null
+  }
+
+  dismissRelayApproval(): void {
+    const endpointId = this.relayApproval()
+    if (!endpointId) return
+    this.dismissedRelayApprovalFor = endpointId
+    this.onChanged()
   }
 
   private clearExpiredPairings(): void {

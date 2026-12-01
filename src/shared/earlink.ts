@@ -7,6 +7,10 @@ export const earLinkChannels = {
   remove: 'earlink:remove',
   recordings: 'earlink:recordings',
   openRecording: 'earlink:open-recording',
+  relayApproval: 'earlink:relay-approval',
+  copyRelayApprovalId: 'earlink:copy-relay-approval-id',
+  openRelayAdmin: 'earlink:open-relay-admin',
+  dismissRelayApproval: 'earlink:dismiss-relay-approval',
   changed: 'earlink:changed',
 } as const
 
@@ -52,5 +56,9 @@ export interface EarLinkBridge {
   remove(endpointId: string): Promise<void>
   recordings(): Promise<EarLinkRecording[]>
   openRecording(endpointId: string, id: string): Promise<void>
+  relayApproval(): Promise<string | null>
+  copyRelayApprovalId(): Promise<void>
+  openRelayAdmin(): Promise<void>
+  dismissRelayApproval(): Promise<void>
   onChanged(listener: () => void): () => void
 }

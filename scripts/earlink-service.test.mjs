@@ -58,3 +58,61 @@ test('only committed EarLink recording IDs resolve to files inside the profile',
     await assert.rejects(link.recordingPath(endpoint, id), /recording is unavailable/)
   }
 })
+
+test('relay approval requires the production relay and the running endpoint', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-admission-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const endpoint = 'a'.repeat(64)
+  const other = 'b'.repeat(64)
+  const fixture = join(root, 'helper.mjs')
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    const status = { endpoint_id: '${endpoint}', peers: [] }
+    const events = [
+      { endpoint_id: '${other}', state: 'approval_pending' }, null,
+      { endpoint_id: '${endpoint}', state: 'unavailable' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'unavailable' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'online' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'online' },
+    ]
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'shutdown') break
+      send({ method: 'relay.admission', params: events.shift() })
+      send({ id, result: status })
+    }
+  `)
+
+  function start(relayArgs) {
+    let changes = 0
+    const ready = Promise.withResolvers()
+    const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), relayArgs, () => {
+      if (++changes === 2) ready.resolve()
+    })
+    t.after(() => link.stop())
+    link.start()
+    return { link, ready: ready.promise, changeCount: () => changes }
+  }
+
+  const { link, ready, changeCount } = start(['--relay', 'https://relay.mythlink.cn:30000'])
+  await ready
+  const expected = [null, null, null, endpoint, endpoint, null, null, null, endpoint, null]
+  for (const [index, approval] of expected.entries()) {
+    await link.status()
+    assert.equal(link.relayApproval(), approval)
+    if (index === 4) link.dismissRelayApproval()
+  }
+  assert.equal(changeCount(), 6)
+
+  const custom = start(['--relay', 'https://relay.example.org'])
+  await custom.ready
+  for (let i = 0; i < 5; i++) await custom.link.status()
+  assert.equal(custom.link.relayApproval(), null)
+  assert.equal(custom.changeCount(), 2)
+})

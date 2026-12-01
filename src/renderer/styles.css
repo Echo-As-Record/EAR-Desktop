@@ -330,7 +330,11 @@ button.source-selected, button.source-selected:not(:disabled):hover { background
 .earlink-pairing { display: flex; align-items: center; flex-wrap: wrap; gap: 0.85rem; margin-top: 0.8rem; }
 .earlink-pairing img { width: min(12.5rem, 100%); height: auto; border: 1px solid var(--line); display: block; }
 .earlink-device-id { overflow-wrap: anywhere; }
-.earlink-actions { display: flex; gap: 0.45rem; margin-top: 0.4rem; }
+.earlink-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.4rem; }
+.earlink-approval { width: min(calc(100% - 2rem), 25rem); padding: 1.15rem; color: var(--text); background: var(--paper); border: 1px solid var(--line); border-radius: 0.65rem; }
+.earlink-approval::backdrop { background: #1f1f1f35; }
+.earlink-approval > p { margin-block: 0.45rem; }
+.earlink-approval .earlink-actions { margin-top: 0.8rem; }
 .earlink-manage { margin-inline-start: auto; font-size: 0.78rem; }
 .earlink-recording-time { color: var(--text); font-weight: 650; }
 

@@ -38,6 +38,10 @@ const earLink: EarLinkBridge = {
   remove: endpointId => ipcRenderer.invoke('earlink:remove', endpointId),
   recordings: () => ipcRenderer.invoke('earlink:recordings'),
   openRecording: (endpointId, id) => ipcRenderer.invoke('earlink:open-recording', endpointId, id),
+  relayApproval: () => ipcRenderer.invoke('earlink:relay-approval'),
+  copyRelayApprovalId: () => ipcRenderer.invoke('earlink:copy-relay-approval-id'),
+  openRelayAdmin: () => ipcRenderer.invoke('earlink:open-relay-admin'),
+  dismissRelayApproval: () => ipcRenderer.invoke('earlink:dismiss-relay-approval'),
   onChanged: listener => {
     const channel = 'earlink:changed'
     const notify = () => listener()

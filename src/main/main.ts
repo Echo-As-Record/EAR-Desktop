@@ -8,7 +8,7 @@ import { recordingChannels } from '../shared/recording.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
-import { EarLinkService, earLinkCommand } from './earlink.js'
+import { EarLinkService, earLinkCommand, earLinkRelayAdmin } from './earlink.js'
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
@@ -61,6 +61,12 @@ function earLinkFor(event: IpcMainInvokeEvent): EarLinkService {
   return earLink
 }
 
+function relayApprovalId(event: IpcMainInvokeEvent): string {
+  const endpointId = earLinkFor(event).relayApproval()
+  if (!endpointId) throw new Error('No pending EarLink relay approval.')
+  return endpointId
+}
+
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
 ipcMain.handle(channels.connect, (event, token: unknown) => sessionFor(event).connect(token))
 ipcMain.handle(channels.disconnect, event => sessionFor(event).disconnect())
@@ -90,6 +96,13 @@ ipcMain.handle(earLinkChannels.openRecording, async (event, endpointId: unknown,
   const file = await earLinkFor(event).recordingPath(endpointId, id)
   if (await shell.openPath(file)) throw new Error('Could not open the EarLink recording.')
 })
+ipcMain.handle(earLinkChannels.relayApproval, event => earLinkFor(event).relayApproval())
+ipcMain.handle(earLinkChannels.copyRelayApprovalId, event => clipboard.writeText(relayApprovalId(event)))
+ipcMain.handle(earLinkChannels.openRelayAdmin, event => {
+  relayApprovalId(event)
+  return shell.openExternal(earLinkRelayAdmin)
+})
+ipcMain.handle(earLinkChannels.dismissRelayApproval, event => earLinkFor(event).dismissRelayApproval())
 
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize

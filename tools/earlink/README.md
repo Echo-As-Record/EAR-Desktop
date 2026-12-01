@@ -13,6 +13,8 @@
 
 `ready` 带 `status` 的同一份状态。连接 `path` 为 `direct`、`relay` 或 `null`。`pairing.requested` 带 `request_id`、`endpoint_id`、`name` 和 `expires_in_ms`。`recording.imported` 带 `endpoint_id` 和 `id`，只在首次提交时发出。客户端重启后可直接读 `recording.list` 恢复列表。
 
+使用默认部署 `https://relay.mythlink.cn:30000` 时，`ready` 之后会收到带 `endpoint_id` 和 `state` 的 `relay.admission`。状态为 `checking`、`online`、`approval_pending` 或 `unavailable`。只有中继健康检查通过并且设备尚未接入时才提示可能需要审批。收到 `online` 后可关闭提示。局域网和自定义中继不产生此事件。
+
 ## 手机录音传输
 
 手机和桌面使用 [EarLink v1 协议](https://github.com/Echo-As-Record/EarLink/blob/0a460047e787c29d3340c040bb34bf81dae9758a/PROTOCOL.md) 配对。由手机发起数据会话。手机用既有文件流先发送封口 M4A，再发送选配的 `.jsonl.gz` Context。目录归属来自 Iroh 认证的手机设备 ID。录音上限 256 MiB，压缩 Context 上限 32 MiB。文件流确认只表示接收目录已有通过 SHA-256 校验的文件。
