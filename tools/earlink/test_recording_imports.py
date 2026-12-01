@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from earlink import FileInfo
 from earlink.transfer import derived_file_id
@@ -45,7 +46,8 @@ class RecordingImportTests(unittest.TestCase):
         audio = self.received("clip.m4a", AUDIO)
         context = self.received("clip.jsonl.gz", CONTEXT)
         request = self.request(audio, context)
-        pending = self.store.prepare(PEER, request)
+        with patch("recording_imports.time.time_ns", return_value=3_000_000_000):
+            pending = self.store.prepare(PEER, request, "Fixture Phone")
         self.assertEqual(self.store.list(100), [])
         self.store.publish(PEER, JOB, pending)
         shutil.rmtree(self.inbox)
@@ -57,6 +59,7 @@ class RecordingImportTests(unittest.TestCase):
         self.assertEqual(rows[0], {
             "id": JOB, "endpoint_id": PEER, "name": "clip.m4a", "size": len(AUDIO),
             "started_at_ms": 1_000, "ended_at_ms": 2_000, "path": f"imports/{PEER}/{JOB}/recording.m4a",
+            "received_at_ms": 3_000, "peer_name": "Fixture Phone",
         })
         media = self.state / rows[0]["path"]
         self.assertEqual(media.read_bytes(), AUDIO)

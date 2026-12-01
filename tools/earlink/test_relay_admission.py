@@ -2,7 +2,7 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
-from relay_admission import MANAGED_RELAY_URL, _relay_healthy, has_managed_admission, watch_admission
+from relay_admission import MANAGED_RELAY_URL, _relay_healthy, check_admission, has_managed_admission, watch_admission
 
 
 class RelayAdmissionTests(unittest.IsolatedAsyncioTestCase):
@@ -41,6 +41,25 @@ class RelayAdmissionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(watch_admission(connected.wait, states.append), timeout=1)
         probe.assert_not_called()
         self.assertEqual(states, ["checking", "online"])
+
+    async def test_manual_check_prefers_connection_established_during_health_probe(self):
+        connected = asyncio.Event()
+        wait = asyncio.wait
+
+        async def skip_wait(tasks, *, timeout):
+            return await wait(tasks, timeout=0)
+
+        async def probe_health(_probe):
+            connected.set()
+            await asyncio.sleep(0)
+            return True
+
+        with (
+            patch("relay_admission.asyncio.wait", side_effect=skip_wait),
+            patch("relay_admission.asyncio.to_thread", side_effect=probe_health) as probe,
+        ):
+            self.assertEqual(await check_admission(connected.wait, managed=True), "online")
+        probe.assert_awaited_once_with(_relay_healthy)
 
     async def test_shutdown_cancels_pending_online_wait(self):
         started = asyncio.Event()

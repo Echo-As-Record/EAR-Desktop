@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { EarBridge } from '../shared/ear.js'
 import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
+import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
+import type { MeetingBridge } from '../shared/meeting.js'
 
 const ear: EarBridge = {
   configured: () => ipcRenderer.invoke('ear:configured'),
@@ -29,14 +31,55 @@ const recording: RecordingBridge = {
 }
 contextBridge.exposeInMainWorld('earRecording', recording)
 
+const meeting: MeetingBridge = {
+  list: () => ipcRenderer.invoke('meeting:list'),
+  sources: () => ipcRenderer.invoke('meeting:sources'),
+  select: (id, systemAudio) => ipcRenderer.invoke('meeting:select', id, systemAudio),
+  start: (systemAudio, microphone) => ipcRenderer.invoke('meeting:start', systemAudio, microphone),
+  append: (id, chunk) => ipcRenderer.invoke('meeting:append', id, chunk),
+  finish: (id, complete) => ipcRenderer.invoke('meeting:finish', id, complete),
+  open: id => ipcRenderer.invoke('meeting:open', id),
+  automationStatus: () => ipcRenderer.invoke('meeting:automation-status'),
+  saveAutomation: settings => ipcRenderer.invoke('meeting:automation-save', settings),
+  requestAutomationPermission: () => ipcRenderer.invoke('meeting:automation-permission'),
+  resolveDetection: (id, choice) => ipcRenderer.invoke('meeting:automation-resolve', id, choice),
+  openScreenPermissions: () => ipcRenderer.invoke('meeting:automation-screen-settings'),
+  onAutomationChanged: listener => {
+    const channel = 'meeting:automation-changed'
+    const notify = () => listener()
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+  presentPrompt: id => ipcRenderer.invoke('meeting:prompt-present', id),
+}
+contextBridge.exposeInMainWorld('earMeeting', meeting)
+
+const desktopActivity: DesktopActivityBridge = {
+  status: () => ipcRenderer.invoke('desktop-activity:status'),
+  start: () => ipcRenderer.invoke('desktop-activity:start'),
+  stop: () => ipcRenderer.invoke('desktop-activity:stop'),
+  recent: limit => ipcRenderer.invoke('desktop-activity:recent', limit),
+  onChanged: listener => {
+    const channel = 'desktop-activity:changed'
+    const notify = () => listener()
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+}
+contextBridge.exposeInMainWorld('desktopActivity', desktopActivity)
+
 const earLink: EarLinkBridge = {
   status: () => ipcRenderer.invoke('earlink:status'),
   retry: () => ipcRenderer.invoke('earlink:retry'),
+  checkRelay: () => ipcRenderer.invoke('earlink:check-relay'),
+  saveRelay: (url, port) => ipcRenderer.invoke('earlink:save-relay', url, port),
+  copyDeviceId: endpointId => ipcRenderer.invoke('earlink:copy-device-id', endpointId),
   invite: () => ipcRenderer.invoke('earlink:invite'),
   copyInvite: () => ipcRenderer.invoke('earlink:copy-invite'),
   respond: (requestId, approved) => ipcRenderer.invoke('earlink:respond', requestId, approved),
   remove: endpointId => ipcRenderer.invoke('earlink:remove', endpointId),
   recordings: () => ipcRenderer.invoke('earlink:recordings'),
+  setReceivingEnabled: enabled => ipcRenderer.invoke('earlink:set-receiving-enabled', enabled),
   openRecording: (endpointId, id) => ipcRenderer.invoke('earlink:open-recording', endpointId, id),
   relayApproval: () => ipcRenderer.invoke('earlink:relay-approval'),
   copyRelayApprovalId: () => ipcRenderer.invoke('earlink:copy-relay-approval-id'),

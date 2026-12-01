@@ -13,6 +13,8 @@
 
 `npm ci` 按锁文件安装依赖，`npm run typecheck` 检查主进程和渲染进程，`npm run build` 编译两个进程，`npm start` 打开已编译的窗口。`npm run dev` 合并构建与启动。当前使用本地 HTML 加载界面，便于开发时验证与打包后相同的加载方式。
 
+macOS 构建使用 Xcode 或 Command Line Tools 提供的 Swift 编译器生成会议检测辅助程序。安装预览包时辅助程序随应用交付。构建后可运行 `node --test scripts/meeting-probe.test.mjs`，用合成控件标签和窗口数据验证检测条件。
+
 本机合成联调的复跑步骤和各平台验证状态见 [联调与验收](verification.md)。
 
 ## 实施顺序

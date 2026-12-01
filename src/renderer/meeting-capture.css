@@ -1,0 +1,16 @@
+.meeting-picker h2 { margin: 0 0 1.1rem; }
+.meeting-picker fieldset { display: flex; flex-wrap: wrap; gap: 0.65rem 1.35rem; margin: 0 0 0.95rem; padding: 0; border: 0; }
+.meeting-picker legend { margin-bottom: 0.4rem; color: var(--muted); font-size: 0.86rem; }
+.meeting-picker label { display: inline-flex; align-items: center; gap: 0.42rem; cursor: pointer; }
+.meeting-picker input { margin: 0; accent-color: var(--accent); }
+.meeting-picker select {
+  width: 100%; margin: 0 0 0.95rem; padding: 0.4rem 0.65rem;
+  border: 1px solid var(--line); border-radius: 0.55rem; background: var(--surface); color: var(--text); font: inherit;
+}
+.meeting-picker .meeting-picker-hint { color: var(--muted); font-size: 0.85rem; }
+.meeting-picker-actions { display: flex; gap: 0.5rem; }
+.meeting-options { overflow: hidden; }
+.meeting-option { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap; padding: 0.65rem 0.85rem; }
+.meeting-option + .meeting-option { border-top: 1px solid var(--line); }
+.meeting-option p { font-size: 0.8rem; }
+.meeting-option select { padding: 0.25rem 0.5rem; border-radius: 0.45rem; border: 1px solid var(--line); color: var(--text); background: var(--surface); font: inherit; }

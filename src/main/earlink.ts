@@ -1,9 +1,11 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { realpath, stat } from 'node:fs/promises'
+import { mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import type { EarLinkInvite, EarLinkPairing, EarLinkPeer, EarLinkRecording, EarLinkStatus } from '../shared/earlink.js'
+import type { EarLinkInvite, EarLinkPairing, EarLinkPeer, EarLinkRecording, EarLinkRelayStatus, EarLinkStatus } from '../shared/earlink.js'
+import { connectionOrigin } from './ear-api.js'
 
 const endpointPattern = /^[a-f0-9]{64}$/
 const recordingPattern = /^[a-f0-9]{32}$/
@@ -11,12 +13,13 @@ const maxFrameLength = 1024 * 1024
 const startupTimeoutMs = 60_000
 const replyTimeoutMs = 15_000
 const productionRelay = 'https://relay.mythlink.cn:30000'
+const defaultQuicPort = 7842
 export const earLinkRelayAdmin = `${productionRelay}/admin/`
 
 type Helper = ChildProcessByStdio<Writable, Readable, null>
 type Command = { executable: string; args: string[] }
 type Pending = { resolve(value: unknown): void; reject(error: Error): void }
-type HelperStatus = { endpointId: string; peers: EarLinkPeer[] }
+type HelperStatus = Pick<EarLinkStatus, 'endpointId' | 'peers' | 'receivingEnabled' | 'receivingFiles' | 'importingRecordings'>
 type PendingPairing = EarLinkPairing & { expiresAt: number }
 
 function object(value: unknown): Record<string, unknown> {
@@ -38,11 +41,27 @@ function timestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15
 }
 
+export function relaySettingsArgs(url: unknown, port: unknown): string[] {
+  if (url === '' || url === null) return []
+  const origin = typeof url === 'string' && url.length <= 1024 ? connectionOrigin(url) : null
+  if (!origin || typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Enter an HTTPS relay origin and a UDP port between 1 and 65535.')
+  }
+  return ['--relay', origin, '--relay-quic-port', String(port)]
+}
+
+function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
 function readStatus(value: unknown): HelperStatus {
-  const { endpoint_id: endpointId, peers } = object(value)
+  const { endpoint_id: endpointId, peers, receiving_enabled, receiving_files, importing_recordings } = object(value)
   if (!matches(endpointId, endpointPattern) || !Array.isArray(peers)) throw new Error('EarLink returned invalid devices.')
   return {
     endpointId,
+    receivingEnabled: typeof receiving_enabled === 'boolean' ? receiving_enabled : undefined,
+    receivingFiles: count(receiving_files),
+    importingRecordings: count(importing_recordings),
     peers: peers.flatMap(value => {
       const { endpoint_id: endpointId, name: label, connected, path } = object(value)
       if (!matches(endpointId, endpointPattern) || !name(label) || typeof connected !== 'boolean'
@@ -75,6 +94,9 @@ export class EarLinkService {
   private lastStatus: HelperStatus | null = null
   private pendingRelayApprovalFor: string | null = null
   private dismissedRelayApprovalFor: string | null = null
+  private relayState: EarLinkRelayStatus['state'] = 'unchecked'
+  private relayCheckedAtMs?: number
+  private savingRelay = false
   private invitation: { text: string; expiresAt: number } | null = null
   private cachedRecordings: EarLinkRecording[] = []
   private readonly pairings = new Map<string, PendingPairing>()
@@ -84,12 +106,12 @@ export class EarLinkService {
   constructor(
     private readonly root: string,
     private readonly command: () => Command | null,
-    private readonly relayArgs: string[],
+    private relayArgs: string[],
     private readonly onChanged: () => void,
   ) {}
 
   start(): void {
-    if (this.child) return
+    if (this.child || this.savingRelay) return
     const command = this.command()
     if (!command) {
       this.state = 'missing'
@@ -102,6 +124,8 @@ export class EarLinkService {
     })
     this.child = child
     this.state = 'starting'
+    this.relayState = 'unchecked'
+    this.relayCheckedAtMs = undefined
     this.onChanged()
     let buffer = ''
     const timer = setTimeout(fail, startupTimeoutMs)
@@ -114,6 +138,8 @@ export class EarLinkService {
       service.state = 'failed'
       service.lastStatus = null
       service.pendingRelayApprovalFor = null
+      service.relayState = 'unchecked'
+      service.relayCheckedAtMs = undefined
       service.invitation = null
       service.pairings.clear()
       for (const request of service.pending.values()) request.reject(new Error('EarLink stopped.'))
@@ -175,20 +201,105 @@ export class EarLinkService {
       this.onChanged()
     }
     if (frame.method === 'relay.admission') this.receiveRelayAdmission(frame.params)
-    if (frame.method === 'recording.imported') this.onChanged()
+    if (frame.method === 'recording.imported' || frame.method === 'recording.state') this.onChanged()
   }
 
   private receiveRelayAdmission(params: unknown): void {
-    if (this.relayArgs[0] !== '--relay' || this.relayArgs[1] !== productionRelay || this.state !== 'ready'
+    if (!this.usesManagedRelay() || this.state !== 'ready'
       || params === null || typeof params !== 'object' || Array.isArray(params)) return
     const { endpoint_id: endpointId, state } = object(params)
     if (!matches(endpointId, endpointPattern) || endpointId !== this.lastStatus?.endpointId
       || (state !== 'checking' && state !== 'online' && state !== 'approval_pending' && state !== 'unavailable')) return
 
+    this.updateRelayState(state, endpointId)
+  }
+
+  private updateRelayState(state: 'checking' | 'online' | 'approval_pending' | 'unavailable', endpointId: string): void {
     const previous = this.relayApproval()
+    this.relayState = state
+    this.relayCheckedAtMs = state === 'checking' ? undefined : Date.now()
     this.pendingRelayApprovalFor = state === 'approval_pending' ? endpointId : null
     if (state === 'online' && this.dismissedRelayApprovalFor === endpointId) this.dismissedRelayApprovalFor = null
     if (this.relayApproval() !== previous) this.onChanged()
+  }
+
+  usesManagedRelay(): boolean {
+    return this.relayArgs[1] === productionRelay
+  }
+
+  knownDeviceId(endpointId: unknown): string {
+    this.clearExpiredPairings()
+    if (!matches(endpointId, endpointPattern)
+      || !(endpointId === this.lastStatus?.endpointId
+        || this.lastStatus?.peers.some(peer => peer.endpointId === endpointId)
+        || Array.from(this.pairings.values()).some(pairing => pairing.endpointId === endpointId))) {
+      throw new Error('Unknown EarLink device.')
+    }
+    return endpointId
+  }
+
+  async checkRelay(): Promise<EarLinkStatus> {
+    const endpointId = this.lastStatus?.endpointId
+    const child = this.child
+    if (!this.relayArgs.length || !endpointId || this.state !== 'ready') return this.status()
+    this.relayState = 'checking'
+    this.relayCheckedAtMs = undefined
+    this.onChanged()
+    try {
+      const { state } = object(await this.request('relay.check'))
+      if (child === this.child) {
+        if (state !== 'online' && state !== 'unavailable' && !(state === 'approval_pending' && this.usesManagedRelay())) {
+          throw new Error('EarLink returned an invalid relay status.')
+        }
+        this.updateRelayState(state, endpointId)
+      }
+    } catch {
+      if (child === this.child && this.relayState === 'checking') this.relayState = 'unchecked'
+      throw new Error('EarLink could not check the relay.')
+    } finally {
+      this.onChanged()
+    }
+    return this.status()
+  }
+
+  async saveRelay(url: unknown, port: unknown): Promise<EarLinkStatus> {
+    const args = relaySettingsArgs(url, port)
+    if (this.savingRelay) throw new Error('EarLink is already applying a relay change.')
+    if (JSON.stringify(args) === JSON.stringify(this.relayArgs)) return this.status()
+    this.savingRelay = true
+    const settings = join(this.root, 'relay-settings.json')
+    const staging = join(this.root, `.relay-settings-${randomUUID()}`)
+    try {
+      await mkdir(this.root, { recursive: true, mode: 0o700 })
+      try {
+        await writeFile(staging, JSON.stringify({ url: args[1] ?? null, quicPort: args.length ? port : null }), {
+          mode: 0o600, flag: 'wx', flush: true,
+        })
+        await rename(staging, settings)
+      } finally {
+        await rm(staging, { force: true })
+      }
+      this.relayArgs = args
+      this.relayCheckedAtMs = undefined
+      this.relayState = 'unchecked'
+      this.pendingRelayApprovalFor = null
+      this.dismissedRelayApprovalFor = null
+      const child = this.child
+      if (child) {
+        this.state = 'starting'
+        this.invitation = null
+        this.onChanged()
+        await new Promise<void>(resolve => {
+          const timeout = setTimeout(() => child.kill('SIGKILL'), 8_000)
+          child.once('close', () => { clearTimeout(timeout); resolve() })
+          this.stop()
+        })
+      }
+    } finally {
+      this.savingRelay = false
+    }
+    this.start()
+    return this.status()
   }
 
   relayApproval(): string | null {
@@ -242,8 +353,27 @@ export class EarLinkService {
       state: this.state,
       endpointId: this.lastStatus?.endpointId ?? null,
       peers: this.lastStatus?.peers ?? [],
+      receivingEnabled: this.lastStatus?.receivingEnabled,
+      receivingFiles: this.lastStatus?.receivingFiles,
+      importingRecordings: this.lastStatus?.importingRecordings,
       pairings: Array.from(this.pairings.values(), ({ requestId, endpointId, name }) => ({ requestId, endpointId, name })),
+      relay: {
+        url: this.relayArgs[1] ?? null,
+        quicPort: this.relayArgs.length ? Number(this.relayArgs[3] ?? defaultQuicPort) : null,
+        state: this.relayArgs.length ? this.relayState : 'disabled',
+        checkedAtMs: this.relayCheckedAtMs,
+      },
     }
+  }
+
+  async setReceivingEnabled(enabled: unknown): Promise<EarLinkStatus> {
+    if (typeof enabled !== 'boolean') throw new Error('An EarLink recording reception decision is required.')
+    const child = this.child
+    const result = readStatus(await this.request('recording.set_receiving', { enabled }))
+    if (result.receivingEnabled !== enabled || this.child !== child) throw new Error('EarLink did not change recording reception.')
+    this.lastStatus = result
+    this.onChanged()
+    return this.status()
   }
 
   async invite(): Promise<EarLinkInvite> {
@@ -289,12 +419,19 @@ export class EarLinkService {
     const { recordings } = object(await this.request('recording.list', { limit: 100 }))
     if (!Array.isArray(recordings) || recordings.length > 100) throw new Error('EarLink returned invalid recordings.')
     this.cachedRecordings = recordings.flatMap(value => {
-      const { id, endpoint_id: endpointId, name: label, started_at_ms: startedAtMs, ended_at_ms: endedAtMs, size, path } = object(value)
+      const {
+        id, endpoint_id: endpointId, name: label, peer_name: peerName, started_at_ms: startedAtMs,
+        ended_at_ms: endedAtMs, received_at_ms: receivedAtMs, size, path,
+      } = object(value)
       if (!matches(id, recordingPattern) || !matches(endpointId, endpointPattern) || !name(label)
         || path !== `imports/${endpointId}/${id}/recording.m4a`
         || !timestamp(startedAtMs) || !timestamp(endedAtMs) || endedAtMs < startedAtMs
         || typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0) return []
-      return [{ id, endpointId, startedAtMs, endedAtMs }]
+      return [{
+        id, endpointId, startedAtMs, endedAtMs,
+        ...(name(peerName) && { peerName }),
+        ...(timestamp(receivedAtMs) && { receivedAtMs }),
+      }]
     })
     return this.cachedRecordings
   }

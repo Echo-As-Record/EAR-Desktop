@@ -11,7 +11,9 @@
 | `recording.list` | 可选 `limit`，范围 1–100，默认 100 | `recordings`，每条含 `id`、`endpoint_id`、`name`、`started_at_ms`、`ended_at_ms`、`size` 和相对状态目录的 `path`。 |
 | `shutdown` | 无 | `{ "stopped": true }`，随后退出。 |
 
-`ready` 带 `status` 的同一份状态。连接 `path` 为 `direct`、`relay` 或 `null`。`pairing.requested` 带 `request_id`、`endpoint_id`、`name` 和 `expires_in_ms`。`recording.imported` 带 `endpoint_id` 和 `id`，只在首次提交时发出。客户端重启后可直接读 `recording.list` 恢复列表。
+`ready` 带 `status` 的同一份状态。连接 `path` 为 `direct`、`relay` 或 `null`。`pairing.requested` 带 `request_id`、`endpoint_id`、`name` 和 `expires_in_ms`。`recording.imported` 带 `endpoint_id` 和 `id`，只在首次提交时发出。客户端重启后可直接读 `recording.list` 恢复列表。新导入记录包含 `received_at_ms` 和 `peer_name`，旧记录可缺省。`relay.check` 等待当前设备可用的 Iroh 中继，返回本次检查的 `state`。
+
+`recording.set_receiving` 接收布尔值 `enabled` 并返回状态快照，设置会随本机配置保存。状态有 `receiving_enabled`、`receiving_files` 和 `importing_recordings`，`recording.state` 提示客户端刷新它们。暂停会中断在途文件并保留已有断点，配对继续有效。暂停期间的 `recording.import` 返回 `receiving_paused`，恢复后手机按现有重试流程补传。
 
 使用默认部署 `https://relay.mythlink.cn:30000` 时，`ready` 之后会收到带 `endpoint_id` 和 `state` 的 `relay.admission`。状态为 `checking`、`online`、`approval_pending` 或 `unavailable`。只有中继健康检查通过并且设备尚未接入时才提示可能需要审批。收到 `online` 后可关闭提示。局域网和自定义中继不产生此事件。
 

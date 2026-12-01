@@ -21,8 +21,9 @@ from qrcode.image.pure import PyPNGImage
 
 from earlink import EarLinkServer, PairingRequest
 from earlink.wire import ENDPOINT_ID, valid
+from capture_inbox import CaptureInbox
 from recording_imports import ImportRejected, RecordingImports, recording_request
-from relay_admission import has_managed_admission, watch_admission
+from relay_admission import check_admission, has_managed_admission, watch_admission
 
 
 REQUEST_LIMIT = 65_536
@@ -73,6 +74,9 @@ class DesktopEndpoint:
             allow_file_key=args.allow_file_key,
             approve_pairing=self.approve_pairing,
         )
+        self.inbox = CaptureInbox(args.state_dir, self.recording_changed)
+        # EarLink v1 uses this inbox for authenticated file streams.
+        self.server._inbox = self.inbox
         self.imports = RecordingImports(args.state_dir)
         self.pairing: tuple[str, asyncio.Future[bool]] | None = None
         self.importing: dict[str, tuple[dict, asyncio.Task[dict]]] = {}
@@ -81,7 +85,16 @@ class DesktopEndpoint:
         self.server.register_handler("recording.import", self.receive_recording)
 
     def status(self) -> dict:
-        return {"endpoint_id": self.server.endpoint_id, "peers": [asdict(peer) for peer in self.server.peers()]}
+        return {
+            "endpoint_id": self.server.endpoint_id, "peers": [asdict(peer) for peer in self.server.peers()],
+            "receiving_enabled": self.inbox.enabled, "receiving_files": len(self.inbox.transfers),
+            "importing_recordings": len(self.importing),
+        }
+
+    def recording_changed(self) -> None:
+        if self.ready and not self.closing:
+            with suppress(OSError):
+                send({"method": "recording.state"})
 
     async def watch_relay_admission(self) -> None:
         endpoint_id = self.server.endpoint_id
@@ -108,6 +121,8 @@ class DesktopEndpoint:
             self.pairing = None
 
     async def receive_recording(self, peer_id: str, args: dict) -> dict:
+        if not self.inbox.enabled:
+            return {"imported": False, "error": "receiving_paused"}
         try:
             request = recording_request(args)
         except ImportRejected as exc:
@@ -120,16 +135,20 @@ class DesktopEndpoint:
             return await asyncio.shield(running[1])
         if not self.ready or self.closing or len(self.importing) >= IMPORT_LIMIT:
             return {"imported": False, "error": "busy"}
-        task = asyncio.create_task(self.import_recording(peer_id, request))
+        task = asyncio.create_task(self.import_recording(peer_id, request, self.inbox.revision))
         self.importing[peer_id] = (request, task)
+        self.recording_changed()
         # The peer can disconnect or its command can expire while the file copy runs.
         # The import keeps ownership until it has committed or removed the staged files.
         return await asyncio.shield(task)
 
-    async def import_recording(self, peer_id: str, request: dict) -> dict:
+    async def import_recording(self, peer_id: str, request: dict, revision: int) -> dict:
         pending = None
         try:
-            pending = await asyncio.to_thread(self.imports.prepare, peer_id, request)
+            peer_name = next((peer.name for peer in self.server.peers() if peer.endpoint_id == peer_id), None)
+            pending = await asyncio.to_thread(self.imports.prepare, peer_id, request, peer_name)
+            if not self.inbox.enabled or self.inbox.revision != revision:
+                raise ImportRejected("receiving_paused")
             if self.closing or not any(peer.endpoint_id == peer_id for peer in self.server.peers()):
                 raise ImportRejected("device_removed")
             if pending is not None:
@@ -145,11 +164,23 @@ class DesktopEndpoint:
             if pending is not None:
                 shutil.rmtree(pending, ignore_errors=True)
             self.importing.pop(peer_id, None)
+            self.recording_changed()
 
     async def request(self, method: str, params: dict) -> dict:
         match method:
             case "status":
                 return self.status()
+            case "recording.set_receiving":
+                enabled = params.get("enabled")
+                if type(enabled) is not bool:
+                    raise ValueError("Recording reception requires a boolean")
+                self.inbox.configure(enabled)
+                return self.status()
+            case "relay.check":
+                if not self.server.relay_url:
+                    return {"state": "unavailable"}
+                online = self.server._running_endpoint().online
+                return {"state": await check_admission(online, has_managed_admission(self.server.relay_url))}
             case "invite":
                 text = self.server.create_invite(expires_in=INVITE_SECONDS)
                 buffer = io.BytesIO()

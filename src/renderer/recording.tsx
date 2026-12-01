@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import workletUrl from './recording-worklet.js?url&no-inline'
 import { maxSamples, sampleRate, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
+import { CaptureBack } from './capture-overview.js'
 import { Icon } from './icon.js'
 import { offlinePreview, previewRecordings } from './offline-preview.js'
 
@@ -64,7 +65,7 @@ async function capture(onEnded: () => void) {
           return Math.min(1, peak * 3)
         })
       },
-      async stop(onMicrophoneClosed: () => void) {
+      async stop() {
         await new Promise<void>(resolve => {
           const timer = window.setTimeout(resolve, 600)
           flush = () => { window.clearTimeout(timer); resolve() }
@@ -73,7 +74,6 @@ async function capture(onEnded: () => void) {
         input.disconnect()
         node.port.close()
         for (const track of stream.getTracks()) track.stop()
-        onMicrophoneClosed()
         await audio.close().catch(() => {})
         await writes
         await window.earRecording.finish()
@@ -97,9 +97,8 @@ function simulateCapture(save: (item: LocalRecording) => void) {
       return Array.from({ length: waveBars }, (_, index) =>
         0.1 + Math.abs(Math.sin(index * 0.43 - phase) * Math.cos(index * 0.19 + phase)) * 0.85)
     },
-    async stop(onMicrophoneClosed: () => void) {
+    async stop() {
       save({ id: crypto.randomUUID(), startedAt, durationMs: Math.round(performance.now() - start), state: 'saved' })
-      onMicrophoneClosed()
     },
   }
 }
@@ -122,16 +121,39 @@ const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机�
 const previewStateLabel = { incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
-export function RecordingPanel({ visible, onRecording }: { visible: boolean; onRecording: (recording: boolean) => void }) {
+type Phase = 'idle' | 'starting' | 'recording' | 'saving'
+type RecordingProblem = { status: string; message: string }
+export interface MicrophoneStatus {
+  phase: Phase
+  available: boolean | null
+  problem: RecordingProblem | null
+}
+export interface MicrophoneControl { toggle(): void }
+
+export function RecordingPanel({ visible, observe, control, onStatus, onOverview }: {
+  visible: boolean
+  observe: boolean
+  control: Ref<MicrophoneControl>
+  onStatus: (status: MicrophoneStatus) => void
+  onOverview: () => void
+}) {
   const [list, setList] = useState<RecordingList | null>(null)
-  const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle')
+  const [phase, setPhase] = useState<Phase>('idle')
+  const currentPhase = useRef<Phase>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [waveform, setWaveform] = useState<number[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const [problem, setProblem] = useState<RecordingProblem | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploading, setUploading] = useState<string | null>(null)
   const [token, setToken] = useState('')
   const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
+  const available = list?.available ?? null
+
+  function changePhase(next: Phase) {
+    currentPhase.current = next
+    setPhase(next)
+  }
 
   async function refresh() {
     if (offlinePreview) {
@@ -139,11 +161,17 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
       setList({ available: true, uploadConfigured: false, deviceId: '', items: demoItems.current })
       return
     }
-    try { setList(await window.earRecording.list()) }
-    catch { setError('无法读取本机录音目录。') }
+    try {
+      setList(await window.earRecording.list())
+      setProblem(previous => previous?.status === '读取失败' ? null : previous)
+    } catch {
+      setProblem({ status: '读取失败', message: '无法读取本机录音目录。' })
+    }
   }
 
-  useEffect(() => { if (visible) void refresh() }, [visible])
+  useEffect(() => { if (observe) void refresh() }, [observe, visible])
+  useEffect(() => { onStatus({ phase, available, problem }) }, [phase, available, problem, onStatus])
+  useImperativeHandle(control, () => ({ toggle }))
   useEffect(() => {
     if (phase !== 'recording') return
     const start = performance.now()
@@ -160,34 +188,46 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
   }, [phase, visible])
 
   async function start() {
-    setError(null)
-    setPhase('starting')
+    if (currentPhase.current !== 'idle' || !available) return
+    setProblem(null)
+    changePhase('starting')
     setElapsed(0)
     setWaveform([])
+    let ended = false
+    let session: Awaited<ReturnType<typeof capture>> | undefined
     try {
-      current.current = offlinePreview
+      session = offlinePreview
         ? simulateCapture(item => { demoItems.current = [item, ...(demoItems.current ?? [])] })
-        : await capture(() => { void stop() })
-      setPhase('recording')
-      onRecording(true)
+        : await capture(() => {
+          ended = true
+          if (session && current.current === session) void stop()
+        })
+      current.current = session
+      changePhase('recording')
+      if (ended) void stop()
     } catch (cause) {
-      setError(detail(cause, '无法开始录音。'))
-      setPhase('idle')
+      const status = cause instanceof DOMException && cause.name === 'NotAllowedError' ? '需要权限' : '录音失败'
+      setProblem({ status, message: detail(cause, '无法开始录音。') })
+      changePhase('idle')
     }
   }
 
   async function stop() {
     const session = current.current
-    if (!session) return
+    if (currentPhase.current !== 'recording' || !session) return
     current.current = null
-    setPhase('saving')
-    try { await session.stop(() => onRecording(false)) }
-    catch (cause) { setError(detail(cause, '保存录音失败，已写入的音频仍保存在本机。')) }
+    changePhase('saving')
+    try { await session.stop() }
+    catch (cause) { setProblem({ status: '保存失败', message: detail(cause, '保存录音失败，已写入的音频仍保存在本机。') }) }
     finally {
-      onRecording(false)
       await refresh()
-      setPhase('idle')
+      changePhase('idle')
     }
+  }
+
+  function toggle() {
+    if (currentPhase.current === 'recording') void stop()
+    else if (currentPhase.current === 'idle') void start()
   }
 
   async function upload(id: string) {
@@ -196,38 +236,36 @@ export function RecordingPanel({ visible, onRecording }: { visible: boolean; onR
       await refresh()
       return
     }
-    setError(null)
+    setUploadError(null)
     setUploading(id)
     try { await window.earRecording.upload(id, token) }
-    catch (cause) { setError(detail(cause, '上传失败，录音仍保存在本机。')) }
+    catch (cause) { setUploadError(detail(cause, '上传失败，录音仍保存在本机。')) }
     finally {
       await refresh()
       setUploading(null)
     }
   }
 
+  const error = problem?.message ?? uploadError
   return <section id="recording-panel" className="recording-panel" hidden={!visible} aria-labelledby="recording-heading">
-    <div className="recording-inner">
-      <div className="recording-device">
-        <span className="recorder-icon"><Icon name="mic-filled" /></span>
-        <div>
-          <h2 id="recording-heading" tabIndex={-1}>桌面麦克风</h2>
-          <p className="muted">{offlinePreview ? '模拟麦克风' : '系统默认麦克风'}</p>
-        </div>
-      </div>
+    <div className="desktop-pane">
+      <header className="capture-detail-heading">
+        <CaptureBack onOverview={onOverview} />
+        <h2 id="recording-heading" className="page-title" tabIndex={-1}>桌面麦克风</h2>
+      </header>
       {list?.available && <div className="recording-card">
         <div className="recording-heading">
           <div>
+            <p className="recording-elapsed">{displayDuration(phase === 'recording' ? elapsed : 0)}</p>
             <p className={phase === 'recording' ? 'recording-status' : 'muted'}>
               {phase === 'recording' ? (offlinePreview ? '模拟录音中' : '正在录音')
-                : phase === 'saving' ? '正在保存录音' : '麦克风录音'}
+                : phase === 'saving' ? '正在保存录音' : offlinePreview ? '模拟麦克风' : '系统默认麦克风'}
             </p>
-            {phase === 'recording' && <p className="recording-elapsed">{displayDuration(elapsed)}</p>}
           </div>
           <button type="button" className="recording-action" data-capturing={phase === 'recording'}
             disabled={phase === 'starting' || phase === 'saving'}
-            onClick={() => phase === 'recording' ? void stop() : void start()}>
-            <span className="recording-action-icon"><Icon name={phase === 'recording' ? 'primitive-square' : 'record-small'} /></span>
+            onClick={toggle}>
+            <span className="recording-action-icon"><Icon name={phase === 'recording' ? 'primitive-square' : 'mic'} /></span>
             <span>{phase === 'recording' ? '停止录音' : phase === 'starting' ? '正在启动…'
               : phase === 'saving' ? '正在保存…' : offlinePreview ? '模拟录音' : '开始录音'}</span>
           </button>

@@ -58,3 +58,19 @@ async def watch_admission(
     finally:
         online.cancel()
         await asyncio.gather(online, return_exceptions=True)
+
+
+async def check_admission(
+    wait_online: Callable[[], Coroutine[None, None, None]], managed: bool,
+) -> str:
+    online = asyncio.create_task(wait_online())
+    try:
+        await asyncio.wait((online,), timeout=3)
+        healthy = managed and not online.done() and await asyncio.to_thread(_relay_healthy)
+        if online.done():
+            await online
+            return "online"
+        return "approval_pending" if healthy else "unavailable"
+    finally:
+        online.cancel()
+        await asyncio.gather(online, return_exceptions=True)

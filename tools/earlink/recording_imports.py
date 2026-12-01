@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from earlink import FileInfo, ProtocolError
 from earlink.wire import ENDPOINT_ID, MAX_FRAME, TRANSFER_ID, valid
@@ -131,17 +132,21 @@ class RecordingImports:
             context = directory / CONTEXT
             if context.resolve() != context or not context.is_file():
                 raise ImportRejected("storage_error")
+        received_at = manifest.get("received_at_ms")
+        peer_name = manifest.get("peer_name")
         return {
             "id": request["id"],
             "endpoint_id": peer_id,
             "name": name,
             "started_at_ms": request["started_at_ms"],
             "ended_at_ms": request["ended_at_ms"],
+            "received_at_ms": received_at if type(received_at) is int and 0 < received_at <= MAX_TIMESTAMP else None,
+            "peer_name": peer_name if isinstance(peer_name, str) else None,
             "size": size,
             "path": audio.relative_to(self.state_dir).as_posix(),
         }
 
-    def prepare(self, peer_id: str, request: dict) -> Path | None:
+    def prepare(self, peer_id: str, request: dict, peer_name: str | None = None) -> Path | None:
         """Validate a replay or stage a new recording. A staged directory is not yet published."""
         final = self._destination(peer_id, request["id"])
         if final.exists():
@@ -160,7 +165,10 @@ class RecordingImports:
             if request["context"] is not None:
                 _copy_attachment(inbox, request["context"], pending / CONTEXT, audio=False)
             with (pending / MANIFEST).open("x", encoding="utf-8") as manifest:
-                json.dump({"request": request, "name": info.name, "size": info.size}, manifest, ensure_ascii=False)
+                json.dump({
+                    "request": request, "name": info.name, "size": info.size,
+                    "received_at_ms": time.time_ns() // 1_000_000, "peer_name": peer_name,
+                }, manifest, ensure_ascii=False)
                 manifest.flush()
                 os.fsync(manifest.fileno())
             _sync_directory(pending)

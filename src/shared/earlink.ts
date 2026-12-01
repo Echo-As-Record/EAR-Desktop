@@ -1,11 +1,15 @@
 export const earLinkChannels = {
   status: 'earlink:status',
   retry: 'earlink:retry',
+  checkRelay: 'earlink:check-relay',
+  saveRelay: 'earlink:save-relay',
+  copyDeviceId: 'earlink:copy-device-id',
   invite: 'earlink:invite',
   copyInvite: 'earlink:copy-invite',
   respond: 'earlink:respond',
   remove: 'earlink:remove',
   recordings: 'earlink:recordings',
+  setReceivingEnabled: 'earlink:set-receiving-enabled',
   openRecording: 'earlink:open-recording',
   relayApproval: 'earlink:relay-approval',
   copyRelayApprovalId: 'earlink:copy-relay-approval-id',
@@ -32,6 +36,17 @@ export interface EarLinkStatus {
   endpointId: string | null
   peers: EarLinkPeer[]
   pairings: EarLinkPairing[]
+  relay?: EarLinkRelayStatus
+  receivingEnabled?: boolean
+  receivingFiles?: number
+  importingRecordings?: number
+}
+
+export interface EarLinkRelayStatus {
+  url: string | null
+  quicPort: number | null
+  state: 'disabled' | 'unchecked' | 'checking' | 'online' | 'approval_pending' | 'unavailable'
+  checkedAtMs?: number
 }
 
 export interface EarLinkRecording {
@@ -39,6 +54,8 @@ export interface EarLinkRecording {
   endpointId: string
   startedAtMs: number
   endedAtMs: number
+  peerName?: string
+  receivedAtMs?: number
 }
 
 export interface EarLinkInvite {
@@ -50,11 +67,15 @@ export interface EarLinkInvite {
 export interface EarLinkBridge {
   status(): Promise<EarLinkStatus>
   retry(): Promise<EarLinkStatus>
+  checkRelay(): Promise<EarLinkStatus>
+  saveRelay(url: string, quicPort: number): Promise<EarLinkStatus>
+  copyDeviceId(endpointId: string): Promise<void>
   invite(): Promise<EarLinkInvite>
   copyInvite(): Promise<void>
   respond(requestId: string, approved: boolean): Promise<void>
   remove(endpointId: string): Promise<void>
   recordings(): Promise<EarLinkRecording[]>
+  setReceivingEnabled(enabled: boolean): Promise<EarLinkStatus>
   openRecording(endpointId: string, id: string): Promise<void>
   relayApproval(): Promise<string | null>
   copyRelayApprovalId(): Promise<void>
