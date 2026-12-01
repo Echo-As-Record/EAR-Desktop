@@ -2,6 +2,8 @@ node_modules/
 dist/
 release/
 coverage/
+.venv/
+__pycache__/
 *.tsbuildinfo
 *.log
 .env

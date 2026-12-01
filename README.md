@@ -1,6 +1,6 @@
 # EAR Desktop
 
-EAR 的 macOS 和 Windows 客户端。EarRecorder 在 iPhone 上录音并上传，云端 EAR 负责识别、入库和生成分析结果。桌面端通过云端 EAR API 展示结果。本地 `ear-mcp` 的配置入口计划随桌面端提供，供 Codex 或 Claude Code 使用。
+EAR 的 macOS 和 Windows 客户端。EarRecorder 录音后可上传云端，也可用 EarLink 同步到配对的桌面端。云端 EAR 负责识别、入库和生成分析结果，桌面端通过 EAR API 展示结果。本地 `ear-mcp` 的配置入口计划随桌面端提供，供 Codex 或 Claude Code 使用。
 
 当前版本使用发行时指定的唯一 EAR 云端，用户以普通用户令牌登录后，可在周历选日，沿时间线浏览当天的分析笔记或录音转写。主窗口左侧可切换「总结」「采集」「设置」。总结显示云端时间线，采集包含桌面麦克风，设置显示云端连接和 MCP 配置状态。查看[各平台的实现与验收状态](docs/verification.md)。
 
@@ -46,6 +46,10 @@ npm run preview:offline
 Windows x64 复用「采集」里的桌面麦克风、录音列表和手动上传。Windows 录音依赖 FFmpeg。把 `ffmpeg.exe` 所在目录加入 PATH，或在启动应用前将 `EAR_DESKTOP_FFMPEG_PATH` 设为该程序的绝对路径，然后重新打开应用。若系统禁用桌面应用麦克风访问，请在 Windows 隐私设置中检查麦克风权限。
 
 在 PowerShell 中用 `$env:EAR_DESKTOP_API_URL = 'https://ear.example.org'` 设置读结果的构建地址，用 `$env:EAR_DESKTOP_INGEST_URL = 'https://ingest.example.org'` 设置独立的上传地址。把示例地址替换为测试实例后运行 `npm run dev`。运行 `npm run package:win` 生成 Windows x64 安装包，详见[打包和验收](docs/development.md#windows-x64-打包)。
+
+## 手机录音同步
+
+在「设置 → EarRecorder」点「配对设备」，用 EarRecorder 扫码或粘贴配对码。核对手机设备 ID 后在桌面确认。桌面端运行时，EarRecorder 可以通过 EarLink 发送已封口的录音分段。在「采集 → EarRecorder」查看已收到的分段并用系统播放器打开。解除配对后桌面停止接收该设备的录音，已收录音继续保存在本机。 [开发环境与打包](docs/development.md#earlink-开发和打包)
 
 ## 常见连接问题
 

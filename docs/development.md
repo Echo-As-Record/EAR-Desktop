@@ -54,4 +54,20 @@ npm run package:mac-preview -- /path/to/output
 npm run package:win
 ```
 
-安装包与解包目录位于 `release/windows/`。本地打包配置使用 Electron Builder 的 NSIS x64 目标和当前用户安装模式。Windows 录音运行时依赖本机 FFmpeg，安装包只包含 EAR Desktop 与 Electron。对外发行需提供签名，并在干净 Windows 上验证安装、首次启动、升级和卸载。
+安装包与解包目录位于 `release/windows/`。本地打包配置使用 Electron Builder 的 NSIS x64 目标和当前用户安装模式。Windows 桌面麦克风录音依赖本机 FFmpeg。安装包可包含下文的 EarLink 辅助程序。对外发行需提供签名，并在干净 Windows 上验证安装、首次启动、升级和卸载。
+
+## EarLink 开发和打包
+
+EarLink 独立于云端 API。桌面主进程通过标准输入输出与 `tools/earlink` 中的辅助程序通信，设备密钥使用操作系统的凭据存储。配对状态与接收录音保存在当前桌面用户数据目录的 `earlink/` 下。退出桌面应用后停止接收。桌面端用系统播放器播放本机接收的 M4A。
+
+macOS Apple Silicon 使用对应架构的 Python 3.11 或更新版本，在仓库根目录执行以下命令。安装私有 EarLink 依赖时，Git 需要该仓库的读取权限。
+
+```sh
+python3 -m venv tools/earlink/.venv
+tools/earlink/.venv/bin/python -m pip install -r tools/earlink/requirements.txt
+npm run dev
+```
+
+Windows x64 用 `py -3 -m venv tools/earlink/.venv` 创建环境，用 `tools\earlink\.venv\Scripts\python.exe` 执行同样的 `-m pip install`。默认使用局域网；构建时设置 `EAR_DESKTOP_EARLINK_RELAY_URL` 可启用 HTTPS 中继，必要时以 `EAR_DESKTOP_EARLINK_RELAY_QUIC_PORT` 指定部署的 UDP 探测端口。设备仍需通过部署方配置的中继准入。
+
+打包时在对应系统上向上述虚拟环境安装 `PyInstaller==6.17.0`，然后执行 `npm run build:earlink`。macOS 预览打包和 Windows NSIS 打包会纳入对应架构已构建的辅助程序。使用者运行含该程序的桌面安装包时只需系统凭据存储。缺少辅助程序时，应用仍能使用云端浏览和原有麦克风功能，设置中会显示 EarLink 不可用。开发联调可在未打包应用启动时通过 `EAR_DESKTOP_EARLINK_HELPER` 指定测试用可执行文件的绝对路径。

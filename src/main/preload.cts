@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { EarBridge } from '../shared/ear.js'
+import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 
 const ear: EarBridge = {
@@ -27,3 +28,21 @@ const recording: RecordingBridge = {
   upload: (id, token) => ipcRenderer.invoke('recording:upload', id, token),
 }
 contextBridge.exposeInMainWorld('earRecording', recording)
+
+const earLink: EarLinkBridge = {
+  status: () => ipcRenderer.invoke('earlink:status'),
+  retry: () => ipcRenderer.invoke('earlink:retry'),
+  invite: () => ipcRenderer.invoke('earlink:invite'),
+  copyInvite: () => ipcRenderer.invoke('earlink:copy-invite'),
+  respond: (requestId, approved) => ipcRenderer.invoke('earlink:respond', requestId, approved),
+  remove: endpointId => ipcRenderer.invoke('earlink:remove', endpointId),
+  recordings: () => ipcRenderer.invoke('earlink:recordings'),
+  openRecording: (endpointId, id) => ipcRenderer.invoke('earlink:open-recording', endpointId, id),
+  onChanged: listener => {
+    const channel = 'earlink:changed'
+    const notify = () => listener()
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+}
+contextBridge.exposeInMainWorld('earLink', earLink)

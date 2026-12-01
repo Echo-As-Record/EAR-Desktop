@@ -1,0 +1,60 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { EarLinkService } from '../dist/main/earlink.js'
+
+test('only committed EarLink recording IDs resolve to files inside the profile', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-test-'))
+  const endpoint = 'a'.repeat(64)
+  const id = 'b'.repeat(32)
+  const foreignId = 'c'.repeat(32)
+  const relative = `imports/${endpoint}/${id}/recording.m4a`
+  const media = join(root, relative)
+  await mkdir(join(root, 'imports', endpoint, id), { recursive: true })
+  await writeFile(media, 'synthetic recording')
+
+  const fixture = join(root, 'helper.mjs')
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    const status = { endpoint_id: '${endpoint}', peers: [] }
+    const recording = { endpoint_id: '${endpoint}', id: '${id}', name: 'Test.m4a',
+      started_at_ms: 1, ended_at_ms: 2, size: 19, path: '${relative}' }
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'shutdown') break
+      const result = method === 'status' ? status : { recordings: [
+        recording, { ...recording, id: '${foreignId}', path: '../../outside.m4a' },
+      ] }
+      send({ id, result })
+    }
+  `)
+
+  const ready = Promise.withResolvers()
+  let changes = 0
+  const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), [], () => {
+    if (++changes === 2) ready.resolve()
+  })
+  t.after(async () => {
+    link.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  link.start()
+  await ready.promise
+  assert.equal((await link.status()).state, 'ready')
+  assert.deepEqual((await link.recordings()).map(item => item.id), [id])
+  assert.equal(await link.recordingPath(endpoint, id), await realpath(media))
+  await assert.rejects(link.recordingPath(endpoint, foreignId), /Unknown EarLink recording/)
+  await assert.rejects(link.recordingPath(endpoint, '../../outside.m4a'), /Unknown EarLink recording/)
+
+  if (process.platform !== 'win32') {
+    const unrelated = join(root, 'unrelated.m4a')
+    await writeFile(unrelated, 'unrelated content')
+    await rm(media)
+    await symlink(unrelated, media)
+    await assert.rejects(link.recordingPath(endpoint, id), /recording is unavailable/)
+  }
+})

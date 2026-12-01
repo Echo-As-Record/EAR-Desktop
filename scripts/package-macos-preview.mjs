@@ -30,6 +30,10 @@ try {
   rmSync(join(resources, 'default_app.asar'), { force: true })
   mkdirSync(join(source, 'preview'), { recursive: true })
   cpSync(join(root, 'dist'), join(source, 'dist'), { recursive: true })
+  const earLink = join(root, 'release', 'earlink', 'darwin-arm64', 'earlink-desktop')
+  if (existsSync(join(earLink, 'earlink-desktop'))) {
+    cpSync(earLink, join(resources, 'earlink'), { recursive: true, verbatimSymlinks: true })
+  }
   writeFileSync(join(source, 'dist/main/ear-cloud.json'), JSON.stringify({
     origin: 'https://127.0.0.1:' + previewPort,
   }))

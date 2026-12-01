@@ -326,7 +326,13 @@ button.source-selected, button.source-selected:not(:disabled):hover { background
 .settings-list > div { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; min-height: 2.85rem; padding: 0.45rem 0.7rem; font-size: 0.86rem; }
 .settings-list > div + div { border-top: 1px solid var(--line); }
 .settings-list dd { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 0.45rem; margin: 0; color: var(--muted); text-align: end; overflow-wrap: anywhere; min-width: 0; }
-.settings-list dt { flex-shrink: 0; }
+.settings-list dt { flex-shrink: 0; overflow-wrap: anywhere; min-width: 0; max-width: 60%; }
+.earlink-pairing { display: flex; align-items: center; flex-wrap: wrap; gap: 0.85rem; margin-top: 0.8rem; }
+.earlink-pairing img { width: min(12.5rem, 100%); height: auto; border: 1px solid var(--line); display: block; }
+.earlink-device-id { overflow-wrap: anywhere; }
+.earlink-actions { display: flex; gap: 0.45rem; margin-top: 0.4rem; }
+.earlink-manage { margin-inline-start: auto; font-size: 0.78rem; }
+.earlink-recording-time { color: var(--text); font-weight: 650; }
 
 .recording-status { color: var(--error); font-size: 0.79rem; }
 .recording-status::before {

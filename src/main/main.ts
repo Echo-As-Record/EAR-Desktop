@@ -1,12 +1,14 @@
-import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, screen, shell, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { channels } from '../shared/ear.js'
+import { earLinkChannels } from '../shared/earlink.js'
 import { recordingChannels } from '../shared/recording.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
+import { EarLinkService, earLinkCommand } from './earlink.js'
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
@@ -25,6 +27,20 @@ function readCloudOrigin(key: string): string | null {
 const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
 let recordings: Recordings | undefined
+let earLink: EarLinkService | undefined
+
+function earLinkRelayArgs(): string[] {
+  try {
+    const config = JSON.parse(readFileSync(join(import.meta.dirname, 'earlink-config.json'), 'utf8'))
+    const relay = typeof config.relay === 'string' ? connectionOrigin(config.relay) : null
+    if (!relay) return []
+    const port = config.relayQuicPort
+    return Number.isInteger(port) && port >= 1 && port <= 65535
+      ? ['--relay', relay, '--relay-quic-port', String(port)] : ['--relay', relay]
+  } catch {
+    return []
+  }
+}
 
 function recordingStore(event: IpcMainInvokeEvent): Recordings {
   sessionFor(event)
@@ -37,6 +53,12 @@ function sessionFor(event: IpcMainInvokeEvent): EarSession {
     throw new Error('Unexpected EAR request source')
   }
   return session
+}
+
+function earLinkFor(event: IpcMainInvokeEvent): EarLinkService {
+  sessionFor(event)
+  if (!earLink) throw new Error('EarLink is unavailable.')
+  return earLink
 }
 
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
@@ -52,6 +74,22 @@ ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(eve
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
 ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => recordingStore(event).upload(id, token))
+
+ipcMain.handle(earLinkChannels.status, event => earLinkFor(event).status())
+ipcMain.handle(earLinkChannels.retry, event => {
+  const link = earLinkFor(event)
+  link.start()
+  return link.status()
+})
+ipcMain.handle(earLinkChannels.invite, event => earLinkFor(event).invite())
+ipcMain.handle(earLinkChannels.copyInvite, event => clipboard.writeText(earLinkFor(event).inviteCode()))
+ipcMain.handle(earLinkChannels.respond, (event, requestId: unknown, approved: unknown) => earLinkFor(event).respond(requestId, approved))
+ipcMain.handle(earLinkChannels.remove, (event, endpointId: unknown) => earLinkFor(event).remove(endpointId))
+ipcMain.handle(earLinkChannels.recordings, event => earLinkFor(event).recordings())
+ipcMain.handle(earLinkChannels.openRecording, async (event, endpointId: unknown, id: unknown) => {
+  const file = await earLinkFor(event).recordingPath(endpointId, id)
+  if (await shell.openPath(file)) throw new Error('Could not open the EarLink recording.')
+})
 
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
@@ -101,11 +139,23 @@ function openWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  if (!offlinePreview) {
+    earLink = new EarLinkService(join(app.getPath('userData'), 'earlink'),
+      () => earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged), earLinkRelayArgs(), () => {
+        for (const window of BrowserWindow.getAllWindows()) {
+          const contents = window.webContents
+          if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(earLinkChannels.changed)
+        }
+      })
+    earLink.start()
+  }
   openWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow()
   })
 })
+
+app.once('before-quit', () => earLink?.stop())
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

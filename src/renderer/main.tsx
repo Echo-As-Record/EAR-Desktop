@@ -4,6 +4,7 @@ import Markdown from 'react-markdown'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import { DateJump } from './date-jump.js'
+import { EarLinkDevices, EarLinkRecordings } from './earlink.js'
 import { Icon } from './icon.js'
 import { RecordingPanel } from './recording.js'
 import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
@@ -291,9 +292,10 @@ function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
   </div>
 }
 
-function Settings({ configured, identity, onCapture }: {
+function Settings({ configured, identity, visible, onCapture }: {
   configured: boolean | null
   identity: Identity | null
+  visible: boolean
   onCapture: () => void
 }) {
   return <div className="settings-page">
@@ -306,6 +308,7 @@ function Settings({ configured, identity, onCapture }: {
         </dd></div>
       </dl>
     </section>
+    {!offlinePreview && <EarLinkDevices visible={visible} />}
     <section className="settings-group" aria-labelledby="cloud-settings">
       <h3 id="cloud-settings">云端与存储</h3>
       <dl className="settings-list">
@@ -338,6 +341,7 @@ function App() {
   const [connecting, setConnecting] = useState(false)
   const [page, setPage] = useState<Page>('summary')
   const [recording, setRecording] = useState(false)
+  const [captureSource, setCaptureSource] = useState<'microphone' | 'earlink'>('microphone')
 
   useEffect(() => {
     if (offlinePreview) return
@@ -392,7 +396,10 @@ function App() {
 
   function navigationButton(item: Page) {
     return <button type="button" className="sidebar-item" aria-current={page === item ? 'page' : undefined}
-      onClick={() => setPage(item)} aria-label={item === 'capture' && recording ? '采集，录音中' : pageLabels[item]}>
+      onClick={() => {
+        if (item === 'capture' && recording) setCaptureSource('microphone')
+        setPage(item)
+      }} aria-label={item === 'capture' && recording ? '采集，录音中' : pageLabels[item]}>
       <Icon name={pageIcons[item]} />{pageLabels[item]}
       {item === 'capture' && recording && <span className="sidebar-recording">
         <span>{offlinePreview ? '模拟录音中' : '录音中'}</span>
@@ -434,17 +441,26 @@ function App() {
           <h2 className="page-title" id="sources-title">数据来源</h2>
           <section className="source-group" aria-labelledby="local-sources">
             <h3 id="local-sources">这台设备</h3>
-            <button type="button" className="source-row source-selected" aria-controls="recording-panel"
-              onClick={() => document.getElementById('recording-heading')?.focus()}>
+            <button type="button" className={`source-row${captureSource === 'microphone' ? ' source-selected' : ''}`}
+              aria-controls="recording-panel" aria-pressed={captureSource === 'microphone'} onClick={() => {
+                setCaptureSource('microphone')
+                requestAnimationFrame(() => document.getElementById('recording-heading')?.focus())
+              }}>
               <span className="source-name"><span className="source-icon"><Icon name="mic" /></span><span><strong>桌面麦克风</strong><small>录音</small></span></span>
               {recording && <span className="recording-status">{offlinePreview ? '模拟录音中' : '正在录音'}</span>}
             </button>
           </section>
           <section className="source-group" aria-labelledby="remote-devices">
             <h3 id="remote-devices">其他设备</h3>
-            <div className="source-row">
-              <span className="source-name"><span className="source-icon"><Icon name="device-mobile" /></span><span><strong>EarRecorder</strong><small>手机采集</small></span></span>
-            </div>
+            {offlinePreview ? <div className="source-row">
+              <span className="source-name"><span className="source-icon"><Icon name="device-mobile" /></span><strong>EarRecorder</strong></span>
+            </div> : <button type="button" className={`source-row${captureSource === 'earlink' ? ' source-selected' : ''}`}
+              aria-controls="earlink-recordings" aria-pressed={captureSource === 'earlink'} onClick={() => {
+                setCaptureSource('earlink')
+                requestAnimationFrame(() => document.getElementById('earlink-recordings-heading')?.focus())
+              }}>
+              <span className="source-name"><span className="source-icon"><Icon name="device-mobile" /></span><strong>EarRecorder</strong></span>
+            </button>}
           </section>
           <section className="source-group" aria-labelledby="cloud-sources">
             <h3 id="cloud-sources">云端导入</h3>
@@ -456,10 +472,17 @@ function App() {
             </div>
           </section>
         </section>
-        <RecordingPanel visible={page === 'capture'} onRecording={setRecording} />
+        <RecordingPanel visible={page === 'capture' && captureSource === 'microphone'} onRecording={setRecording} />
+        {page === 'capture' && captureSource === 'earlink' && <EarLinkRecordings onManage={() => {
+          setPage('settings')
+          requestAnimationFrame(() => document.getElementById('earlink-settings')?.focus())
+        }} />}
       </div>
       <div className="app-page" hidden={page !== 'settings'}>
-        <Settings configured={configured} identity={identity} onCapture={() => setPage('capture')} />
+        <Settings configured={configured} identity={identity} visible={page === 'settings'} onCapture={() => {
+          setCaptureSource('microphone')
+          setPage('capture')
+        }} />
       </div>
     </div>
   </main>
