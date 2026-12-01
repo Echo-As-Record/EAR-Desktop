@@ -4,6 +4,7 @@ import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
 import type { MeetingBridge } from '../shared/meeting.js'
+import type { ModuleBridge } from '../shared/modules.js'
 
 const ear: EarBridge = {
   configured: () => ipcRenderer.invoke('ear:configured'),
@@ -21,6 +22,25 @@ const ear: EarBridge = {
 }
 
 contextBridge.exposeInMainWorld('ear', ear)
+
+const modules: ModuleBridge = {
+  views: () => ipcRenderer.invoke('modules:views'),
+  adminConnect: token => ipcRenderer.invoke('modules:admin-connect', token),
+  adminDisconnect: () => ipcRenderer.invoke('modules:admin-disconnect'),
+  onAdminExpired: listener => {
+    const channel = 'modules:admin-expired'
+    const notify = () => listener()
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+  settings: () => ipcRenderer.invoke('modules:settings'),
+  detail: id => ipcRenderer.invoke('modules:detail', id),
+  save: (id, revision, values) => ipcRenderer.invoke('modules:save', id, revision, values),
+  showView: (id, bounds) => ipcRenderer.invoke('modules:show-view', id, bounds),
+  resizeView: bounds => ipcRenderer.invoke('modules:resize-view', bounds),
+  closeView: () => ipcRenderer.invoke('modules:close-view'),
+}
+contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
   list: () => ipcRenderer.invoke('recording:list'),

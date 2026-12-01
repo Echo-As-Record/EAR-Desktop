@@ -126,16 +126,19 @@ type RecordingProblem = { status: string; message: string }
 export interface MicrophoneStatus {
   phase: Phase
   available: boolean | null
+  uploadAvailable: boolean
   problem: RecordingProblem | null
 }
 export interface MicrophoneControl { toggle(): void }
 
-export function RecordingPanel({ visible, observe, control, onStatus, onOverview }: {
+export function RecordingPanel({ visible, observe, control, onStatus, onOverview, uploadToken, onUploadToken }: {
   visible: boolean
   observe: boolean
   control: Ref<MicrophoneControl>
   onStatus: (status: MicrophoneStatus) => void
   onOverview: () => void
+  uploadToken: string
+  onUploadToken: (token: string) => void
 }) {
   const [list, setList] = useState<RecordingList | null>(null)
   const [phase, setPhase] = useState<Phase>('idle')
@@ -145,10 +148,10 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   const [problem, setProblem] = useState<RecordingProblem | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploading, setUploading] = useState<string | null>(null)
-  const [token, setToken] = useState('')
   const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
   const available = list?.available ?? null
+  const uploadAvailable = available === true && list?.uploadConfigured === true
 
   function changePhase(next: Phase) {
     currentPhase.current = next
@@ -170,7 +173,7 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   }
 
   useEffect(() => { if (observe) void refresh() }, [observe, visible])
-  useEffect(() => { onStatus({ phase, available, problem }) }, [phase, available, problem, onStatus])
+  useEffect(() => { onStatus({ phase, available, uploadAvailable, problem }) }, [phase, available, uploadAvailable, problem, onStatus])
   useImperativeHandle(control, () => ({ toggle }))
   useEffect(() => {
     if (phase !== 'recording') return
@@ -238,7 +241,7 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
     }
     setUploadError(null)
     setUploading(id)
-    try { await window.earRecording.upload(id, token) }
+    try { await window.earRecording.upload(id, uploadToken) }
     catch (cause) { setUploadError(detail(cause, '上传失败，录音仍保存在本机。')) }
     finally {
       await refresh()
@@ -283,8 +286,8 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
         {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
           : list.uploadConfigured ? <div className="recording-auth">
           <label htmlFor="upload-token">上传令牌</label>
-          <input id="upload-token" type="password" value={token} autoComplete="off" spellCheck={false}
-            onChange={event => setToken(event.target.value)} />
+          <input id="upload-token" type="password" value={uploadToken} autoComplete="off" spellCheck={false}
+            onChange={event => onUploadToken(event.target.value)} />
           <details><summary>本机设备 ID</summary><code>{list.deviceId}</code></details>
         </div> : <p className="muted recording-message">尚未配置上传服务，录音会保存在本机。</p>}
         <h3 className="recent-recordings">最近录音</h3>
@@ -298,7 +301,7 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
             <div className="recording-controls">
               <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
               {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
-                disabled={uploading !== null || (!offlinePreview && !token.trim())} onClick={() => void upload(item.id)}>
+                disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
               </button>}
             </div>
