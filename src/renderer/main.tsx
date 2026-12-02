@@ -6,11 +6,13 @@ import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import { DateJump } from './date-jump.js'
 import { Icon } from './icon.js'
-import { Applications, categoryIcons, categoryLabels, HostedModule, moduleRequest, sampleApps, SampleView } from './applications.js'
+import { Applications, categoryIcons, categoryLabels, HostedModule, moduleIcon, moduleRequest } from './applications.js'
 import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
 import { DesktopRecording } from './desktop-recording.js'
 import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
 import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
+import { ApplicationPreview } from './application-preview.js'
+import { previewApps } from '../shared/preview-apps.js'
 import './styles.css'
 import './modules.css'
 
@@ -334,13 +336,17 @@ function App() {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
-  const [page, setPage] = useState<Page>('summary')
+  const [page, setPage] = useState<Page>(() => {
+    if (!offlinePreview) return 'summary'
+    const view = new URLSearchParams(window.location.search).get('app')
+    const preview = previewApps.find(item => item.view === view)
+    return preview ? `module:${preview.id}` : 'summary'
+  })
   const [editor, setEditor] = useState<OrganizationEditor | null>(null)
   const organization = useAppOrganization()
   const [recording, setRecording] = useState(false)
   const [uploadToken, setUploadToken] = useState('')
   const [uploadAvailable, setUploadAvailable] = useState(false)
-  const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
   const [catalogRevision, refreshCatalog] = useState(0)
   const admin = useModuleAdmin(!offlinePreview)
@@ -428,13 +434,13 @@ function App() {
   const otherModules = navigable.filter(item => item.category !== 'application')
   const appLinks: AppLink[] = [
     ...navigable.filter(item => item.category === 'application').map((item): AppLink => ({
-      id: `module:${item.id}`, name: item.frontend?.label ?? item.name, icon: categoryIcons[item.category],
+      id: `module:${item.id}`, name: item.frontend?.label ?? item.name, icon: moduleIcon(item),
     })),
-    ...sampleApps.map((item): AppLink => ({ id: `sample:${item.id}`, name: item.name, icon: item.icon })),
+    ...(offlinePreview ? previewApps.map((item): AppLink => ({ id: `module:${item.id}`, name: item.name, icon: item.icon })) : []),
   ]
   const selectedModule = page.startsWith('module:') ? navigable.find(item => item.id === page.slice(7)) : undefined
-  const selectedSample = sampleApps.find(item => page === `sample:${item.id}`)
-  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule)
+  const selectedPreview = offlinePreview ? previewApps.find(item => page === `module:${item.id}`) : undefined
+  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule && !selectedPreview)
 
   function navigationButton(item: MainPage) {
     return <button type="button" className="sidebar-item" aria-current={page === item ? 'page' : undefined}
@@ -489,8 +495,8 @@ function App() {
       <DesktopRecording visible={page === 'capture'} recording={recording} onRecording={setRecording}
         uploadToken={uploadToken} onUploadToken={setUploadToken} />
       {workbench && <div className="app-page">
-        <Applications modules={modules} catalog={catalog} preview={offlinePreview} completed={completed}
-          onSample={id => setPage(`sample:${id}`)} onModule={id => setPage(`module:${id}`)}
+        <Applications modules={modules} catalog={catalog} preview={offlinePreview}
+          onModule={id => setPage(`module:${id}`)}
           pinned={organization.pinned} onOrganize={id => {
             const app = appLinks.find(item => item.id === id)
             if (app) setEditor({ kind: 'app', app })
@@ -500,12 +506,8 @@ function App() {
             if (admin.identity) void admin.refresh()
           }} onSettings={() => setPage('settings')} />
       </div>}
-      {selectedSample && <div className="app-page">
-        <SampleView key={selectedSample.id} id={selectedSample.id} completed={completed}
-          onToggle={title => setCompleted(previous => previous.includes(title)
-            ? previous.filter(item => item !== title) : [...previous, title])}
-          onBack={() => setPage('applications')} />
-      </div>}
+      {selectedPreview && <ApplicationPreview key={selectedPreview.id} app={selectedPreview}
+        covered={editor !== null} onBack={() => setPage('applications')} />}
       {selectedModule && <div className="app-page hosted-page">
         <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null} onBack={() => setPage('applications')} />
       </div>}
