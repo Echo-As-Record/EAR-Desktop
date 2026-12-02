@@ -2,6 +2,11 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Icon } from './icon.js'
 
 export type AppId = `sample:${string}` | `module:${string}`
+const legacyApps = {
+  'sample:relationships': 'module:person_memory',
+  'sample:tasks': 'module:todo',
+  'sample:weekly': 'module:weekly_report',
+} as const
 
 export interface AppLink { id: AppId; name: string; icon: string }
 interface Category { id: string; name: string }
@@ -14,6 +19,7 @@ interface Organization {
 const storageKey = 'ear-desktop:app-organization:v1'
 const isAppId = (value: unknown): value is AppId =>
   typeof value === 'string' && /^(sample|module):[a-z][a-z0-9_-]*$/.test(value)
+const currentAppId = (id: AppId): AppId => Object.hasOwn(legacyApps, id) ? legacyApps[id as keyof typeof legacyApps] : id
 
 function readOrganization(): Organization {
   const empty: Organization = { pinned: [], categories: [], assignments: {} }
@@ -27,8 +33,13 @@ function readOrganization(): Organization {
     for (const [app, category] of Object.entries(data.assignments ?? {})) {
       if (isAppId(app) && typeof category === 'string' && categoryIds.has(category)) assignments[app] = category
     }
+    for (const [legacy, current] of Object.entries(legacyApps)) {
+      const category = assignments[legacy as AppId]
+      if (category) assignments[current] ??= category
+      delete assignments[legacy as AppId]
+    }
     return {
-      pinned: [...new Set<AppId>(data.pinned.filter(isAppId))],
+      pinned: [...new Set<AppId>(data.pinned.filter(isAppId).map(currentAppId))],
       categories,
       assignments,
     }
