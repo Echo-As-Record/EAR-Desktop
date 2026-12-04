@@ -95,7 +95,7 @@ EAR_DESKTOP_API_URL="$(cat "$smoke_dir/origin")" \
 
 `npm run preview:win-https -- --check` 自动验证主进程的 HTTPS 连接、令牌错误、拒绝重定向、周覆盖、转写分页、分析笔记、证据回读和重新登录，也验证公开模块发现、独立管理会话、配置保存与修订冲突。此命令会构建测试配置，之后用常规构建重新写入正式地址。
 
-安装 FFmpeg 后，在构建产物存在时执行 `npm run test:win-recording`。它用合成 PCM 检查 AAC M4A 编码与解码、上传拒绝后保留文件、相同分段重试及有效回执。上传响应由测试提供。真实麦克风测试按上面的 macOS 录音步骤操作，并检查 Windows 的拒绝权限、无可用设备和缺少 FFmpeg 提示。
+在当前 PowerShell 会话设置 `$env:EAR_DESKTOP_FFMPEG_PATH = 'C:/path/to/ffmpeg.exe'`，可避免误用 PATH 上的旧版。所选 FFmpeg 必须支持原生 AAC 编码和 M4A 封装；测试会记录实际选用的绝对路径和版本。构建后执行 `npm run test:win-recording`。它用合成 PCM 检查 AAC M4A 编码与解码、上传拒绝后保留文件、相同分段重试及有效回执。上传响应由测试提供。真实麦克风测试按上面的 macOS 录音步骤操作，并检查 Windows 的拒绝权限、无可用设备和缺少 FFmpeg 提示。
 
 ## Windows 安装包验收
 

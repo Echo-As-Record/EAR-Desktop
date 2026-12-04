@@ -5,9 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Recordings } from '../dist/main/recordings.js'
+import { windowsEncoder } from '../dist/main/recording-encoder.js'
 
-test('Windows records AAC M4A and retries upload with the same identity', async () => {
+test('Windows records AAC M4A and retries upload with the same identity', async t => {
   assert.equal(process.platform, 'win32')
+  const ffmpeg = windowsEncoder()
+  assert.ok(ffmpeg, 'Set EAR_DESKTOP_FFMPEG_PATH to an absolute path to ffmpeg.exe, or add FFmpeg to PATH')
+  const version = execFileSync(ffmpeg, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 10_000 })
+  t.diagnostic('FFmpeg: ' + ffmpeg + ' — ' + version.split(String.fromCharCode(10), 1)[0].trimEnd())
   const scratch = await mkdtemp(join(tmpdir(), 'ear-win-recording-'))
   const requests = []
   try {
@@ -41,8 +46,7 @@ test('Windows records AAC M4A and retries upload with the same identity', async 
     const audioPath = join(directory, 'segment_0001.m4a')
     const bytes = await readFile(audioPath)
     assert.equal(bytes.toString('ascii', 4, 8), 'ftyp')
-    const decoder = process.env.EAR_DESKTOP_FFMPEG_PATH?.trim() || 'ffmpeg'
-    const decoded = execFileSync(decoder, ['-v', 'error', '-i', audioPath, '-f', 's16le', 'pipe:1'], { windowsHide: true })
+    const decoded = execFileSync(ffmpeg, ['-v', 'error', '-i', audioPath, '-f', 's16le', 'pipe:1'], { windowsHide: true, timeout: 10_000 })
     assert.ok(decoded.length >= samples.byteLength, 'AAC must decode to at least one second of 16 kHz mono PCM')
     await assert.rejects(store.upload(saved.id, 'synthetic'), /上传令牌/)
     assert.equal(store.list().items[0].state, 'saved')
