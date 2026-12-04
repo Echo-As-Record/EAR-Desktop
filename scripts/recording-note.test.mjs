@@ -127,6 +127,24 @@ test('processing only exposes known analyzing substages to the renderer', async 
   }
 })
 
+test('a receipt without a recognized phase stays received; only the matching receipt can show transcription', async () => {
+  let reply = { record_id: receipt, stage: 'received', transcripts: 0, notes: null }
+  const session = new EarSession('https://127.0.0.1', async url => url.pathname === '/v1/me'
+    ? Response.json({ subject: 'fixture', role: 'user' }) : Response.json(reply))
+  assert.equal((await session.connect(syntheticUserToken)).ok, true)
+  for (const processing of [undefined, { phase: 'unknown' }]) {
+    reply = { ...reply, processing }
+    const result = await session.uploadProgress(receipt)
+    assert.equal(result.ok, true)
+    assert.equal(result.value.stage, 'received')
+    assert.equal(result.value.processing, undefined)
+  }
+  reply = { ...reply, processing: { phase: 'transcribing', done: 1, total: 4 } }
+  assert.deepEqual((await session.uploadProgress(receipt)).value.processing, reply.processing)
+  reply = { ...reply, record_id: target }
+  assert.deepEqual(await session.uploadProgress(receipt), failure('invalid_response'))
+})
+
 test('automatic detail requires fresh receipt binding and active ordinary artifact provenance', async () => {
   let progressReply = { ...progress(null), notes: 1, automatic_note: automatic }
   let detailReply = () => Response.json(automaticRow)
@@ -249,6 +267,7 @@ after(async () => {
 async function fixture(t) {
   let note = ready
   let processing = { phase: 'transcribing', done: 7, total: 11 }
+  let receiptOnly = false
   let progressFailure = null
   let automaticResult = null
   let detail = automaticRow
@@ -265,7 +284,7 @@ async function fixture(t) {
       if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
       if (progressFailure !== null) return send(progressFailure, {})
       if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
-      return send(200, { ...progress(note), processing })
+      return send(200, { ...progress(note), ...(receiptOnly ? { stage: 'received', transcripts: 0 } : {}), processing })
     }
     if (req.method === 'GET' && url.pathname === audioPath) {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, audioRow) : send(403, {})
@@ -301,6 +320,7 @@ async function fixture(t) {
   t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
   return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, uploads, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
     setDetail(value) { detail = value }, setProcessing(value) { processing = value },
+    setReceiptOnly(value) { receiptOnly = value },
     setProgressFailure(value) { progressFailure = value } }
 }
 
@@ -608,6 +628,18 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       await generate.waitFor()
       const refresh = page.getByRole('button', { name: '刷新处理进度' })
       const serverStatus = page.getByText(/^服务器：/)
+      const received = page.getByText('服务器已收到录音，尚未确认开始转写。', { exact: true })
+      api.setReceiptOnly(true)
+      api.setProcessing(undefined)
+      await refresh.click()
+      await received.waitFor()
+      assert.equal(await serverStatus.count(), 0)
+      await page.getByText(/每 15 秒刷新/).waitFor()
+      api.setProcessing({ phase: 'transcribing', done: 7, total: 11 })
+      await refresh.click()
+      await page.getByText('服务器：正在转写', { exact: true }).waitFor()
+      await received.waitFor({ state: 'hidden' })
+      api.setReceiptOnly(false)
       for (const [processing, label] of [
         [{ phase: 'analyzing', substage: 'asr_complete' }, '转写已完成，正在分析'],
         [{ phase: 'analyzing', substage: 'attribution', done: 7, total: 11 }, '正在进行说话人归属'],

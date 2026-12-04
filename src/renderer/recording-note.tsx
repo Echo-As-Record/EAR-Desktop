@@ -91,6 +91,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
     <div role="status">
       {busy && !progress && <p>正在查询服务器…</p>}
       {message && <p>{message}</p>}
+      {!processing && progress?.stage === 'received' && <p>服务器已收到录音，尚未确认开始转写。</p>}
       {processing && <div><strong>服务器：{processing.phase === 'analyzing' && processing.substage
         ? substages[processing.substage] : phases[processing.phase]}</strong>
         {processing.phase === 'transcribing' && processing.total !== undefined && processing.done !== undefined && <div>
