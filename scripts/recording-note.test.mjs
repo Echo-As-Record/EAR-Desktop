@@ -17,7 +17,6 @@ const moduleUrl = pathToFileURL(resolve(dist, 'main/ear-api.js')).href
 const { EarSession } = await import(moduleUrl)
 const [receipt, request, target, rule, feedback, artifact] = Array.from({ length: 6 }, (_, i) =>
   '01950000-0000-7000-8000-00000000000' + (i + 1))
-const local = '01950000-0000-4000-8000-000000000007'
 const interval = { start: '2026-01-01T12:00:00.123456Z', end: '2026-01-01T12:05:00.654321Z' }
 const ready = { status: 'ready', artifact_id: null, request_id: request, target_id: target, rule_id: rule, expected_version: 2, interval }
 const expected = { request_id: request, module: 'extraction',
@@ -134,7 +133,7 @@ async function fixture(t) {
   let note = ready
   let automaticResult = null
   let detail = automaticRow
-  const posts = [], slots = new Map(), requests = []
+  const posts = [], slots = new Map(), requests = [], uploads = []
   const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
     const url = new URL(req.url, 'https://127.0.0.1')
     const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
@@ -151,6 +150,17 @@ async function fixture(t) {
     if (req.method === 'GET' && url.pathname === artifactPath) {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, detail) : send(403, {})
     }
+    if (req.method === 'POST' && url.pathname === '/api/v1/record') {
+      if (req.headers.authorization !== 'Bearer synthetic-upload') return send(401, {})
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const form = await new Response(Buffer.concat(chunks), { headers: { 'Content-Type': req.headers['content-type'] } }).formData()
+      uploads.push({ group: form.get('group_id'), timestamp: form.get('timestamp'),
+        meta: form.get('segment_meta'), bytes: Buffer.from(await form.get('file').arrayBuffer()) })
+      return uploads.length === 1
+        ? send(400, { detail: 'Recording segment starts before native upload activation' })
+        : send(200, { ok: true, record_id: receipt })
+    }
     if (req.method === 'POST' && url.pathname === '/v1/feedback') {
       const chunks = []
       for await (const chunk of req) chunks.push(chunk)
@@ -166,7 +176,7 @@ async function fixture(t) {
   })
   await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
   t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
-  return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
+  return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, uploads, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
     setDetail(value) { detail = value } }
 }
 
@@ -260,24 +270,39 @@ test('needs_review is readable and a stale Generate attempt cannot POST', async 
   assert.deepEqual(posts, [])
 })
 
-test('ordinary user sees review with no Generate button, then can submit once ready',
+test('desktop imports and retries upload, follows the receipt and reads its automatic note',
   { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 35_000 }, async t => {
     const api = await fixture(t)
     const require = createRequire(import.meta.url)
     const electron = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
     const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
     const appRoot = join(scratch, 'app'), profile = join(scratch, 'profile')
-    const rowDir = join(profile, 'recordings', local)
-    await mkdir(rowDir, { recursive: true })
+    await mkdir(profile, { recursive: true })
     await cp(dist, join(appRoot, 'dist'), { recursive: true })
     await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'ear-note-fixture', type: 'module', main: 'dist/main/main.js' }))
-    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: api.origin, ingestOrigin: null }))
-    await writeFile(join(rowDir, 'recording.json'), JSON.stringify({ id: local, state: 'uploaded', recordId: receipt,
-      startedAt: interval.start, durationMs: 300_531, filename: 'synthetic.m4a' }))
+    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: api.origin, ingestOrigin: api.origin }))
+    const source = join(scratch, 'synthetic.m4a')
+    function box(type, ...parts) {
+      const h = Buffer.alloc(8)
+      h.writeUInt32BE(8 + parts.reduce((total, p) => total + p.length, 0))
+      h.write(type, 4)
+      return Buffer.concat([h, ...parts])
+    }
+    const movie = Buffer.alloc(100), handler = Buffer.alloc(24)
+    movie.writeUInt32BE(Date.parse(interval.start) / 1000 + 2_082_844_800, 4)
+    movie.writeUInt32BE(1000, 12)
+    movie.writeUInt32BE(1000, 16)
+    handler.write('soun', 8)
+    const audio = Buffer.concat([box('ftyp', Buffer.from('M4A    isom ')), box('mdat', Buffer.from([1])),
+      box('moov', box('mvhd', movie), box('trak', box('mdia', box('hdlr', handler))))])
+    await writeFile(source, audio)
     const env = clientEnv()
     delete env.ELECTRON_RUN_AS_NODE
     const app = await _electron.launch({ executablePath: electron, args: [appRoot, '--user-data-dir=' + profile], env })
     try {
+      await app.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
+      }, source)
       const page = await app.firstWindow()
       page.setDefaultTimeout(10_000)
       const errors = []
@@ -285,6 +310,23 @@ test('ordinary user sees review with no Generate button, then can submit once re
       await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
       await page.getByRole('button', { name: '使用令牌登录' }).click()
       await page.getByText('采集', { exact: true }).click()
+      await page.getByRole('button', { name: '导入 M4A' }).click()
+      await page.getByText('synthetic.m4a', { exact: true }).waitFor()
+      await page.getByText(/封装时间/).waitFor()
+      assert.equal(api.uploads.length, 0)
+      await page.getByLabel('上传令牌', { exact: true }).fill('synthetic-upload')
+      const upload = page.getByRole('button', { name: '上传', exact: true })
+      await upload.click()
+      await page.getByRole('alert').filter({ hasText: '早于上传功能的启用时间' }).waitFor()
+      await page.getByText('本机已保存', { exact: true }).waitFor()
+      await upload.click()
+      await page.getByText('已上传', { exact: true }).waitFor()
+      assert.equal(api.uploads.length, 2)
+      assert.deepEqual(api.uploads[1], api.uploads[0])
+      assert.deepEqual(api.uploads[0].bytes, audio)
+      assert.equal(api.uploads[0].timestamp, '2026-01-01T12:00:00.000Z')
+      await page.getByText('收件回执', { exact: true }).click()
+      await page.getByText(receipt, { exact: true }).waitFor()
       await page.getByRole('button', { name: '查看处理进度' }).click()
       const generate = page.getByRole('button', { name: '生成录音笔记' })
       await page.getByRole('progressbar', { name: '转写分段进度' }).waitFor()
@@ -309,7 +351,7 @@ test('ordinary user sees review with no Generate button, then can submit once re
       await refresh.click()
       await page.getByText('手动录音笔记：已生成，可在「总结 → 分析笔记」查看', { exact: true }).waitFor()
       assert.deepEqual(api.posts, [JSON.stringify(expected)])
-      assert.deepEqual(api.requests.filter(([method]) => method !== 'GET'), [['POST', '/v1/feedback']])
+      assert.deepEqual(api.requests.filter(([method, path]) => method !== 'GET' && path !== '/api/v1/record'), [['POST', '/v1/feedback']])
       const open = page.getByRole('button', { name: '查看自动录音笔记' })
       api.setAutomatic({ stage: 'succeeded', automatic_note: null, notes: 2, processing: { phase: 'complete' } })
       await refresh.click()

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
+import { open, mkdtemp, readFile, readdir, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -114,5 +114,43 @@ test('rejects wrong extension, empty, malformed, video-only, truncated, and over
     }
     assert.deepEqual(store.list().items, [])
     assert.deepEqual(await readdir(root), ['device-id'])
+  })
+})
+
+
+test('a real 32 MiB import uses the same upload budget and activation diagnostic', async t => {
+  const deadlines = [], identities = []
+  const size = 32 * 1024 * 1024
+  const startedAt = '2025-11-20T07:47:50.000Z'
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    deadlines.push(ms)
+    return new AbortController().signal
+  })
+  await withStore(async (store, scratch, root) => {
+    const source = join(scratch, 'large-synthetic.m4a')
+    const header = fixture({ audioTime: mp4Seconds(startedAt) })
+    const free = Buffer.alloc(8)
+    free.writeUInt32BE(size - header.length)
+    free.write('free', 4)
+    const file = await open(source, 'wx')
+    try {
+      await file.writeFile(Buffer.concat([header, free]))
+      await file.truncate(size)
+    } finally { await file.close() }
+    await store.importM4a(source)
+    const [saved] = store.list().items
+    assert.equal(identities.length, 0)
+    await assert.rejects(store.upload(saved.id, 'synthetic'), /早于上传功能的启用时间/)
+    assert.deepEqual(store.list().items, [saved])
+    assert.equal((await readFile(join(root, saved.id, 'segment_0001.m4a'))).byteLength, size)
+    await store.upload(saved.id, 'synthetic')
+    assert.equal(store.list().items[0].recordId, 'synthetic-receipt')
+    assert.deepEqual(deadlines, [188_000, 188_000])
+    assert.deepEqual(identities, [[saved.id, startedAt, size], [saved.id, startedAt, size]])
+  }, async (_url, { body }) => {
+    identities.push([body.get('group_id'), body.get('timestamp'), body.get('file').size])
+    return identities.length === 1
+      ? Response.json({ detail: 'Recording segment starts before native upload activation' }, { status: 400 })
+      : Response.json({ ok: true, record_id: 'synthetic-receipt' })
   })
 })
