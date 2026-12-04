@@ -1,4 +1,4 @@
-import type { CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
@@ -38,6 +38,17 @@ function time(value: unknown): string | null {
   if (value === null) return null
   if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return value
   throw new EarError('invalid_response')
+}
+
+// The wire uses Python datetime precision. Date.parse alone truncates microseconds,
+// which could admit a citation lying just outside the original recording.
+function instant(value: string | null): number {
+  const match = value && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,6}))?(?:Z|[+-]\d{2}:\d{2})$/.exec(value)
+  if (!match || value === null) throw new EarError('invalid_response')
+  const millis = Date.parse(value)
+  const micros = millis * 1000 + Number((match[1] ?? '').padEnd(6, '0').slice(3))
+  if (!Number.isSafeInteger(micros)) throw new EarError('invalid_response')
+  return micros
 }
 
 function utcSecond(value: unknown): value is string {
@@ -82,7 +93,24 @@ function record(data: unknown, kind: RecordKind): EarRecord {
     throw new EarError('invalid_response')
   }
 
-  return { id: row.id, start: time(row.event_start), end: time(row.event_end), text, evidenceIds: ids }
+  const provenance = optionalObject(payload.provenance)
+  const citationVersion = kind === 'artifact' && row.status === 'active' && row.writer === 'extraction' &&
+    provenance?.scope === 'recording' && optionalObject(provenance.recording)?.data_type === 'audio_ref' && validVersion(row.version)
+    ? row.version : undefined
+  return { id: row.id, start: time(row.event_start), end: time(row.event_end), text, evidenceIds: ids,
+    ...(citationVersion === undefined ? {} : { citationVersion }) }
+}
+
+function validVersion(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 && value <= 2147483647
+}
+
+function optionalObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+function uuid(value: unknown): value is string {
+  return typeof value === 'string' && feedbackIdPattern.test(value)
 }
 
 type Fetch = typeof fetch
@@ -181,34 +209,68 @@ export class EarSession {
     })
   }
 
-  async readAutomaticNote(receipt: unknown, expectedArtifactId: unknown): Promise<Result<string>> {
+  async readAutomaticNote(receipt: unknown, expectedArtifactId: unknown): Promise<Result<AutomaticNoteDetail>> {
     if (typeof receipt !== 'string' || !feedbackIdPattern.test(receipt) ||
         typeof expectedArtifactId !== 'string' || !feedbackIdPattern.test(expectedArtifactId)) {
       return { ok: false, error: 'invalid_input' }
     }
     return this.authorized(async (active, signal) => {
-      if (active.role !== 'user') throw new EarError('forbidden')
+      const note = await this.recordingArtifact(active, signal, expectedArtifactId, receipt)
+      return { text: note.item.text, citationVersion: note.version, citationCount: note.item.evidenceIds.length }
+    })
+  }
+
+  private async recordingArtifact(active: Active, signal: AbortSignal, artifactId: string, receipt: string | null,
+    expectedVersion?: number) {
+    if (active.role !== 'user') throw new EarError('forbidden')
+    if (receipt !== null) {
       const { progress } = await this.recordingProgress(active, receipt, signal)
-      const artifactId = progress.automaticNote?.artifactId
-      if (!artifactId) throw new EarError('not_found')
-      if (artifactId !== expectedArtifactId) throw new EarError('conflict')
-      // The renderer's ID is only a stale-view check. Use the freshly verified receipt's ID for the GET.
+      if (!progress.automaticNote) throw new EarError('not_found')
+      if (progress.automaticNote.artifactId !== artifactId) throw new EarError('conflict')
+    }
+    signal.throwIfAborted()
+    const row = object(await this.get(active, '/v1/records/artifact/' + artifactId, signal, undefined, 'GET', 200))
+    const item = record(row, 'artifact')
+    const payload = object(row.payload)
+    const provenance = object(payload.provenance)
+    const recording = object(provenance.recording)
+    const upload = provenance.upload_id
+    const automatic = receipt !== null || payload.source === 'automatic_upload_recording_note'
+    if (item.id !== artifactId || item.citationVersion === undefined || !item.text.trim() ||
+        recording.data_type !== 'audio_ref' || !uuid(recording.id) || !validVersion(recording.version) ||
+        item.evidenceIds.length > 4096 || !item.evidenceIds.every(uuid) ||
+        new Set(item.evidenceIds).size !== item.evidenceIds.length ||
+        (receipt !== null && upload !== receipt) ||
+        (automatic && (!uuid(upload) || row.depth !== 0 || row.request_event_id !== null ||
+          !uuid(row.root_feedback_id) || payload.source !== 'automatic_upload_recording_note' || payload.manual !== false))) {
+      throw new EarError('invalid_response')
+    }
+    if (expectedVersion !== undefined && item.citationVersion !== expectedVersion) throw new EarError('conflict')
+    signal.throwIfAborted()
+    const audio = object(await this.get(active, '/v1/records/audio_ref/' + recording.id, signal, undefined, 'GET', 200))
+    const upstream = optionalObject(object(audio.payload).upstream)
+    const start = instant(time(audio.event_start)), end = instant(time(audio.event_end))
+    if (audio.id !== recording.id || audio.data_type !== 'audio_ref' || audio.version !== 1 ||
+        audio.version !== recording.version || start >= end ||
+        (upload !== undefined && (!uuid(upload) || upstream?.record_id !== upload))) throw new EarError('invalid_response')
+    return { item, version: item.citationVersion, audio: recording.id, start, end }
+  }
+
+  async noteCitation(artifactId: unknown, version: unknown, index: unknown, receipt: unknown): Promise<Result<EarRecord>> {
+    if (!uuid(artifactId) || !validVersion(version) || typeof index !== 'number' || !Number.isInteger(index) ||
+        index < 0 || index >= 4096 || (receipt !== null && !uuid(receipt))) return { ok: false, error: 'invalid_input' }
+    return this.authorized(async (active, signal) => {
+      const note = await this.recordingArtifact(active, signal, artifactId, receipt, version)
+      const id = note.item.evidenceIds[index]
+      if (!id) throw new EarError('not_found')
       signal.throwIfAborted()
-      const row = object(await this.get(active, '/v1/records/artifact/' + artifactId, signal, undefined, 'GET', 200))
-      const payload = object(row.payload)
-      const provenance = object(payload.provenance)
-      const recording = object(provenance.recording)
-      if (row.id !== artifactId || row.data_type !== 'artifact' || row.status !== 'active' ||
-          row.writer !== 'extraction' || row.depth !== 0 || row.request_event_id !== null ||
-          typeof row.root_feedback_id !== 'string' || !feedbackIdPattern.test(row.root_feedback_id) ||
-          payload.source !== 'automatic_upload_recording_note' || payload.manual !== false ||
-          provenance.scope !== 'recording' || provenance.upload_id !== receipt ||
-          recording.data_type !== 'audio_ref' || typeof recording.id !== 'string' || !feedbackIdPattern.test(recording.id) ||
-          typeof recording.version !== 'number' || !Number.isSafeInteger(recording.version) || recording.version < 1 ||
-          typeof payload.body_md !== 'string' || !payload.body_md.trim()) {
-        throw new EarError('invalid_response')
-      }
-      return payload.body_md
+      const raw = object(await this.get(active, '/v1/records/transcript_segment/' + id, signal, undefined, 'GET', 200))
+      const item = record(raw, 'transcript_segment')
+      const start = instant(item.start), end = instant(item.end)
+      if (item.id !== id || raw.version !== 1 || object(raw.payload).audio_ref_id !== note.audio || !item.text.trim() ||
+          start < note.start || end > note.end || start >= end) throw new EarError('invalid_response')
+      await this.speakers(active, signal, [item], [raw])
+      return item
     })
   }
 

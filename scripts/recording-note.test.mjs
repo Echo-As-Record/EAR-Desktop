@@ -22,11 +22,20 @@ const ready = { status: 'ready', artifact_id: null, request_id: request, target_
 const expected = { request_id: request, module: 'extraction',
   command: { kind: 'recording_note', target_id: target, rule_id: rule, expected_version: 2, interval } }
 const automatic = { status: 'succeeded', artifact_id: artifact }
+const [citationA, citationB] = Array.from({ length: 2 }, (_, i) => '01950000-0000-7000-8000-00000000001' + i)
+const local = '01950000-0000-4000-8000-000000000007'
+const audioPath = '/v1/records/audio_ref/' + target
+const citationPath = id => '/v1/records/transcript_segment/' + id
+const audioRow = { id: target, version: 1, data_type: 'audio_ref', event_start: interval.start, event_end: interval.end,
+  payload: { upstream: { record_id: receipt } } }
+const cited = (id, text) => ({ id, version: 1, data_type: 'transcript_segment', event_start: interval.start,
+  event_end: interval.end, payload: { audio_ref_id: target, text } })
 const automaticRow = {
-  id: artifact, data_type: 'artifact', status: 'active', writer: 'extraction',
+  id: artifact, data_type: 'artifact', status: 'active', writer: 'extraction', version: 2,
+  event_start: interval.start, event_end: interval.end,
   root_feedback_id: feedback, depth: 0, request_event_id: null,
   payload: {
-    source: 'automatic_upload_recording_note', manual: false,
+    source: 'automatic_upload_recording_note', manual: false, evidence_ids: [citationA, citationB],
     provenance: { scope: 'recording', upload_id: receipt, recording: { data_type: 'audio_ref', id: target, version: 1 } },
     body_md: "# 合成录音笔记\n\n[禁止跳转](https://example.invalid) ![禁止加载](https://example.invalid/a.png)\n\n<iframe src=\"https://example.invalid\"></iframe>",
   },
@@ -129,6 +138,7 @@ test('automatic detail requires fresh receipt binding and active ordinary artifa
     assert.equal(options.headers.Authorization, 'Bearer ' + syntheticUserToken)
     calls.push(url.pathname)
     if (url.pathname === progressPath) return Response.json(progressReply)
+    if (url.pathname === audioPath) return Response.json(audioRow)
     assert.equal(url.pathname, artifactPath)
     return detailReply()
   })
@@ -143,7 +153,7 @@ test('automatic detail requires fresh receipt binding and active ordinary artifa
   assert.deepEqual(calls, [progressPath, progressPath, progressPath])
 
   progressReply.automatic_note = automatic
-  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), { ok: true, value: automaticRow.payload.body_md })
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), { ok: true, value: { text: automaticRow.payload.body_md, citationVersion: 2, citationCount: 2 } })
   for (const mutate of [
     row => { row.id = target }, row => { row.data_type = 'activity' }, row => { row.status = 'invalidated' },
     row => { row.payload.provenance.upload_id = target }, row => { row.payload.provenance.scope = 'other' },
@@ -161,6 +171,64 @@ test('automatic detail requires fresh receipt binding and active ordinary artifa
   assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('redirect'))
   detailReply = () => Response.json({ ...automaticRow, padding: 'x'.repeat(65536) })
   assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('invalid_response'))
+})
+
+test('citation checks current membership, both source bindings, versions, and ordinary ACL', async () => {
+  const raw = cited(citationA, '合成原转写 A')
+  const calls = []
+  const rows = new Map([[artifactPath, automaticRow], [audioPath, audioRow], [citationPath(citationA), raw],
+    [progressPath, { ...progress(null), automatic_note: automatic }]])
+  let expire = 0
+  const session = new EarSession('https://127.0.0.1', async (url, options) => {
+    if (url.pathname === '/v1/me') return Response.json({ subject: 'fixture', role: 'user' })
+    assert.equal(options.headers.Authorization, 'Bearer ' + syntheticUserToken)
+    assert.equal(options.method, 'GET')
+    assert.equal(url.search, '')
+    calls.push(url.pathname)
+    const row = rows.get(url.pathname)
+    return typeof row === 'number' ? Response.json({}, { status: row }) : Response.json(row)
+  }, () => expire++)
+  await session.connect(syntheticUserToken)
+  const read = (version = 2, index = 0, scope = receipt) => session.noteCitation(artifact, version, index, scope)
+  for (const scope of [receipt, null]) {
+    calls.length = 0
+    assert.equal((await read(2, 0, scope)).value.text, raw.payload.text)
+    assert.deepEqual(calls, [...(scope === null ? [] : [progressPath]), artifactPath, audioPath, citationPath(citationA)])
+  }
+  calls.length = 0
+  assert.deepEqual(await read(1), failure('conflict'))
+  assert.deepEqual(calls, [progressPath, artifactPath])
+  calls.length = 0
+  assert.deepEqual(await read(2, 2), failure('not_found'))
+  assert.deepEqual(calls, [progressPath, artifactPath, audioPath])
+  assert.deepEqual(await read(2, -1), failure('invalid_input'))
+  for (const [path, mutate, error = 'invalid_response'] of [
+    [artifactPath, row => { delete row.payload.evidence_ids }],
+    [artifactPath, row => { row.payload.evidence_ids.push(citationA) }],
+    [artifactPath, row => { delete row.payload.provenance.upload_id }],
+    [artifactPath, row => { row.payload.provenance.recording.version++ }],
+    [audioPath, row => { row.payload.upstream.record_id = request }],
+    [audioPath, row => { row.version++ }],
+    [audioPath, row => { row.id = request }],
+    [citationPath(citationA), row => { row.payload.audio_ref_id = request }],
+    [citationPath(citationA), row => { row.version++ }],
+    [citationPath(citationA), row => { row.id = citationB }],
+    [citationPath(citationA), row => { row.event_end = '2026-01-01T12:30:00Z' }],
+    [citationPath(citationA), row => { row.event_end = '2026-01-01T12:05:00.654322Z' }],
+    [citationPath(citationA), row => { row.event_start = '2026-01-01T12:00:00.123455Z' }],
+    [artifactPath, () => 403, 'forbidden'], [audioPath, () => 403, 'forbidden'],
+    [citationPath(citationA), () => 403, 'forbidden'],
+  ]) {
+    const original = rows.get(path)
+    const changed = structuredClone(original)
+    rows.set(path, mutate(changed) ?? changed)
+    assert.deepEqual(await read(2, 0, null), failure(error), path + ' ' + mutate)
+    rows.set(path, original)
+  }
+  rows.set(citationPath(citationA), 401)
+  assert.deepEqual(await read(), failure('unauthorized'))
+  assert.equal(expire, 1)
+  assert.deepEqual(await read(), failure('disconnected'))
 })
 
 let scratch, cert, key
@@ -199,6 +267,9 @@ async function fixture(t) {
       if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
       return send(200, { ...progress(note), processing })
     }
+    if (req.method === 'GET' && url.pathname === audioPath) {
+      return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, audioRow) : send(403, {})
+    }
     if (req.method === 'GET' && url.pathname === artifactPath) {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, detail) : send(403, {})
     }
@@ -234,6 +305,155 @@ async function fixture(t) {
 }
 
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
+
+test('Electron: both citation entries reject stale or foreign data and never render a late old-account response',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 60_000 }, async t => {
+    const otherToken = 'b'.repeat(43)
+    const original = '合成原转写 A', next = '合成原转写 B', leak = '旧或不匹配的转写不得出现'
+    const history = []
+    let detail = automaticRow, source = audioRow, rowA = cited(citationA, original), hold = null
+    const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
+      const url = new URL(req.url, 'https://127.0.0.1')
+      const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+      const acct = req.headers.authorization === 'Bearer ' + syntheticUserToken ? 'first'
+        : req.headers.authorization === 'Bearer ' + otherToken ? 'second' : 'none'
+      history.push([req.method, url.pathname, acct])
+      if (req.method !== 'GET') return send(405, {})
+      if (acct === 'none') return send(401, {})
+      if (url.pathname === '/v1/me') return send(200, { subject: acct, role: 'user' })
+      if (url.pathname === '/v1/records/artifact') return send(200, { items: acct === 'first' ? [automaticRow] : [], next_cursor: null })
+      if (url.pathname === '/v1/records/transcript_segment') return send(200, { items: [], next_cursor: null })
+      if (acct === 'second') return send(403, {})
+      if (url.pathname === progressPath) return send(200, { ...progress(null), automatic_note: automatic })
+      if (url.pathname === artifactPath) return send(200, detail)
+      if (url.pathname === audioPath) return send(200, source)
+      if (url.pathname === citationPath(citationB)) return send(200, cited(citationB, next))
+      if (url.pathname === citationPath(citationA)) {
+        const pending = hold
+        if (pending) { hold = null; pending.arrived(); await pending.wait; return send(200, cited(citationA, leak)) }
+        return typeof rowA === 'number' ? send(rowA, {}) : send(200, rowA)
+      }
+      return send(404, {})
+    })
+    function holdA() {
+      let arrived, release
+      const started = new Promise(resolve => { arrived = resolve })
+      hold = { arrived, wait: new Promise(resolve => { release = resolve }) }
+      return { started, release }
+    }
+    await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
+    t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
+    const require = createRequire(import.meta.url)
+    const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
+    const electron = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
+    const appRoot = join(scratch, 'citations-app'), profile = join(scratch, 'citations-profile')
+    const rowDir = join(profile, 'recordings', local)
+    await mkdir(rowDir, { recursive: true })
+    await cp(dist, join(appRoot, 'dist'), { recursive: true })
+    await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'ear-citation-fixture', type: 'module', main: 'dist/main/main.js' }))
+    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: 'https://127.0.0.1:' + server.address().port, ingestOrigin: null }))
+    await writeFile(join(rowDir, 'recording.json'), JSON.stringify({ id: local, state: 'uploaded', recordId: receipt,
+      startedAt: interval.start, durationMs: 300_531, filename: 'synthetic.m4a' }))
+    const env = clientEnv()
+    delete env.ELECTRON_RUN_AS_NODE
+    const app = await _electron.launch({ executablePath: electron, args: [appRoot, '--user-data-dir=' + profile], env })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(8_000)
+      const errors = []
+      page.on('pageerror', err => errors.push(err.message))
+      const button = name => page.getByRole('button', { name, exact: true })
+      const absent = async value => assert.equal(await page.getByText(value, { exact: true }).count(), 0, value)
+      const has = value => page.getByText(value, { exact: true }).waitFor()
+      const login = async token => {
+        await page.getByLabel('普通用户令牌').fill(token)
+        await button('使用令牌登录').click()
+        await button('分析笔记').waitFor()
+      }
+      const seen = path => history.filter(([, p]) => p === path).length
+      const evidence = '查看转写依据（2）'
+      await login(syntheticUserToken)
+      await button('分析笔记').click()
+      await button(evidence).waitFor()
+      assert.equal(seen(citationPath(citationA)), 0)
+      const delayed = holdA()
+      await button(evidence).click()
+      await delayed.started
+      await button('下一条依据').click()
+      await has(next)
+      delayed.release()
+      await button('上一条依据').click()
+      await has(original)
+      await absent(leak)
+      assert.equal(await page.locator('blockquote').innerText(), original)
+      await button('收起依据（2）').click()
+      await absent(original)
+      for (const broken of [
+        { ...rowA, payload: { audio_ref_id: request, text: leak } },
+        { ...rowA, version: 3, payload: { ...rowA.payload, text: leak } }, 403,
+      ]) {
+        rowA = broken
+        await button(evidence).click()
+        await has(broken === 403 ? '原转写不可见或已不存在。' : '暂时无法读取原转写。')
+        await absent(leak)
+        await absent(original)
+        await button('收起依据（2）').click()
+      }
+      rowA = cited(citationA, original)
+      detail = { ...automaticRow, version: 3 }
+      const beforeConflict = seen(citationPath(citationA))
+      await button(evidence).click()
+      await has('暂时无法读取原转写。')
+      assert.equal(seen(citationPath(citationA)), beforeConflict)
+      await absent('已核实')
+      await button('收起依据（2）').click()
+      detail = automaticRow
+
+      await button('采集').click()
+      await button('查看处理进度').click()
+      const open = '查看自动录音笔记'
+      const readFailed = '无法读取这条回执的自动录音笔记。请刷新进度后重试。'
+      const automaticBody = page.getByRole('region', { name: '自动录音笔记正文' })
+      source = { ...audioRow, payload: { upstream: { record_id: request } } }
+      await button(open).click()
+      await has(readFailed)
+      assert.equal(await automaticBody.count(), 0)
+      source = audioRow
+      detail = { ...automaticRow, payload: { ...automaticRow.payload, evidence_ids: [] } }
+      await button(open).click()
+      await automaticBody.getByRole('heading', { name: '合成录音笔记' }).waitFor()
+      assert.equal(await automaticBody.getByRole('button', { name: /转写依据/ }).count(), 0)
+      await absent('已核实')
+      await button('收起自动录音笔记').click()
+      detail = automaticRow
+      await button(open).click()
+      await automaticBody.getByRole('button', { name: evidence }).click()
+      await automaticBody.getByText(original, { exact: true }).waitFor()
+      await button('下一条依据').click()
+      await automaticBody.getByText(next, { exact: true }).waitFor()
+      const oldAccount = holdA()
+      await button('上一条依据').click()
+      await oldAccount.started
+      await button('账号').click()
+      await button('退出登录').click()
+      await login(otherToken)
+      oldAccount.release()
+      await button('分析笔记').click()
+      await has('当天没有可查看的分析笔记。')
+      await button('采集').click()
+      const follow = button('查看处理进度')
+      if (await follow.count()) await follow.click()
+      await has('暂时查不到最新状态，请手动刷新。')
+      assert.equal(await automaticBody.count(), 0)
+      await absent(original)
+      await absent(next)
+      await absent(leak)
+      assert.ok(history.some(([, path, acct]) => path === progressPath && acct === 'second'))
+      assert.ok(history.every(([method]) => method === 'GET'))
+      assert.deepEqual(errors, [])
+    } finally { await app.close() }
+  })
+
 
 test('two separate client processes reuse the identical server ID and POST body on stale ready', async t => {
   const api = await fixture(t)
@@ -510,7 +730,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       await open.click()
       await body.getByRole('heading', { name: '合成录音笔记' }).waitFor()
       assert.equal(await body.locator('a, img, iframe').count(), 0)
-      assert.deepEqual(api.requests.slice(-2), [['GET', progressPath], ['GET', artifactPath]])
+      assert.deepEqual(api.requests.slice(-3), [['GET', progressPath], ['GET', artifactPath], ['GET', audioPath]])
       await page.getByRole('button', { name: '停止跟踪' }).click()
       assert.equal(await body.count(), 0)
       await page.getByRole('button', { name: '查看处理进度' }).waitFor()

@@ -28,7 +28,14 @@ export interface EarRecord {
   end: string | null
   text: string
   evidenceIds: string[]
+  citationVersion?: number
   speaker?: { state: 'unavailable' } | { state: 'unverified' } | { state: 'resolved'; name: string | null }
+}
+
+export interface AutomaticNoteDetail {
+  text: string
+  citationVersion: number
+  citationCount: number
 }
 
 export interface EarPage {
@@ -61,6 +68,7 @@ export const channels = {
   configured: 'ear:configured',
   uploadProgress: 'ear:upload-progress',
   readAutomaticNote: 'ear:read-automatic-note',
+  noteCitation: 'ear:note-citation',
   requestRecordingNote: 'ear:request-recording-note',
   connect: 'ear:connect',
   sessionExpired: 'ear:session-expired',
@@ -73,7 +81,8 @@ export const channels = {
 export interface EarBridge {
   configured(): Promise<boolean>
   uploadProgress(id: string): Promise<Result<UploadProgress>>
-  readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<string>>
+  readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
+  noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
   connect(token: string): Promise<Result<Identity>>
   disconnect(): Promise<void>

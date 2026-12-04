@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UploadProgress, WorkerSubstage } from '../shared/ear.js'
 import type { NoteState } from '../shared/recording-note.js'
 import { AnalysisNote } from './analysis-note.js'
+import { NoteEvidence } from './note-evidence.js'
+import type { AutomaticNoteDetail } from '../shared/ear.js'
 
 const analysis = { received: '尚未返回分析结果', transcripts_available: '已有转写，尚未返回分析结果', succeeded: '已完成',
   failed: '失败', blocked: '受阻', waiting_attribution: '等待确认归属', below_minimum: '录音未达到自动分析最低时长' }
@@ -107,7 +109,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
 }
 
 function AutomaticNoteReadback({ receipt, artifactId }: { receipt: string; artifactId: string }) {
-  const [text, setText] = useState<string | null>(null)
+  const [detail, setDetail] = useState<AutomaticNoteDetail | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const lock = useRef(false)
@@ -119,19 +121,22 @@ function AutomaticNoteReadback({ receipt, artifactId }: { receipt: string; artif
     setMessage('')
     try {
       const result = await window.ear.readAutomaticNote(receipt, artifactId)
-      if (result.ok) setText(result.value)
+      if (result.ok) setDetail(result.value)
       else setMessage('无法读取这条回执的自动录音笔记。请刷新进度后重试。')
     } catch { setMessage('暂时无法读取自动录音笔记，请稍后重试。') }
     finally { lock.current = false; setBusy(false) }
   }
 
   return <div>
-    <button type="button" aria-expanded={text !== null} disabled={busy}
-      onClick={() => text === null ? void open() : setText(null)}>
-      {text === null ? '查看自动录音笔记' : '收起自动录音笔记'}
+    <button type="button" aria-expanded={detail !== null} disabled={busy}
+      onClick={() => detail === null ? void open() : setDetail(null)}>
+      {detail === null ? '查看自动录音笔记' : '收起自动录音笔记'}
     </button>
     {busy && <p role="status">正在读取自动录音笔记…</p>}
     {message && <p role="status">{message}</p>}
-    {text !== null && <div role="region" aria-label="自动录音笔记正文"><AnalysisNote text={text} /></div>}
+    {detail !== null && <div role="region" aria-label="自动录音笔记正文">
+      <AnalysisNote text={detail.text} />
+      <NoteEvidence artifact={artifactId} version={detail.citationVersion} receipt={receipt} count={detail.citationCount} />
+    </div>}
   </div>
 }

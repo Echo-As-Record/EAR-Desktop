@@ -2,6 +2,7 @@ import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
+import { NoteEvidence } from './note-evidence.js'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
@@ -164,7 +165,10 @@ function DayFeed({ kind, range, date, refreshRevision }: {
           </div>
           <article className="timeline-body">
             <TimelineTime item={item} />
-            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <><SpeakerLabel item={item} /><p className="record-text">{item.text}</p></>}
+            {kind === 'artifact' ? <><AnalysisNote text={item.text} />
+              {!offlinePreview && item.citationVersion !== undefined && <NoteEvidence key={item.citationVersion}
+                artifact={item.id} version={item.citationVersion} receipt={null} count={item.evidenceIds.length} />}</>
+              : <><SpeakerLabel item={item} /><p className="record-text">{item.text}</p></>}
           </article>
         </li>)}
       </ol>
@@ -381,11 +385,11 @@ function App() {
 
   async function disconnect() {
     setConnecting(true)
+    setIdentity(null)
+    setPage('summary')
+    admin.reset()
     try {
       await window.ear.disconnect()
-      setIdentity(null)
-      setPage('summary')
-      admin.reset()
     } catch {
       setError('connection')
     } finally {
@@ -456,7 +460,7 @@ function App() {
     <div className="app-main">
       {identity && error && <p className="settings-error error" role="alert">{message[error]}</p>}
       <div className="app-page summary-page" hidden={page !== 'summary'}>
-        {(offlinePreview || identity) ? <Timeline /> : <section className="connection">
+        {(offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
           <h2>登录 EAR</h2>
           {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
           {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
