@@ -28,7 +28,7 @@ export interface EarRecord {
   end: string | null
   text: string
   evidenceIds: string[]
-  speaker?: { state: 'unverified' } | { state: 'resolved'; name: string | null }
+  speaker?: { state: 'unavailable' } | { state: 'unverified' } | { state: 'resolved'; name: string | null }
 }
 
 export interface EarPage {

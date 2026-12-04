@@ -26,10 +26,17 @@ export async function joinSpeakers(items: EarRecord[], raw: unknown[], get: (pat
     for (let rows; (rows = groups.shift());) {
       const q = new URLSearchParams({ start: new Date(Math.min(...rows.map(r => r.start)) - 1).toISOString(),
         end: new Date(Math.max(...rows.map(r => r.end)) + 1).toISOString(), limit: '10' })
-      const hits = obj(await get('/v1/evidence?' + q)).items
-      if (!Array.isArray(hits) || hits.length > 10) continue
+      const { items: hits, next_cursor: cursor } = obj(await get('/v1/evidence?' + q))
+      if (!Array.isArray(hits) || hits.length > 10 ||
+          (cursor !== null && (typeof cursor !== 'string' || !cursor))) {
+        for (const row of rows) row.item.speaker = { state: 'unavailable' }
+        continue
+      }
+      const candidates = hits.map(obj)
       for (const row of rows) {
-        const matches = hits.map(obj).filter(h => h.transcript_segment_id === row.item.id)
+        const matches = candidates.filter(h => h.transcript_segment_id === row.item.id)
+        // A bounded page can verify a returned hit, but cannot rule out an absent one.
+        if (matches.length === 0 && cursor !== null) row.item.speaker = { state: 'unavailable' }
         if (matches.length !== 1) continue
         const h = matches[0], a = obj(h.attribution)
         if (h.transcript_segment_version !== row.version || h.audio_ref_id !== row.audio || h.local_speaker_id !== row.local || h.voiceprint_id !== row.voice ||

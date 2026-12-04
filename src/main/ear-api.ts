@@ -304,7 +304,7 @@ export class EarSession {
       try { return await this.get(active, path, signal) }
       catch (error) {
         if (signal.aborted || (error instanceof EarError && error.code === 'unauthorized')) throw error
-        return null // The transcript remains readable if optional evidence is unavailable.
+        return null // The join marks this group unavailable without failing the transcript.
       }
     })
   }
