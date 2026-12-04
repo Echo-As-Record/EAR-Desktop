@@ -8,8 +8,10 @@ import { processingStages, workerPhases, workerSubstages, type UploadProgress } 
 import { noteStates, type RecordingNoteProgress } from '../shared/recording-note.js'
 
 class EarError extends Error {
-  constructor(readonly code: Failure) { super(code) }
+  constructor(readonly code: Failure, readonly status?: number) { super(code) }
 }
+
+const transientProgressStatuses = new Set([408, 500, 502, 503, 504])
 
 export function connectionOrigin(value: string): string | null {
   try {
@@ -164,7 +166,12 @@ export class EarSession {
   async uploadProgress(id: unknown): Promise<Result<UploadProgress>> {
     if (typeof id !== 'string' || !feedbackIdPattern.test(id)) return { ok: false, error: 'invalid_input' }
     return this.authorized(async (active, signal) => {
-      const { progress } = await this.recordingProgress(active, id, signal)
+      const { progress } = await this.recordingProgress(active, id, signal).catch(error => {
+        if (error instanceof EarError && error.status !== undefined && transientProgressStatuses.has(error.status)) {
+          throw new EarError('progress_unavailable')
+        }
+        throw error
+      })
       const local = this.noteAdmissions.get(JSON.stringify([active.subject, id]))
       if (active.role !== 'user' && progress.manualNote?.status === 'ready') progress.manualNote = null
       if (progress.manualNote?.status === 'ready' && (local === 'pending' || local === 'submission_unknown')) {
@@ -400,17 +407,17 @@ export class EarSession {
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     })
     if (!response.ok) {
-      await response.body?.cancel()
+      await response.body?.cancel().catch(() => {})
       if (response.status >= 300 && response.status < 400) throw new EarError('redirect')
       if (response.status === 401) throw new EarError('unauthorized')
       if (response.status === 403) throw new EarError('forbidden')
       if (response.status === 404) throw new EarError('not_found')
       if (response.status === 409) throw new EarError('conflict')
       if (response.status === 422) throw new EarError('invalid_input')
-      throw new EarError('server')
+      throw new EarError('server', response.status)
     }
     if (expectedStatus !== undefined && response.status !== expectedStatus) {
-      await response.body?.cancel()
+      await response.body?.cancel().catch(() => {})
       throw new EarError('invalid_response')
     }
     try {
@@ -423,7 +430,7 @@ export class EarSession {
           const chunk = await reader.read()
           if (chunk.done) break
           if (size + chunk.value.byteLength > buffer.length) {
-            await reader.cancel()
+            await reader.cancel().catch(() => {})
             throw new EarError('invalid_response')
           }
           buffer.set(chunk.value, size)

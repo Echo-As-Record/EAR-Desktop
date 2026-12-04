@@ -69,6 +69,27 @@ test('optional endpoint refuses redirects, receipt mismatch and oversized respon
   } })
 })
 
+test('only transient progress HTTP errors are marked for retry; 401 expires the session', async () => {
+  let status = 503, expired = 0
+  const session = new EarSession('https://127.0.0.1', async (url, options) => {
+    if (url.pathname === '/v1/me') return Response.json({ subject: 'fixture', role: 'user' })
+    assert.equal(url.pathname, progressPath)
+    assert.equal(options.method, 'GET')
+    if (status === 0) throw new TypeError('fixture transport failure')
+    return Response.json({}, { status })
+  }, () => { expired++ })
+  assert.equal((await session.connect(syntheticUserToken)).ok, true)
+  for (const [code, error] of [[503, 'progress_unavailable'], [502, 'progress_unavailable'],
+    [504, 'progress_unavailable'], [500, 'progress_unavailable'], [408, 'progress_unavailable'],
+    [0, 'connection'], [400, 'server'], [403, 'forbidden'], [404, 'not_found'],
+    [200, 'invalid_response'], [422, 'invalid_input'], [401, 'unauthorized']]) {
+    status = code
+    assert.deepEqual(await session.uploadProgress(receipt), failure(error), String(code))
+  }
+  assert.equal(expired, 1)
+  assert.deepEqual(await session.uploadProgress(receipt), failure('disconnected'))
+})
+
 test('processing only exposes known analyzing substages to the renderer', async () => {
   let processing
   const session = new EarSession('https://127.0.0.1', async url => url.pathname === '/v1/me'
@@ -160,6 +181,7 @@ after(async () => {
 async function fixture(t) {
   let note = ready
   let processing = { phase: 'transcribing', done: 7, total: 11 }
+  let progressFailure = null
   let automaticResult = null
   let detail = automaticRow
   const posts = [], slots = new Map(), requests = [], uploads = []
@@ -173,6 +195,7 @@ async function fixture(t) {
     }
     if (req.method === 'GET' && url.pathname === progressPath) {
       if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
+      if (progressFailure !== null) return send(progressFailure, {})
       if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
       return send(200, { ...progress(note), processing })
     }
@@ -206,7 +229,8 @@ async function fixture(t) {
   await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
   t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
   return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, uploads, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
-    setDetail(value) { detail = value }, setProcessing(value) { processing = value } }
+    setDetail(value) { detail = value }, setProcessing(value) { processing = value },
+    setProgressFailure(value) { progressFailure = value } }
 }
 
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
@@ -299,7 +323,7 @@ test('needs_review is readable and a stale Generate attempt cannot POST', async 
   assert.deepEqual(posts, [])
 })
 
-test('desktop imports and retries upload, displays receipt substages and reads its automatic note',
+test('desktop follows a receipt through read retries, then reads its automatic note',
   { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 35_000 }, async t => {
     const api = await fixture(t)
     const require = createRequire(import.meta.url)
@@ -381,6 +405,71 @@ test('desktop imports and retries upload, displays receipt substages and reads i
       await refresh.click()
       await serverStatus.waitFor({ state: 'hidden' })
       await page.getByText('已入库转写 5 条', { exact: true }).waitFor()
+
+      // Use Electron's real UI and HTTPS requests, advancing only the renderer clock.
+      await page.clock.install()
+      await page.clock.pauseAt(new Date(Date.now() + 1_000))
+      const gets = () => api.requests.filter(([method, path]) => method === 'GET' && path === progressPath).length
+      const retrying = page.getByText('暂时查不到最新状态，将自动重试。', { exact: true })
+      const paused = page.getByText('暂时查不到最新状态，请手动刷新。', { exact: true })
+      async function afterDelay(delay, requestCount) {
+        await page.clock.runFor(delay - 1)
+        assert.equal(gets(), requestCount)
+        await page.clock.runFor(1)
+        // The refresh button is enabled again after the GET has settled.
+        await refresh.locator(':scope:enabled').waitFor()
+        assert.equal(gets(), requestCount + 1)
+      }
+      async function setHidden(value) {
+        await page.evaluate(hidden => {
+          Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }, value)
+      }
+      api.setProgressFailure(503)
+      await refresh.click()
+      await retrying.waitFor()
+      await afterDelay(5_000, gets())
+      await retrying.waitFor()
+      await setHidden(true)
+      let count = gets()
+      await page.clock.runFor(30_000)
+      assert.equal(gets(), count)
+      api.setProgressFailure(null)
+      api.setProcessing({ phase: 'analyzing', substage: 'attribution' })
+      await setHidden(false)
+      await page.clock.runFor(1)
+      await page.getByText('服务器：正在进行说话人归属', { exact: true }).waitFor()
+      assert.equal(gets(), count + 1)
+
+      // Sustained failure exhausts the budget; a success above reset the delay to five seconds.
+      api.setProgressFailure(503)
+      await afterDelay(15_000, gets())
+      for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+        await retrying.waitFor()
+        await afterDelay(delay, gets())
+      }
+      await paused.waitFor()
+      count = gets()
+      await page.clock.runFor(120_000)
+      assert.equal(gets(), count)
+
+      for (const [status, label] of [[404, '此服务未提供该回执的处理状态。'], [200, '暂时查不到最新状态，请手动刷新。']]) {
+        api.setProgressFailure(status)
+        await refresh.click()
+        await page.getByText(label, { exact: true }).waitFor()
+        count = gets()
+        await page.clock.runFor(120_000)
+        assert.equal(gets(), count)
+      }
+      api.setProgressFailure(null)
+      api.setProcessing({ phase: 'complete' })
+      await refresh.click()
+      await page.getByText('服务器：流程已结束', { exact: true }).waitFor()
+      count = gets()
+      await page.clock.runFor(120_000)
+      assert.equal(gets(), count)
+      assert.deepEqual(api.posts, [])
       api.setNote({ status: 'needs_review', artifact_id: null })
       await refresh.click()
       await page.getByText('手动录音笔记：存在多条处理记录，待核对；请勿重复提交', { exact: true }).waitFor()
@@ -426,6 +515,15 @@ test('desktop imports and retries upload, displays receipt substages and reads i
       assert.equal(await body.count(), 0)
       await page.getByRole('button', { name: '查看处理进度' }).waitFor()
       assert.equal(await refresh.count(), 0)
+      api.setProgressFailure(401)
+      count = gets()
+      await page.getByRole('button', { name: '查看处理进度' }).click()
+      await page.clock.runFor(1)
+      await page.getByLabel('普通用户令牌').waitFor()
+      assert.equal(gets(), count + 1)
+      await page.clock.runFor(120_000)
+      assert.equal(gets(), count + 1)
+      assert.equal(api.posts.length, 1)
       assert.deepEqual(errors, [])
     } finally {
       await app.close()

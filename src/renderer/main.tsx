@@ -30,6 +30,7 @@ const message: Record<Failure, string> = {
   connection: '无法连接 EAR。请检查网络，或联系部署方确认服务和 HTTPS 证书。',
   redirect: '服务器返回了重定向，请联系部署方检查 EAR API 配置。',
   server: 'EAR 服务暂时无法完成请求，请稍后重试。',
+  progress_unavailable: 'EAR 服务暂时无法返回录音进度，请稍后重试。',
   invalid_response: 'EAR 返回了无法识别的数据，请确认服务器版本和 API 地址。',
   disconnected: '连接已关闭，请重新连接。',
   conflict: '服务端记录已更新，请刷新后重试。',

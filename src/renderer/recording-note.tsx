@@ -13,6 +13,8 @@ const note: Record<NoteState, string> = { unavailable: '暂不可生成', ready:
 
 const phases = { queued: '等待服务器处理', transcribing: '正在转写', analyzing: '正在分析', blocked: '处理受阻', failed: '处理失败', complete: '流程已结束' }
 const substages: Record<WorkerSubstage, string> = { attribution: '正在进行说话人归属', asr_complete: '转写已完成，正在分析' }
+const pollInterval = 15_000
+const retryDelays = [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]
 
 export function RecordingNote({ receipt, visible, close }: { receipt: string; visible: boolean; close: () => void }) {
   const [progress, setProgress] = useState<UploadProgress | null>(null)
@@ -20,42 +22,46 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
   const [message, setMessage] = useState('')
   const lock = useRef(false)
   const [updated, setUpdated] = useState('')
-  const [pollPaused, setPollPaused] = useState(false)
+  const [nextPoll, setNextPoll] = useState<number | null>(0)
+  const retryCount = useRef(0)
 
-  const refresh = useCallback(async () => {
-    if (lock.current || document.hidden) return
+  const refresh = useCallback(async (manual = false) => {
+    if (lock.current || !visible || document.hidden) return
+    if (manual) retryCount.current = 0
     lock.current = true
     setBusy(true)
     try {
       const result = await window.ear.uploadProgress(receipt)
       if (result.ok) {
-        setProgress(result.value); setUpdated(new Date().toLocaleTimeString()); setMessage(''); setPollPaused(false)
+        retryCount.current = 0
+        setProgress(result.value); setUpdated(new Date().toLocaleTimeString()); setMessage('')
+        setNextPoll(Date.now() + pollInterval)
       } else {
-        setPollPaused(true)
-        setMessage(result.error === 'not_found' ? '此服务未提供该回执的处理状态。' : '暂时查不到最新状态，请稍后重试。')
+        const retryable = result.error === 'connection' || result.error === 'progress_unavailable'
+        const delay = retryable ? retryDelays[retryCount.current++] : undefined
+        setNextPoll(delay === undefined ? null : Date.now() + delay)
+        setMessage(delay !== undefined ? '暂时查不到最新状态，将自动重试。'
+          : result.error === 'not_found' ? '此服务未提供该回执的处理状态。' : '暂时查不到最新状态，请手动刷新。')
       }
-    } catch { setPollPaused(true); setMessage('无法连接服务器，请稍后重试。') }
+    } catch { setNextPoll(null); setMessage('无法查询服务器，请手动刷新。') }
     finally { lock.current = false; setBusy(false) }
-  }, [receipt])
+  }, [receipt, visible])
   const manualPending = ['pending','queued','running','retry_wait','submission_unknown'].includes(progress?.manualNote?.status ?? '')
   const terminal = !!progress && !manualPending && (progress.automaticNote !== null || (progress.processing
     ? ['blocked','failed','complete'].includes(progress.processing.phase) || progress.stage === 'waiting_attribution'
     : !['received','transcripts_available'].includes(progress.stage)))
   useEffect(() => {
-    if (!visible || terminal || pollPaused) return
+    if (!visible || terminal || busy || nextPoll === null) return
     let timer: number | undefined
-    let stopped = false
-    function clear() { window.clearTimeout(timer); timer = undefined }
+    const due = nextPoll
     function schedule() {
-      clear()
-      if (!document.hidden && !stopped) timer = window.setTimeout(tick, 15000)
+      window.clearTimeout(timer)
+      if (!document.hidden) timer = window.setTimeout(() => void refresh(), Math.max(0, due - Date.now()))
     }
-    function tick() { void refresh().finally(schedule) }
-    function visibility() { clear(); if (!document.hidden) tick() }
-    tick()
-    document.addEventListener('visibilitychange', visibility)
-    return () => { stopped = true; clear(); document.removeEventListener('visibilitychange', visibility) }
-  }, [visible, terminal, pollPaused, refresh])
+    schedule()
+    document.addEventListener('visibilitychange', schedule)
+    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', schedule) }
+  }, [visible, terminal, busy, nextPoll, refresh])
 
   async function submitNote() {
     if (lock.current || progress?.manualNote?.status !== 'ready' || message) return
@@ -76,7 +82,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
 
   const processing = progress?.processing
   return <div className="recording-progress">
-    <button type="button" disabled={busy} onClick={() => void refresh()}>刷新处理进度</button>
+    <button type="button" disabled={busy} onClick={() => void refresh(true)}>刷新处理进度</button>
     <button type="button" onClick={close}>停止跟踪</button>
     {progress?.manualNote?.status === 'ready' && <button type="button" disabled={busy || !!message} onClick={() => void submitNote()}>生成录音笔记</button>}
     {progress?.manualNote?.status === 'ready' && <p className="muted">按此录音的转写生成一份笔记。</p>}
@@ -92,7 +98,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
       {progress && <p>已入库转写 {progress.transcripts} 条</p>}
       {progress && <p>分析：{analysis[progress.stage]}{progress.analysisNotes !== null && ' · 分析产物 ' + progress.analysisNotes + ' 份'}</p>}
       {progress && <p>自动录音笔记：{progress.automaticNote ? '已生成' : '服务尚未确认生成'}</p>}
-      {updated && <small>上次更新 {updated}{visible && !terminal && !pollPaused ? ' · 每 15 秒刷新' : ''}</small>}
+      {updated && <small>上次更新 {updated}{visible && !terminal && nextPoll !== null && !message ? ' · 每 15 秒刷新' : ''}</small>}
       {progress?.manualNote && <p>手动录音笔记：{note[progress.manualNote.status]}</p>}
     </div>
     {!message && progress?.automaticNote && <AutomaticNoteReadback key={progress.automaticNote.artifactId}
