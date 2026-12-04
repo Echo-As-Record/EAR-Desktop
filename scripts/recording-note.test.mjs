@@ -1,0 +1,253 @@
+// Build first; set EAR_NOTE_TEST_DIST to test a staged build. EAR_NOTE_TEST_GUI=1 enables Electron.
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { after, before, test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+const syntheticUserToken = 's'.repeat(43)
+const syntheticAdminToken = 'a'.repeat(43)
+
+const dist = process.env.EAR_NOTE_TEST_DIST || fileURLToPath(new URL('../dist', import.meta.url))
+const moduleUrl = pathToFileURL(resolve(dist, 'main/ear-api.js')).href
+const { EarSession } = await import(moduleUrl)
+const [receipt, request, target, rule, feedback, artifact] = Array.from({ length: 6 }, (_, i) =>
+  '01950000-0000-7000-8000-00000000000' + (i + 1))
+const local = '01950000-0000-4000-8000-000000000007'
+const interval = { start: '2026-01-01T12:00:00.123456Z', end: '2026-01-01T12:05:00.654321Z' }
+const ready = { status: 'ready', artifact_id: null, request_id: request, target_id: target, rule_id: rule, expected_version: 2, interval }
+const expected = { request_id: request, module: 'extraction',
+  command: { kind: 'recording_note', target_id: target, rule_id: rule, expected_version: 2, interval } }
+const progressPath = '/v1/dev/recording-progress/' + receipt
+const progress = manual_note => ({ record_id: receipt, stage: 'transcripts_available', transcripts: 5, notes: null, manual_note })
+const accepted = { status: 'accepted', feedback_id: feedback, business_status: 'pending' }
+const launchNode = promisify(execFile)
+const failure = error => ({ ok: false, error })
+
+test('optional endpoint refuses redirects, receipt mismatch and oversized responses; accepts verified automatic note', async () => {
+  let reply = () => Response.json({}, { status: 404 })
+  const session = new EarSession('https://127.0.0.1', async (url, options) => {
+    assert.equal(url.origin, 'https://127.0.0.1')
+    assert.equal(options.redirect, 'manual')
+    if (url.pathname === '/v1/me') return Response.json({ subject: 'fixture', role: 'user' })
+    assert.equal(url.pathname, progressPath)
+    assert.equal(options.method, 'GET')
+    return reply()
+  })
+  await session.connect(syntheticUserToken)
+  assert.deepEqual(await session.uploadProgress(receipt), failure('not_found'))
+  assert.deepEqual(await session.requestRecordingNote(receipt), failure('not_found'))
+  reply = () => Response.redirect('https://redirect.example.test')
+  assert.deepEqual(await session.uploadProgress(receipt), failure('redirect'))
+  reply = () => Response.json({ ...progress(null), record_id: target })
+  assert.deepEqual(await session.uploadProgress(receipt), failure('invalid_response'))
+  reply = () => Response.json({ ...progress(null), padding: 'x'.repeat(65536) })
+  assert.deepEqual(await session.uploadProgress(receipt), failure('invalid_response'))
+  reply = () => Response.json({ ...progress(ready), automatic_note: { status: 'succeeded', artifact_id: artifact } })
+  assert.deepEqual(await session.requestRecordingNote(receipt), failure('invalid_response'))
+  reply = () => Response.json({ ...progress(null), automatic_note: { status: 'succeeded', artifact_id: artifact } })
+  assert.deepEqual(await session.uploadProgress(receipt), { ok: true, value: {
+    stage: 'transcripts_available', transcripts: 5, notes: null, automaticNote: true, manualNote: null,
+  } })
+})
+
+let scratch, cert, key
+before(async () => {
+  scratch = await mkdtemp(join(tmpdir(), 'ear-recording-note-test-'))
+  cert = join(scratch, 'cert.pem')
+  key = join(scratch, 'key.pem')
+  const cnf = join(scratch, 'openssl.cnf')
+  await writeFile(cnf, '[req]\ndistinguished_name = dn\n[dn]\n')
+  execFileSync(process.env.EAR_NOTE_TEST_OPENSSL || 'openssl', ['req', '-config', cnf, '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'pipe' })
+})
+after(async () => {
+  // scratch is the absolute, unique directory created under the OS temp directory.
+  if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 5 })
+})
+
+async function fixture(t) {
+  let note = ready
+  const posts = [], slots = new Map(), requests = []
+  const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
+    const url = new URL(req.url, 'https://127.0.0.1')
+    const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    requests.push([req.method, url.pathname])
+    if (req.method === 'GET' && url.pathname === '/v1/me') {
+      return req.headers.authorization === 'Bearer ' + syntheticUserToken
+        ? send(200, { subject: 'desktop-fixture', role: 'user' }) : send(401, {})
+    }
+    if (req.method === 'GET' && url.pathname === progressPath) {
+      if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
+      return send(200, { ...progress(note), processing: { phase: 'transcribing', done: 7, total: 11 } })
+    }
+    if (req.method === 'POST' && url.pathname === '/v1/feedback') {
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const wire = Buffer.concat(chunks).toString()
+      posts.push(wire)
+      if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
+      const slot = 'desktop-fixture:' + JSON.parse(wire).request_id
+      if (slots.has(slot) && slots.get(slot) !== wire) return send(409, { code: 'conflict' })
+      slots.set(slot, wire)
+      return send(202, accepted)
+    }
+    return send(404, {})
+  })
+  await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
+  t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
+  return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, setNote(value) { note = value } }
+}
+
+const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
+
+test('two separate client processes reuse the identical server ID and POST body on stale ready', async t => {
+  const api = await fixture(t)
+  const child = [
+    'import assert from "node:assert/strict";',
+    'const { EarSession } = await import(process.argv[1]);',
+    'const client = new EarSession(process.argv[2]);',
+    'assert.equal((await client.connect(process.argv[3])).value.role, "user");',
+    'assert.deepEqual(await client.requestRecordingNote(process.argv[4]), {ok: true, value: {status: "pending"}});',
+    'assert.equal((await client.uploadProgress(process.argv[4])).value.manualNote.status, "pending");',
+    'console.log(process.pid);',
+  ].join('\n')
+  const run = async () => Number((await launchNode(process.execPath, ['--input-type=module', '-e', child, moduleUrl, api.origin,
+    syntheticUserToken, receipt], { env: clientEnv(), timeout: 15_000, windowsHide: true })).stdout.trim())
+  const first = await run()
+  const second = await run()
+  assert.ok(first > 0 && second > 0 && first !== second)
+  assert.deepEqual(api.posts, [JSON.stringify(expected), JSON.stringify(expected)])
+  assert.equal(api.slots.size, 1)
+  assert.deepEqual(api.requests.filter(([, path]) => path === progressPath || path === '/v1/feedback'), [
+    ['GET', progressPath], ['POST', '/v1/feedback'], ['GET', progressPath],
+    ['GET', progressPath], ['POST', '/v1/feedback'], ['GET', progressPath],
+  ])
+})
+
+function inMemorySession(note, ackStatus = 202) {
+  const posts = []
+  const session = new EarSession('https://127.0.0.1', async (url, options) => {
+    if (url.pathname === '/v1/me') return Response.json({ subject: 'desktop-fixture', role: options.headers.Authorization.endsWith(syntheticAdminToken) ? 'admin' : 'user' })
+    if (url.pathname === '/v1/settings/modules') return Response.json({})
+    if (url.pathname === progressPath && options.method === 'GET') return Response.json(progress(note.current))
+    if (url.pathname === '/v1/feedback' && options.method === 'POST') {
+      posts.push(JSON.parse(options.body))
+      return Response.json(accepted, { status: ackStatus })
+    }
+    throw new Error('unexpected request')
+  })
+  return { session, posts }
+}
+
+test('invalid server IDs fail closed; submit rechecks readiness and rejects admin', async () => {
+  const note = { current: ready }
+  const { session, posts } = inMemorySession(note)
+  assert.equal((await session.connect(syntheticUserToken)).ok, true)
+  assert.deepEqual((await session.uploadProgress(receipt)).value.manualNote, { status: 'ready' })
+  for (const requestId of [undefined, null, 123, '', '01950000-0000-4000-8000-000000000002',
+    '01950000-0000-7000-7000-000000000002', '01950000-0000-7000-8000-00000000000A']) {
+    note.current = { ...ready, request_id: requestId }
+    assert.deepEqual(await session.requestRecordingNote(receipt), failure('invalid_response'))
+  }
+  note.current = { status: 'queued', artifact_id: null }
+  assert.deepEqual(await session.requestRecordingNote(receipt), failure('conflict'))
+  note.current = ready
+  assert.equal((await session.connect(syntheticAdminToken, 'admin')).ok, true)
+  assert.deepEqual(await session.requestRecordingNote(receipt), failure('forbidden'))
+  assert.deepEqual(posts, [])
+})
+
+test('concurrent clicks post once; accepted and ambiguous submissions suppress stale ready', async () => {
+  for (const [code, state] of [[202, 'pending'], [503, 'submission_unknown'], [200, 'submission_unknown']]) {
+    const note = { current: ready }
+    const { session, posts } = inMemorySession(note, code)
+    assert.equal((await session.connect(syntheticUserToken)).ok, true)
+    const responses = await Promise.all([session.requestRecordingNote(receipt), session.requestRecordingNote(receipt)])
+    assert.deepEqual(responses, [{ ok: true, value: { status: state } }, failure('conflict')])
+    assert.equal((await session.connect(syntheticUserToken)).ok, true)
+    assert.equal((await session.uploadProgress(receipt)).value.manualNote.status, state)
+    assert.deepEqual(await session.requestRecordingNote(receipt), failure('conflict'))
+    note.current = { status: 'running', artifact_id: null }
+    assert.equal((await session.uploadProgress(receipt)).value.manualNote.status, 'running')
+    note.current = { status: 'succeeded', artifact_id: null }
+    assert.deepEqual(await session.uploadProgress(receipt), failure('invalid_response'))
+    note.current.artifact_id = artifact
+    assert.deepEqual((await session.uploadProgress(receipt)).value.manualNote, { status: 'succeeded' })
+    assert.deepEqual(posts, [expected])
+  }
+})
+
+test('needs_review is readable and a stale Generate attempt cannot POST', async () => {
+  const note = { current: ready }
+  const { session, posts } = inMemorySession(note)
+  assert.equal((await session.connect(syntheticUserToken)).ok, true)
+  assert.equal((await session.uploadProgress(receipt)).value.manualNote.status, 'ready')
+  note.current = { status: 'needs_review', artifact_id: null }
+  assert.deepEqual(await session.requestRecordingNote(receipt), failure('conflict'))
+  assert.deepEqual((await session.uploadProgress(receipt)).value.manualNote, { status: 'needs_review' })
+  assert.deepEqual(posts, [])
+})
+
+test('ordinary user sees review with no Generate button, then can submit once ready',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 35_000 }, async t => {
+    const api = await fixture(t)
+    const require = createRequire(import.meta.url)
+    const electron = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
+    const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
+    const appRoot = join(scratch, 'app'), profile = join(scratch, 'profile')
+    const rowDir = join(profile, 'recordings', local)
+    await mkdir(rowDir, { recursive: true })
+    await cp(dist, join(appRoot, 'dist'), { recursive: true })
+    await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'ear-note-fixture', type: 'module', main: 'dist/main/main.js' }))
+    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: api.origin, ingestOrigin: null }))
+    await writeFile(join(rowDir, 'recording.json'), JSON.stringify({ id: local, state: 'uploaded', recordId: receipt,
+      startedAt: interval.start, durationMs: 300_531, filename: 'synthetic.m4a' }))
+    const env = clientEnv()
+    delete env.ELECTRON_RUN_AS_NODE
+    const app = await _electron.launch({ executablePath: electron, args: [appRoot, '--user-data-dir=' + profile], env })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(10_000)
+      const errors = []
+      page.on('pageerror', err => errors.push(err.message))
+      await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
+      await page.getByRole('button', { name: '使用令牌登录' }).click()
+      await page.getByText('采集', { exact: true }).click()
+      await page.getByRole('button', { name: '查看处理进度' }).click()
+      const generate = page.getByRole('button', { name: '生成录音笔记' })
+      await page.getByRole('progressbar', { name: '转写分段进度' }).waitFor()
+      assert.equal(await page.getByRole('progressbar').getAttribute('value'), '7')
+      assert.deepEqual(api.posts, [])
+      await generate.waitFor()
+      const refresh = page.getByRole('button', { name: '刷新处理进度' })
+      api.setNote({ status: 'needs_review', artifact_id: null })
+      await refresh.click()
+      await page.getByText('手动录音笔记：存在多条处理记录，待核对；请勿重复提交', { exact: true }).waitFor()
+      assert.equal(await generate.count(), 0)
+      assert.equal(api.posts.length, 0)
+      api.setNote(ready)
+      await refresh.click()
+      await generate.click()
+      const pending = page.getByText('手动录音笔记：已提交，等待处理', { exact: true })
+      await pending.waitFor()
+      await refresh.click()
+      await pending.waitFor()
+      assert.equal(await generate.count(), 0)
+      api.setNote({ status: 'succeeded', artifact_id: artifact })
+      await refresh.click()
+      await page.getByText('手动录音笔记：已生成，可在「总结 → 分析笔记」查看', { exact: true }).waitFor()
+      assert.deepEqual(api.posts, [JSON.stringify(expected)])
+      assert.deepEqual(api.requests.filter(([method]) => method !== 'GET'), [['POST', '/v1/feedback']])
+      await page.getByRole('button', { name: '停止跟踪' }).click()
+      await page.getByRole('button', { name: '查看处理进度' }).waitFor()
+      assert.equal(await refresh.count(), 0)
+      assert.deepEqual(errors, [])
+    } finally {
+      await app.close()
+    }
+  })

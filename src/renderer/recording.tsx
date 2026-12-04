@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import workletUrl from './recording-worklet.js?url&no-inline'
 import { maxSamples, sampleRate, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
 import { Icon } from './icon.js'
+import { RecordingNote } from './recording-note.js'
 import { offlinePreview, previewRecordings } from './offline-preview.js'
 
 declare global {
@@ -122,12 +123,15 @@ const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机�
 const previewStateLabel = { incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
-export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecording }: {
+export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecording, subject }: {
   visible: boolean
   uploadToken: string
   onUploadToken: (token: string) => void
+  subject: string | null
   onRecording: (recording: boolean) => void
 }) {
+  const [followed, setFollowed] = useState<string | null>(null)
+  useEffect(() => { setFollowed(null) }, [subject])
   const [list, setList] = useState<RecordingList | null>(null)
   const [phase, setPhase] = useState<'idle' | 'starting' | 'recording' | 'saving'>('idle')
   const [elapsed, setElapsed] = useState(0)
@@ -281,6 +285,11 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
               {!offlinePreview && item.state === 'uploaded' && item.recordId && <details>
                 <summary>收件回执</summary><code>{item.recordId}</code>
               </details>}
+              {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && (
+                followed === item.id ? <RecordingNote key={JSON.stringify([subject, item.recordId])} receipt={item.recordId}
+                  visible={visible} close={() => setFollowed(null)} />
+                  : <button type="button" onClick={() => setFollowed(item.id)}>查看处理进度</button>
+              )}
               {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
                 disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}

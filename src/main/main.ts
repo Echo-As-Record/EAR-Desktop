@@ -54,6 +54,8 @@ ipcMain.handle(channels.disconnect, event => {
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
   sessionFor(event).records(kind, cursor, day))
 ipcMain.handle(channels.weekCoverage, (event, days: unknown) => sessionFor(event).weekCoverage(days))
+ipcMain.handle(channels.uploadProgress, (event, id: unknown) => sessionFor(event).uploadProgress(id))
+ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())

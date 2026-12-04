@@ -487,7 +487,7 @@ function App() {
           </form>}
         </section>}
       </div>
-      <DesktopRecording visible={page === 'capture'} recording={recording} onRecording={setRecording}
+      <DesktopRecording subject={identity?.subject ?? null} visible={page === 'capture'} recording={recording} onRecording={setRecording}
         uploadToken={uploadToken} onUploadToken={setUploadToken} />
       {workbench && <div className="app-page">
         <Applications modules={modules} catalog={catalog} preview={offlinePreview} completed={completed}

@@ -1,3 +1,5 @@
+import type { RecordingNoteProgress } from './recording-note.js'
+
 export type RecordKind = 'transcript_segment' | 'artifact'
 
 export interface DayRange {
@@ -34,6 +36,15 @@ export interface EarPage {
   nextCursor: string | null
 }
 
+export const processingStages = ['received', 'transcripts_available', 'succeeded', 'blocked', 'failed', 'waiting_attribution', 'below_minimum'] as const
+export const workerPhases = ['queued', 'transcribing', 'analyzing', 'blocked', 'failed', 'complete'] as const
+export interface UploadProgress {
+  processing?: { phase: typeof workerPhases[number]; done?: number; total?: number }
+  stage: typeof processingStages[number]; transcripts: number; notes: number | null
+  automaticNote: boolean
+  manualNote: RecordingNoteProgress | null
+}
+
 export type Failure = 'invalid_token' | 'unconfigured' | 'unauthorized' | 'forbidden' | 'not_found'
   | 'connection' | 'redirect' | 'server' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input'
 
@@ -41,6 +52,8 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
 export const channels = {
   configured: 'ear:configured',
+  uploadProgress: 'ear:upload-progress',
+  requestRecordingNote: 'ear:request-recording-note',
   connect: 'ear:connect',
   sessionExpired: 'ear:session-expired',
   disconnect: 'ear:disconnect',
@@ -51,6 +64,8 @@ export const channels = {
 
 export interface EarBridge {
   configured(): Promise<boolean>
+  uploadProgress(id: string): Promise<Result<UploadProgress>>
+  requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
   connect(token: string): Promise<Result<Identity>>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void

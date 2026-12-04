@@ -1,0 +1,94 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { UploadProgress } from '../shared/ear.js'
+import type { NoteState } from '../shared/recording-note.js'
+
+const intake = { received: '已收件，尚未查到转写', transcripts_available: '已有转写', succeeded: '分析完成',
+  failed: '分析失败', blocked: '分析受阻', waiting_attribution: '等待确认归属', below_minimum: '录音未达到自动分析最低时长' }
+const note: Record<NoteState, string> = { unavailable: '暂不可生成', ready: '可以生成', pending: '已提交，等待处理',
+  queued: '排队中', running: '正在生成', retry_wait: '服务等待重试', waiting_attribution: '等待确认归属',
+  succeeded: '已生成，可在「总结 → 分析笔记」查看', blocked: '生成受阻', failed: '生成失败',
+  needs_review: '存在多条处理记录，待核对；请勿重复提交',
+  submission_unknown: '未能确认提交结果，请刷新进度' }
+
+const phases = { queued: '等待服务器处理', transcribing: '正在转写', analyzing: '正在分析', blocked: '处理受阻', failed: '处理失败', complete: '处理完成' }
+
+export function RecordingNote({ receipt, visible, close }: { receipt: string; visible: boolean; close: () => void }) {
+  const [progress, setProgress] = useState<UploadProgress | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const lock = useRef(false)
+  const [updated, setUpdated] = useState('')
+  const [pollPaused, setPollPaused] = useState(false)
+
+  const refresh = useCallback(async () => {
+    if (lock.current || document.hidden) return
+    lock.current = true
+    setBusy(true)
+    try {
+      const result = await window.ear.uploadProgress(receipt)
+      if (result.ok) {
+        setProgress(result.value); setUpdated(new Date().toLocaleTimeString()); setMessage(''); setPollPaused(false)
+      } else {
+        setPollPaused(true)
+        setMessage(result.error === 'not_found' ? '此服务未提供该回执的处理状态。' : '暂时查不到最新状态，请稍后重试。')
+      }
+    } catch { setPollPaused(true); setMessage('无法连接服务器，请稍后重试。') }
+    finally { lock.current = false; setBusy(false) }
+  }, [receipt])
+  const manualPending = ['pending','queued','running','retry_wait','submission_unknown'].includes(progress?.manualNote?.status ?? '')
+  const terminal = !!progress && !manualPending && (progress.processing
+    ? ['blocked','failed','complete'].includes(progress.processing.phase) || progress.stage === 'waiting_attribution'
+    : !['received','transcripts_available'].includes(progress.stage))
+  useEffect(() => {
+    if (!visible || terminal || pollPaused) return
+    let timer: number | undefined
+    let stopped = false
+    function clear() { window.clearTimeout(timer); timer = undefined }
+    function schedule() {
+      clear()
+      if (!document.hidden && !stopped) timer = window.setTimeout(tick, 15000)
+    }
+    function tick() { void refresh().finally(schedule) }
+    function visibility() { clear(); if (!document.hidden) tick() }
+    tick()
+    document.addEventListener('visibilitychange', visibility)
+    return () => { stopped = true; clear(); document.removeEventListener('visibilitychange', visibility) }
+  }, [visible, terminal, pollPaused, refresh])
+
+  async function submitNote() {
+    if (lock.current || progress?.manualNote?.status !== 'ready' || message) return
+    lock.current = true
+    setBusy(true)
+    setMessage('')
+    try {
+        const result = await window.ear.requestRecordingNote(receipt)
+        if (result.ok) {
+          setProgress(current => current && { ...current, manualNote: result.value })
+        } else {
+          setProgress(null)
+          setMessage(result.error === 'conflict' ? '当前状态已变化，请重新查看进度。' : '无法提交，请重新查看进度。')
+        }
+    } catch { setProgress(null); setMessage('请求未完成，请重新查看进度。') }
+    finally { lock.current = false; setBusy(false) }
+  }
+
+  return <div>
+    <button type="button" disabled={busy} onClick={() => void refresh()}>刷新处理进度</button>
+    <button type="button" onClick={close}>停止跟踪</button>
+    {progress?.manualNote?.status === 'ready' && <button type="button" disabled={busy || !!message} onClick={() => void submitNote()}>生成录音笔记</button>}
+    {progress?.manualNote?.status === 'ready' && <p className="muted">按此录音的转写生成一份笔记。</p>}
+    <div role="status">
+      {busy && !progress && <p>正在查询服务器…</p>}
+      {message && <p>{message}</p>}
+      {progress?.processing && <div><strong>服务器：{phases[progress.processing.phase]}</strong>
+        {progress.processing.total !== undefined && progress.processing.done !== undefined && <div>
+          <progress aria-label="转写分段进度" max={progress.processing.total} value={progress.processing.done} />
+          {' '}{progress.processing.done} / {progress.processing.total} 段（{Math.floor(100 * progress.processing.done / progress.processing.total)}%）
+        </div>}</div>}
+      {progress && <p>{progress.stage === 'received' && progress.processing ? '已收件' : intake[progress.stage]} · 已入库转写 {progress.transcripts} 条{progress.notes !== null && ' · 笔记 ' + progress.notes + ' 份'}</p>}
+      {updated && <small>上次更新 {updated}{visible && !terminal && !pollPaused ? ' · 每 15 秒刷新' : ''}</small>}
+      {progress?.automaticNote && <p>自动录音笔记：已生成，可在「总结 → 分析笔记」查看</p>}
+      {progress?.manualNote && <p>手动录音笔记：{note[progress.manualNote.status]}</p>}
+    </div>
+  </div>
+}

@@ -4,6 +4,9 @@ import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisi
 
 import { joinSpeakers } from './speaker-evidence.js'
 
+import { processingStages, workerPhases, type UploadProgress } from '../shared/ear.js'
+import { noteStates, type RecordingNoteProgress } from '../shared/recording-note.js'
+
 class EarError extends Error {
   constructor(readonly code: Failure) { super(code) }
 }
@@ -19,6 +22,7 @@ export function connectionOrigin(value: string): string | null {
   }
 }
 
+const feedbackIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function object(value: unknown): Record<string, unknown> {
@@ -81,9 +85,11 @@ function record(data: unknown, kind: RecordKind): EarRecord {
 
 type Fetch = typeof fetch
 type Credentials = { origin: string; token: string }
+type Active = Credentials & { subject: string; role: 'user' | 'admin' }
 
 export class EarSession {
-  private active: Credentials | null = null
+  private readonly noteAdmissions = new Map<string, 'checking' | 'pending' | 'submission_unknown'>()
+  private active: Active | null = null
   private lifetime = new AbortController()
   private moduleViews = new Map<string, string>()
 
@@ -114,7 +120,7 @@ export class EarSession {
       }
       if (role === 'admin') await this.get(credentials, '/v1/settings/modules', signal)
       if (signal.aborted) throw new EarError('disconnected')
-      this.active = credentials
+      this.active = { ...credentials, subject: identity.subject, role }
       return { subject: identity.subject, role }
     })
   }
@@ -153,6 +159,96 @@ export class EarSession {
         activity: coverageTrack(coverage.activity, days),
       }
     })
+  }
+
+  async uploadProgress(id: unknown): Promise<Result<UploadProgress>> {
+    if (typeof id !== 'string' || !feedbackIdPattern.test(id)) return { ok: false, error: 'invalid_input' }
+    return this.authorized(async (active, signal) => {
+      const { progress } = await this.recordingProgress(active, id, signal)
+      const local = this.noteAdmissions.get(JSON.stringify([active.subject, id]))
+      if (active.role !== 'user' && progress.manualNote?.status === 'ready') progress.manualNote = null
+      if (progress.manualNote?.status === 'ready' && (local === 'pending' || local === 'submission_unknown')) {
+        progress.manualNote = { status: local }
+      }
+      return progress
+    })
+  }
+
+  async requestRecordingNote(id: unknown): Promise<Result<RecordingNoteProgress>> {
+    if (typeof id !== 'string' || !feedbackIdPattern.test(id)) return { ok: false, error: 'invalid_input' }
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const key = JSON.stringify([active.subject, id])
+      if (this.noteAdmissions.has(key) || this.noteAdmissions.size >= 1024) throw new EarError('conflict')
+      this.noteAdmissions.set(key, 'checking')
+      try {
+        const { submission } = await this.recordingProgress(active, id, signal)
+        if (!submission) throw new EarError('conflict')
+        signal.throwIfAborted()
+        // Once POST starts, an ambiguous response must not permit a new request ID.
+        this.noteAdmissions.set(key, 'submission_unknown')
+        try {
+          const ack = object(await this.get(active, '/v1/feedback', signal, submission, 'POST', 202))
+          if (ack.status !== 'accepted' || typeof ack.feedback_id !== 'string' || !feedbackIdPattern.test(ack.feedback_id)) {
+            throw new EarError('invalid_response')
+          }
+          this.noteAdmissions.set(key, 'pending')
+          return { status: 'pending' }
+        } catch (error) {
+          if (error instanceof EarError && ['unauthorized', 'forbidden', 'conflict', 'invalid_input', 'not_found'].includes(error.code)) {
+            this.noteAdmissions.delete(key)
+            throw error
+          }
+          return { status: 'submission_unknown' }
+        }
+      } finally {
+        if (this.noteAdmissions.get(key) === 'checking') this.noteAdmissions.delete(key)
+      }
+    })
+  }
+
+  private async recordingProgress(active: Credentials, id: string, signal: AbortSignal) {
+    const data = object(await this.get(active, '/v1/dev/recording-progress/' + id, signal, undefined, 'GET', 200))
+    const stage = processingStages.find(x => x === data.stage)
+    const count = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0
+    if (data.record_id !== id || !stage || !count(data.transcripts) || !(data.notes === null || count(data.notes))) throw new EarError('invalid_response')
+    const progress: UploadProgress = { stage, transcripts: data.transcripts, notes: data.notes, manualNote: null, automaticNote: false }
+    if (data.processing && typeof data.processing === 'object') {
+      const { phase: raw, done, total } = object(data.processing)
+      const phase = workerPhases.find(value => value === raw)
+      if (phase) progress.processing = phase === 'transcribing' && count(done) && count(total) && total > 0 && done <= total
+        ? { phase, done, total } : { phase }
+    }
+    if (data.automatic_note != null) {
+      const auto = object(data.automatic_note)
+      if (auto.status !== 'succeeded' || typeof auto.artifact_id !== 'string' || !feedbackIdPattern.test(auto.artifact_id)) {
+        throw new EarError('invalid_response')
+      }
+      progress.automaticNote = true
+    }
+    if (data.manual_note == null) return { progress, submission: null }
+    const note = object(data.manual_note)
+    const status = noteStates.find(x => x === note.status)
+    const artifact = note.artifact_id
+    if (!status || (status === 'succeeded'
+      ? typeof artifact !== 'string' || !feedbackIdPattern.test(artifact)
+      : artifact != null)) {
+      throw new EarError('invalid_response')
+    }
+    progress.manualNote = { status }
+    if (status === 'ready' && progress.automaticNote) throw new EarError('invalid_response')
+    if (status !== 'ready') return { progress, submission: null }
+    const { request_id, target_id, rule_id, expected_version } = note
+    const { start, end } = object(note.interval)
+    const date = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z$/.test(v) && Number.isFinite(Date.parse(v))
+    if (typeof request_id !== 'string' || !feedbackIdPattern.test(request_id) ||
+        typeof target_id !== 'string' || !feedbackIdPattern.test(target_id) || typeof rule_id !== 'string' || !feedbackIdPattern.test(rule_id) ||
+        !count(expected_version) || expected_version < 1 || expected_version > 2147483647 || !date(start) || !date(end) ||
+        Date.parse(end) <= Date.parse(start) || Date.parse(end) - Date.parse(start) > 20 * 60_000 || data.transcripts === 0) {
+      throw new EarError('invalid_response')
+    }
+    return { progress, submission: { request_id, module: 'extraction',
+      command: { kind: 'recording_note', target_id, rule_id, expected_version, interval: { start, end } } } }
   }
 
   private async speakers(active: Credentials, signal: AbortSignal, items: EarRecord[], raw: unknown[]) {
@@ -228,7 +324,7 @@ export class EarSession {
   }
 
   private async authorized<T>(
-    operation: (active: Credentials, signal: AbortSignal) => Promise<T>,
+    operation: (active: Active, signal: AbortSignal) => Promise<T>,
   ): Promise<Result<T>> {
     const active = this.active
     if (!active) return { ok: false, error: 'disconnected' }
@@ -252,12 +348,13 @@ export class EarSession {
     }
   }
 
-  private async get(credentials: Credentials, path: string, signal: AbortSignal, body?: object): Promise<unknown> {
+  private async get(credentials: Credentials, path: string, signal: AbortSignal, body?: object, method = body ? 'PUT' : 'GET',
+    expectedStatus?: number): Promise<unknown> {
     const headers: Record<string, string> = { Accept: 'application/json' }
     if (credentials.token) headers.Authorization = `Bearer ${credentials.token}`
     if (body) headers['Content-Type'] = 'application/json'
     const response = await this.request(new URL(path, credentials.origin), {
-      headers, method: body ? 'PUT' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      headers, method, body: body ? JSON.stringify(body) : undefined,
       redirect: 'manual',
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
     })
@@ -271,7 +368,31 @@ export class EarSession {
       if (response.status === 422) throw new EarError('invalid_input')
       throw new EarError('server')
     }
+    if (expectedStatus !== undefined && response.status !== expectedStatus) {
+      await response.body?.cancel()
+      throw new EarError('invalid_response')
+    }
     try {
+      if (expectedStatus !== undefined) {
+        const reader = response.body?.getReader()
+        if (!reader) throw new EarError('invalid_response')
+        const buffer = new Uint8Array(64 * 1024)
+        let size = 0
+        for (;;) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          if (size + chunk.value.byteLength > buffer.length) {
+            await reader.cancel()
+            throw new EarError('invalid_response')
+          }
+          buffer.set(chunk.value, size)
+          size += chunk.value.byteLength
+        }
+        let raw: string
+        try { raw = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)) }
+        catch { throw new EarError('invalid_response') }
+        return JSON.parse(raw)
+      }
       return await response.json()
     } catch (error) {
       if (error instanceof SyntaxError) throw new EarError('invalid_response')
