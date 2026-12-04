@@ -285,16 +285,16 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
               {!offlinePreview && item.state === 'uploaded' && item.recordId && <details>
                 <summary>收件回执</summary><code>{item.recordId}</code>
               </details>}
-              {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && (
-                followed === item.id ? <RecordingNote key={JSON.stringify([subject, item.recordId])} receipt={item.recordId}
-                  visible={visible} close={() => setFollowed(null)} />
-                  : <button type="button" onClick={() => setFollowed(item.id)}>查看处理进度</button>
-              )}
+              {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed !== item.id &&
+                <button type="button" onClick={() => setFollowed(item.id)}>查看处理进度</button>}
               {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
                 disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
               </button>}
             </div>
+            {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed === item.id &&
+              <RecordingNote key={JSON.stringify([subject, item.recordId])} receipt={item.recordId}
+                visible={visible} close={() => setFollowed(null)} />}
           </li>)}
         </ul>}
       </>}

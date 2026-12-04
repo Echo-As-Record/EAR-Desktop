@@ -16,6 +16,7 @@ const ear: EarBridge = {
   records: (kind, cursor, day) => ipcRenderer.invoke('ear:records', kind, cursor, day),
   weekCoverage: days => ipcRenderer.invoke('ear:week-coverage', days),
   uploadProgress: id => ipcRenderer.invoke('ear:upload-progress', id),
+  readAutomaticNote: (receipt, expectedArtifactId) => ipcRenderer.invoke('ear:read-automatic-note', receipt, expectedArtifactId),
   requestRecordingNote: id => ipcRenderer.invoke('ear:request-recording-note', id),
   transcript: id => ipcRenderer.invoke('ear:transcript', id),
 }

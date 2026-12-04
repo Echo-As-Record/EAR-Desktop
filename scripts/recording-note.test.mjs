@@ -22,6 +22,17 @@ const interval = { start: '2026-01-01T12:00:00.123456Z', end: '2026-01-01T12:05:
 const ready = { status: 'ready', artifact_id: null, request_id: request, target_id: target, rule_id: rule, expected_version: 2, interval }
 const expected = { request_id: request, module: 'extraction',
   command: { kind: 'recording_note', target_id: target, rule_id: rule, expected_version: 2, interval } }
+const automatic = { status: 'succeeded', artifact_id: artifact }
+const automaticRow = {
+  id: artifact, data_type: 'artifact', status: 'active', writer: 'extraction',
+  root_feedback_id: feedback, depth: 0, request_event_id: null,
+  payload: {
+    source: 'automatic_upload_recording_note', manual: false,
+    provenance: { scope: 'recording', upload_id: receipt, recording: { data_type: 'audio_ref', id: target, version: 1 } },
+    body_md: "# 合成录音笔记\n\n[禁止跳转](https://example.invalid) ![禁止加载](https://example.invalid/a.png)\n\n<iframe src=\"https://example.invalid\"></iframe>",
+  },
+}
+const artifactPath = '/v1/records/artifact/' + artifact
 const progressPath = '/v1/dev/recording-progress/' + receipt
 const progress = manual_note => ({ record_id: receipt, stage: 'transcripts_available', transcripts: 5, notes: null, manual_note })
 const accepted = { status: 'accepted', feedback_id: feedback, business_status: 'pending' }
@@ -49,10 +60,59 @@ test('optional endpoint refuses redirects, receipt mismatch and oversized respon
   assert.deepEqual(await session.uploadProgress(receipt), failure('invalid_response'))
   reply = () => Response.json({ ...progress(ready), automatic_note: { status: 'succeeded', artifact_id: artifact } })
   assert.deepEqual(await session.requestRecordingNote(receipt), failure('invalid_response'))
-  reply = () => Response.json({ ...progress(null), automatic_note: { status: 'succeeded', artifact_id: artifact } })
+  reply = () => Response.json({ ...progress(null), stage: 'succeeded', notes: 2 })
   assert.deepEqual(await session.uploadProgress(receipt), { ok: true, value: {
-    stage: 'transcripts_available', transcripts: 5, notes: null, automaticNote: true, manualNote: null,
+    stage: 'succeeded', transcripts: 5, analysisNotes: 2, automaticNote: null, manualNote: null,
   } })
+  reply = () => Response.json({ ...progress(null), stage: 'blocked', notes: 1, automatic_note: automatic })
+  assert.deepEqual(await session.uploadProgress(receipt), { ok: true, value: {
+    stage: 'blocked', transcripts: 5, analysisNotes: 0, automaticNote: { artifactId: artifact }, manualNote: null,
+  } })
+})
+
+test('automatic detail requires fresh receipt binding and active ordinary artifact provenance', async () => {
+  let progressReply = { ...progress(null), notes: 1, automatic_note: automatic }
+  let detailReply = () => Response.json(automaticRow)
+  const calls = []
+  const session = new EarSession('https://127.0.0.1', async (url, options) => {
+    if (url.pathname === '/v1/me') return Response.json({ subject: 'fixture', role: 'user' })
+    assert.equal(options.method, 'GET')
+    assert.equal(options.redirect, 'manual')
+    assert.equal(options.headers.Authorization, 'Bearer ' + syntheticUserToken)
+    calls.push(url.pathname)
+    if (url.pathname === progressPath) return Response.json(progressReply)
+    assert.equal(url.pathname, artifactPath)
+    return detailReply()
+  })
+  await session.connect(syntheticUserToken)
+  assert.deepEqual(await session.readAutomaticNote('../bad', artifact), failure('invalid_input'))
+  assert.deepEqual(await session.readAutomaticNote(receipt, target), failure('conflict'))
+  progressReply.record_id = target
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('invalid_response'))
+  progressReply.record_id = receipt
+  progressReply.automatic_note = null
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('not_found'))
+  assert.deepEqual(calls, [progressPath, progressPath, progressPath])
+
+  progressReply.automatic_note = automatic
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), { ok: true, value: automaticRow.payload.body_md })
+  for (const mutate of [
+    row => { row.id = target }, row => { row.data_type = 'activity' }, row => { row.status = 'invalidated' },
+    row => { row.payload.provenance.upload_id = target }, row => { row.payload.provenance.scope = 'other' },
+    row => { row.payload.provenance.recording = undefined }, row => { row.payload.manual = true },
+    row => { row.payload.source = 'analysis' }, row => { row.payload.body_md = ' ' },
+  ]) {
+    const row = structuredClone(automaticRow)
+    mutate(row)
+    detailReply = () => Response.json(row)
+    assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('invalid_response'))
+  }
+  detailReply = () => Response.json({}, { status: 404 })
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('not_found'))
+  detailReply = () => Response.redirect('https://redirect.example.test')
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('redirect'))
+  detailReply = () => Response.json({ ...automaticRow, padding: 'x'.repeat(65536) })
+  assert.deepEqual(await session.readAutomaticNote(receipt, artifact), failure('invalid_response'))
 })
 
 let scratch, cert, key
@@ -72,6 +132,8 @@ after(async () => {
 
 async function fixture(t) {
   let note = ready
+  let automaticResult = null
+  let detail = automaticRow
   const posts = [], slots = new Map(), requests = []
   const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
     const url = new URL(req.url, 'https://127.0.0.1')
@@ -83,7 +145,11 @@ async function fixture(t) {
     }
     if (req.method === 'GET' && url.pathname === progressPath) {
       if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
+      if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
       return send(200, { ...progress(note), processing: { phase: 'transcribing', done: 7, total: 11 } })
+    }
+    if (req.method === 'GET' && url.pathname === artifactPath) {
+      return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, detail) : send(403, {})
     }
     if (req.method === 'POST' && url.pathname === '/v1/feedback') {
       const chunks = []
@@ -100,7 +166,8 @@ async function fixture(t) {
   })
   await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
   t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
-  return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, setNote(value) { note = value } }
+  return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
+    setDetail(value) { detail = value } }
 }
 
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
@@ -243,7 +310,31 @@ test('ordinary user sees review with no Generate button, then can submit once re
       await page.getByText('手动录音笔记：已生成，可在「总结 → 分析笔记」查看', { exact: true }).waitFor()
       assert.deepEqual(api.posts, [JSON.stringify(expected)])
       assert.deepEqual(api.requests.filter(([method]) => method !== 'GET'), [['POST', '/v1/feedback']])
+      const open = page.getByRole('button', { name: '查看自动录音笔记' })
+      api.setAutomatic({ stage: 'succeeded', automatic_note: null, notes: 2, processing: { phase: 'complete' } })
+      await refresh.click()
+      await page.getByText('分析：已完成 · 分析产物 2 份', { exact: true }).waitFor()
+      await page.getByText('自动录音笔记：服务尚未确认生成', { exact: true }).waitFor()
+      assert.equal(await open.count(), 0)
+      api.setAutomatic({ stage: 'blocked', automatic_note: automatic, notes: 1, processing: { phase: 'complete' } })
+      await refresh.click()
+      await page.getByText('分析：受阻 · 分析产物 0 份', { exact: true }).waitFor()
+      await page.getByText('自动录音笔记：已生成', { exact: true }).waitFor()
+      assert.equal(api.requests.filter(([, path]) => path === artifactPath).length, 0)
+      const wrongReceipt = structuredClone(automaticRow)
+      wrongReceipt.payload.provenance.upload_id = target
+      api.setDetail(wrongReceipt)
+      await open.click()
+      await page.getByText('无法读取这条回执的自动录音笔记。请刷新进度后重试。').waitFor()
+      const body = page.getByRole('region', { name: '自动录音笔记正文' })
+      assert.equal(await body.count(), 0)
+      api.setDetail(automaticRow)
+      await open.click()
+      await body.getByRole('heading', { name: '合成录音笔记' }).waitFor()
+      assert.equal(await body.locator('a, img, iframe').count(), 0)
+      assert.deepEqual(api.requests.slice(-2), [['GET', progressPath], ['GET', artifactPath]])
       await page.getByRole('button', { name: '停止跟踪' }).click()
+      assert.equal(await body.count(), 0)
       await page.getByRole('button', { name: '查看处理进度' }).waitFor()
       assert.equal(await refresh.count(), 0)
       assert.deepEqual(errors, [])

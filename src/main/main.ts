@@ -55,6 +55,8 @@ ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: un
   sessionFor(event).records(kind, cursor, day))
 ipcMain.handle(channels.weekCoverage, (event, days: unknown) => sessionFor(event).weekCoverage(days))
 ipcMain.handle(channels.uploadProgress, (event, id: unknown) => sessionFor(event).uploadProgress(id))
+ipcMain.handle(channels.readAutomaticNote, (event, receipt: unknown, expectedArtifactId: unknown) =>
+  sessionFor(event).readAutomaticNote(receipt, expectedArtifactId))
 ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 

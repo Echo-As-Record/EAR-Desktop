@@ -40,8 +40,8 @@ export const processingStages = ['received', 'transcripts_available', 'succeeded
 export const workerPhases = ['queued', 'transcribing', 'analyzing', 'blocked', 'failed', 'complete'] as const
 export interface UploadProgress {
   processing?: { phase: typeof workerPhases[number]; done?: number; total?: number }
-  stage: typeof processingStages[number]; transcripts: number; notes: number | null
-  automaticNote: boolean
+  stage: typeof processingStages[number]; transcripts: number; analysisNotes: number | null
+  automaticNote: { artifactId: string } | null
   manualNote: RecordingNoteProgress | null
 }
 
@@ -53,6 +53,7 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 export const channels = {
   configured: 'ear:configured',
   uploadProgress: 'ear:upload-progress',
+  readAutomaticNote: 'ear:read-automatic-note',
   requestRecordingNote: 'ear:request-recording-note',
   connect: 'ear:connect',
   sessionExpired: 'ear:session-expired',
@@ -65,6 +66,7 @@ export const channels = {
 export interface EarBridge {
   configured(): Promise<boolean>
   uploadProgress(id: string): Promise<Result<UploadProgress>>
+  readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<string>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
   connect(token: string): Promise<Result<Identity>>
   disconnect(): Promise<void>

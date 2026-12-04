@@ -174,6 +174,37 @@ export class EarSession {
     })
   }
 
+  async readAutomaticNote(receipt: unknown, expectedArtifactId: unknown): Promise<Result<string>> {
+    if (typeof receipt !== 'string' || !feedbackIdPattern.test(receipt) ||
+        typeof expectedArtifactId !== 'string' || !feedbackIdPattern.test(expectedArtifactId)) {
+      return { ok: false, error: 'invalid_input' }
+    }
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const { progress } = await this.recordingProgress(active, receipt, signal)
+      const artifactId = progress.automaticNote?.artifactId
+      if (!artifactId) throw new EarError('not_found')
+      if (artifactId !== expectedArtifactId) throw new EarError('conflict')
+      // The renderer's ID is only a stale-view check. Use the freshly verified receipt's ID for the GET.
+      signal.throwIfAborted()
+      const row = object(await this.get(active, '/v1/records/artifact/' + artifactId, signal, undefined, 'GET', 200))
+      const payload = object(row.payload)
+      const provenance = object(payload.provenance)
+      const recording = object(provenance.recording)
+      if (row.id !== artifactId || row.data_type !== 'artifact' || row.status !== 'active' ||
+          row.writer !== 'extraction' || row.depth !== 0 || row.request_event_id !== null ||
+          typeof row.root_feedback_id !== 'string' || !feedbackIdPattern.test(row.root_feedback_id) ||
+          payload.source !== 'automatic_upload_recording_note' || payload.manual !== false ||
+          provenance.scope !== 'recording' || provenance.upload_id !== receipt ||
+          recording.data_type !== 'audio_ref' || typeof recording.id !== 'string' || !feedbackIdPattern.test(recording.id) ||
+          typeof recording.version !== 'number' || !Number.isSafeInteger(recording.version) || recording.version < 1 ||
+          typeof payload.body_md !== 'string' || !payload.body_md.trim()) {
+        throw new EarError('invalid_response')
+      }
+      return payload.body_md
+    })
+  }
+
   async requestRecordingNote(id: unknown): Promise<Result<RecordingNoteProgress>> {
     if (typeof id !== 'string' || !feedbackIdPattern.test(id)) return { ok: false, error: 'invalid_input' }
     return this.authorized(async (active, signal) => {
@@ -212,7 +243,9 @@ export class EarSession {
     const stage = processingStages.find(x => x === data.stage)
     const count = (x: unknown): x is number => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0
     if (data.record_id !== id || !stage || !count(data.transcripts) || !(data.notes === null || count(data.notes))) throw new EarError('invalid_response')
-    const progress: UploadProgress = { stage, transcripts: data.transcripts, notes: data.notes, manualNote: null, automaticNote: false }
+    const progress: UploadProgress = {
+      stage, transcripts: data.transcripts, analysisNotes: data.notes, manualNote: null, automaticNote: null,
+    }
     if (data.processing && typeof data.processing === 'object') {
       const { phase: raw, done, total } = object(data.processing)
       const phase = workerPhases.find(value => value === raw)
@@ -224,7 +257,9 @@ export class EarSession {
       if (auto.status !== 'succeeded' || typeof auto.artifact_id !== 'string' || !feedbackIdPattern.test(auto.artifact_id)) {
         throw new EarError('invalid_response')
       }
-      progress.automaticNote = true
+      if (progress.analysisNotes === 0) throw new EarError('invalid_response')
+      if (progress.analysisNotes !== null) progress.analysisNotes -= 1
+      progress.automaticNote = { artifactId: auto.artifact_id }
     }
     if (data.manual_note == null) return { progress, submission: null }
     const note = object(data.manual_note)

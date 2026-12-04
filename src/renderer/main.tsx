@@ -1,7 +1,7 @@
 import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import Markdown from 'react-markdown'
+import { AnalysisNote } from './analysis-note.js'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
@@ -42,24 +42,6 @@ async function read<T>(operation: Promise<Result<T>>): Promise<Result<T>> {
   } catch {
     return { ok: false, error: 'connection' }
   }
-}
-
-function AnalysisNote({ text }: { text: string }) {
-  return <div className="analysis-markdown">
-    <Markdown
-      skipHtml
-      disallowedElements={['a', 'img']}
-      unwrapDisallowed
-      components={{
-        h1: ({ children }) => <h3>{children}</h3>,
-        h2: ({ children }) => <h4>{children}</h4>,
-        h3: ({ children }) => <h5>{children}</h5>,
-        h4: ({ children }) => <h6>{children}</h6>,
-      }}
-    >
-      {text}
-    </Markdown>
-  </div>
 }
 
 const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
