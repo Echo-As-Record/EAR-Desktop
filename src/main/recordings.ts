@@ -14,6 +14,96 @@ import { recordingEncoder } from './recording-encoder.js'
 const captureId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
 const audioName = 'segment_0001.m4a'
 
+function uploadDeadlineMs(bytes: number): number {
+  // Budget for a 2 Mibit/s uplink plus 60 seconds for overhead and the receipt.
+  const transferMs = Math.ceil(bytes * 1000 / (256 * 1024))
+  return Math.min(20 * 60_000, Math.max(120_000, 60_000 + transferMs))
+}
+
+function errorCode(error: unknown): string {
+  return error != null && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+    ? error.code : ''
+}
+
+const unreadableAudio = '无法读取本机录音文件，请检查文件是否仍可读取。'
+
+function uploadTransportError(error: unknown, signal: AbortSignal): Error {
+  if (signal.aborted) return new Error('上传超时，录音已保留。请在网络稳定时重试。')
+  const cause = error instanceof Error ? error.cause : undefined
+  if ((error instanceof DOMException && error.name === 'NotReadableError')
+    || (cause instanceof DOMException && cause.name === 'NotReadableError')) {
+    return new Error(unreadableAudio)
+  }
+  // Node fetch wraps system and Undici errors. Never expose raw error text.
+  const code = errorCode(cause) || errorCode(error)
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+    return new Error('无法解析录音接收服务地址，请检查上传地址和 DNS 设置。')
+  }
+  if (/^(ERR_TLS_|ERR_SSL_|CERT_|UNABLE_TO_|DEPTH_ZERO_SELF_SIGNED_CERT$|SELF_SIGNED_CERT_IN_CHAIN$)/.test(code)) {
+    return new Error('录音接收服务的 TLS 或证书验证失败，请检查服务证书和本机信任设置。')
+  }
+  if (code === 'UND_ERR_CONNECT_TIMEOUT') {
+    return new Error('连接录音接收服务超时，请检查网络或代理后重试。')
+  }
+  if (code === 'ETIMEDOUT' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') {
+    return new Error('与录音接收服务通信超时，请检查网络或稍后重试。')
+  }
+  if (code === 'ECONNREFUSED') {
+    return new Error('录音接收服务拒绝连接，请检查上传地址和服务是否可用。')
+  }
+  if (code === 'ECONNRESET' || code === 'EPIPE' || code === 'UND_ERR_SOCKET') {
+    return new Error('与录音接收服务的连接中断，请检查网络或稍后重试。')
+  }
+  return new Error('无法与录音接收服务通信，请检查网络或代理后重试。')
+}
+
+function uploadHttpError(status: number): Error {
+  const http = '（HTTP ' + status + '）'
+  if (status >= 300 && status < 400) return new Error('接收服务返回重定向' + http + '，请检查上传地址。')
+  if (status === 401 || status === 403) return new Error('上传令牌无效或未获授权' + http + '。')
+  if (status === 404 || status === 405) return new Error('请检查上传地址及服务是否支持录音接收' + http + '。')
+  if (status === 408 || status === 504) return new Error('接收服务或网关等待超时' + http + '，请稍后重试。')
+  if (status === 413) return new Error('录音文件超过接收服务或网关的大小限制' + http + '。')
+  if (status === 429) return new Error('上传请求过于频繁' + http + '，请稍后重试。')
+  if (status >= 500) return new Error('接收服务暂时无法完成上传' + http + '，请稍后重试。')
+  return new Error('接收服务拒绝上传' + http + '，录音已保留。')
+}
+
+const activationDetail = 'Recording segment starts before native upload activation'
+const maxUploadErrorBytes = 4 * 1024
+const uploadErrorReadMs = 1000
+
+async function isBeforeUploadActivation(body: Response['body']): Promise<boolean> {
+  if (!body || body.locked) return false
+  const reader = body.getReader()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const read = async () => {
+      const bytes = new Uint8Array(maxUploadErrorBytes)
+      let length = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value.byteLength > bytes.length - length) return false
+        bytes.set(value, length)
+        length += value.byteLength
+      }
+      const detail: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)))
+      return detail !== null && typeof detail === 'object' && Object.hasOwn(detail, 'detail')
+        && (detail as { detail: unknown }).detail === activationDetail
+    }
+    return await Promise.race([
+      read(),
+      new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), uploadErrorReadMs) }),
+    ])
+  } catch { return false } finally {
+    clearTimeout(timer)
+    // Best effort: a stalled or oversized body must not delay the HTTP error.
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 function wavHeader(bytes: number): Buffer {
   const header = Buffer.alloc(44)
   header.write('RIFF', 0)
@@ -183,21 +273,39 @@ export class Recordings {
       form.set('segment_meta', JSON.stringify({
         segmentIndex: 0, segmentStartMs: 0, segmentEndMs: row.durationMs, source: 'desktop_local',
       }))
-      form.set('file', await openAsBlob(this.path(id, audioName), { type: 'audio/mp4' }), audioName)
+      let audio: Awaited<ReturnType<typeof openAsBlob>>
+      try {
+        audio = await openAsBlob(this.path(id, audioName), { type: 'audio/mp4' })
+      } catch {
+        throw new Error(unreadableAudio)
+      }
+      form.set('file', audio, audioName)
 
+      const url = new URL('/api/v1/record', this.ingestOrigin)
+      const signal = AbortSignal.timeout(uploadDeadlineMs(audio.size))
       let response: Response
       try {
-        response = await this.request(new URL('/api/v1/record', this.ingestOrigin), {
-          method: 'POST', body: form, redirect: 'manual', signal: AbortSignal.timeout(120_000),
+        response = await this.request(url, {
+          method: 'POST', body: form, redirect: 'manual', signal,
           headers: { Authorization: 'Bearer ' + token.trim(), 'X-Device-Id': this.deviceId },
         })
-      } catch { throw new Error('无法连接录音接收服务，请恢复网络后重试。') }
+      } catch (error) { throw uploadTransportError(error, signal) }
       if (!response.ok) {
-        await response.body?.cancel()
-        if (response.status === 401 || response.status === 403) throw new Error('上传令牌无效或未获授权。')
-        throw new Error('接收服务未确认录音，请稍后重试。')
+        if (response.status === 400) {
+          if (await isBeforeUploadActivation(response.body)) {
+            throw new Error('这段录音的开始时间早于上传功能的启用时间，无法上传。录音已保留在本机（HTTP 400）。')
+          }
+        } else {
+          // Best effort: cleanup must not delay or mask the HTTP error.
+          void response.body?.cancel().catch(() => {})
+        }
+        throw uploadHttpError(response.status)
       }
-      const receipt = await response.json().catch(() => null)
+      const receipt = await response.json().catch((error: unknown) => {
+        if (!signal.aborted && error instanceof SyntaxError) return null
+        throw uploadTransportError(error, signal)
+      })
+      if (signal.aborted) throw uploadTransportError(signal.reason, signal)
       if (receipt?.ok !== true || typeof receipt.record_id !== 'string' || !receipt.record_id) {
         throw new Error('接收服务未返回有效回执，录音已保留。')
       }
