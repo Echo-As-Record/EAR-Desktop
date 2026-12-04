@@ -300,13 +300,14 @@ export class EarSession {
   }
 
   private async speakers(active: Credentials, signal: AbortSignal, items: EarRecord[], raw: unknown[]) {
+    const evidenceSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)])
     await joinSpeakers(items, raw, async path => {
-      try { return await this.get(active, path, signal) }
+      try { return await this.get(active, path, evidenceSignal, undefined, 'GET', 200) }
       catch (error) {
         if (signal.aborted || (error instanceof EarError && error.code === 'unauthorized')) throw error
         return null // The join marks this group unavailable without failing the transcript.
       }
-    })
+    }, evidenceSignal)
   }
 
   async transcript(id: unknown): Promise<Result<EarRecord>> {
