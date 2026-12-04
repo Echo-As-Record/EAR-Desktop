@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { UploadProgress } from '../shared/ear.js'
+import type { UploadProgress, WorkerSubstage } from '../shared/ear.js'
 import type { NoteState } from '../shared/recording-note.js'
 import { AnalysisNote } from './analysis-note.js'
 
@@ -12,6 +12,7 @@ const note: Record<NoteState, string> = { unavailable: '暂不可生成', ready:
   submission_unknown: '未能确认提交结果，请刷新进度' }
 
 const phases = { queued: '等待服务器处理', transcribing: '正在转写', analyzing: '正在分析', blocked: '处理受阻', failed: '处理失败', complete: '流程已结束' }
+const substages: Record<WorkerSubstage, string> = { attribution: '正在进行说话人归属', asr_complete: '转写已完成，正在分析' }
 
 export function RecordingNote({ receipt, visible, close }: { receipt: string; visible: boolean; close: () => void }) {
   const [progress, setProgress] = useState<UploadProgress | null>(null)
@@ -73,6 +74,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
     finally { lock.current = false; setBusy(false) }
   }
 
+  const processing = progress?.processing
   return <div className="recording-progress">
     <button type="button" disabled={busy} onClick={() => void refresh()}>刷新处理进度</button>
     <button type="button" onClick={close}>停止跟踪</button>
@@ -81,10 +83,11 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
     <div role="status">
       {busy && !progress && <p>正在查询服务器…</p>}
       {message && <p>{message}</p>}
-      {progress?.processing && <div><strong>服务器：{phases[progress.processing.phase]}</strong>
-        {progress.processing.total !== undefined && progress.processing.done !== undefined && <div>
-          <progress aria-label="转写分段进度" max={progress.processing.total} value={progress.processing.done} />
-          {' '}{progress.processing.done} / {progress.processing.total} 段（{Math.floor(100 * progress.processing.done / progress.processing.total)}%）
+      {processing && <div><strong>服务器：{processing.phase === 'analyzing' && processing.substage
+        ? substages[processing.substage] : phases[processing.phase]}</strong>
+        {processing.phase === 'transcribing' && processing.total !== undefined && processing.done !== undefined && <div>
+          <progress aria-label="转写分段进度" max={processing.total} value={processing.done} />
+          {' '}{processing.done} / {processing.total} 段（{Math.floor(100 * processing.done / processing.total)}%）
         </div>}</div>}
       {progress && <p>已入库转写 {progress.transcripts} 条</p>}
       {progress && <p>分析：{analysis[progress.stage]}{progress.analysisNotes !== null && ' · 分析产物 ' + progress.analysisNotes + ' 份'}</p>}

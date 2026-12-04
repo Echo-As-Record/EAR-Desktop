@@ -38,8 +38,15 @@ export interface EarPage {
 
 export const processingStages = ['received', 'transcripts_available', 'succeeded', 'blocked', 'failed', 'waiting_attribution', 'below_minimum'] as const
 export const workerPhases = ['queued', 'transcribing', 'analyzing', 'blocked', 'failed', 'complete'] as const
+export const workerSubstages = ['attribution', 'asr_complete'] as const
+type WorkerPhase = typeof workerPhases[number]
+export type WorkerSubstage = typeof workerSubstages[number]
+type WorkerProcessing =
+  | { phase: 'analyzing'; substage?: WorkerSubstage }
+  | { phase: 'transcribing'; done?: number; total?: number }
+  | { phase: Exclude<WorkerPhase, 'analyzing' | 'transcribing'> }
 export interface UploadProgress {
-  processing?: { phase: typeof workerPhases[number]; done?: number; total?: number }
+  processing?: WorkerProcessing
   stage: typeof processingStages[number]; transcripts: number; analysisNotes: number | null
   automaticNote: { artifactId: string } | null
   manualNote: RecordingNoteProgress | null

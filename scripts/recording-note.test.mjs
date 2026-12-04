@@ -69,6 +69,34 @@ test('optional endpoint refuses redirects, receipt mismatch and oversized respon
   } })
 })
 
+test('processing only exposes known analyzing substages to the renderer', async () => {
+  let processing
+  const session = new EarSession('https://127.0.0.1', async url => url.pathname === '/v1/me'
+    ? Response.json({ subject: 'fixture', role: 'user' })
+    : Response.json({ ...progress(null), processing }))
+  assert.equal((await session.connect(syntheticUserToken)).ok, true)
+
+  for (const [wire, projected] of [
+    [undefined, undefined],
+    [{ phase: 'analyzing' }, { phase: 'analyzing' }],
+    [{ phase: 'analyzing', substage: 'attribution', done: 7, total: 11, detail: 'fixture' },
+      { phase: 'analyzing', substage: 'attribution' }],
+    [{ phase: 'analyzing', substage: 'asr_complete' }, { phase: 'analyzing', substage: 'asr_complete' }],
+    ...['unknown', 'constructor', 'Attribution', '<b>fixture</b>', ['attribution'], true, null].map(substage =>
+      [{ phase: 'analyzing', substage }, { phase: 'analyzing' }]),
+    ...['queued', 'blocked', 'failed', 'complete'].flatMap(phase => ['asr_complete', 'attribution'].map(substage =>
+      [{ phase, substage }, { phase }])),
+    [{ phase: 'transcribing', substage: 'asr_complete', done: 7, total: 11 },
+      { phase: 'transcribing', done: 7, total: 11 }],
+    [{ phase: 'future', substage: 'attribution' }, undefined],
+  ]) {
+    processing = wire
+    const result = await session.uploadProgress(receipt)
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value.processing, projected, JSON.stringify(wire))
+  }
+})
+
 test('automatic detail requires fresh receipt binding and active ordinary artifact provenance', async () => {
   let progressReply = { ...progress(null), notes: 1, automatic_note: automatic }
   let detailReply = () => Response.json(automaticRow)
@@ -131,6 +159,7 @@ after(async () => {
 
 async function fixture(t) {
   let note = ready
+  let processing = { phase: 'transcribing', done: 7, total: 11 }
   let automaticResult = null
   let detail = automaticRow
   const posts = [], slots = new Map(), requests = [], uploads = []
@@ -145,7 +174,7 @@ async function fixture(t) {
     if (req.method === 'GET' && url.pathname === progressPath) {
       if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
       if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
-      return send(200, { ...progress(note), processing: { phase: 'transcribing', done: 7, total: 11 } })
+      return send(200, { ...progress(note), processing })
     }
     if (req.method === 'GET' && url.pathname === artifactPath) {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, detail) : send(403, {})
@@ -177,7 +206,7 @@ async function fixture(t) {
   await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
   t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
   return { origin: 'https://127.0.0.1:' + server.address().port, posts, slots, requests, uploads, setNote(value) { note = value }, setAutomatic(value) { automaticResult = value },
-    setDetail(value) { detail = value } }
+    setDetail(value) { detail = value }, setProcessing(value) { processing = value } }
 }
 
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
@@ -270,7 +299,7 @@ test('needs_review is readable and a stale Generate attempt cannot POST', async 
   assert.deepEqual(posts, [])
 })
 
-test('desktop imports and retries upload, follows the receipt and reads its automatic note',
+test('desktop imports and retries upload, displays receipt substages and reads its automatic note',
   { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 35_000 }, async t => {
     const api = await fixture(t)
     const require = createRequire(import.meta.url)
@@ -334,6 +363,24 @@ test('desktop imports and retries upload, follows the receipt and reads its auto
       assert.deepEqual(api.posts, [])
       await generate.waitFor()
       const refresh = page.getByRole('button', { name: '刷新处理进度' })
+      const serverStatus = page.getByText(/^服务器：/)
+      for (const [processing, label] of [
+        [{ phase: 'analyzing', substage: 'asr_complete' }, '转写已完成，正在分析'],
+        [{ phase: 'analyzing', substage: 'attribution', done: 7, total: 11 }, '正在进行说话人归属'],
+        [{ phase: 'analyzing', substage: 'unknown_substage' }, '正在分析'],
+        [{ phase: 'failed', substage: 'attribution' }, '处理失败'],
+        [{ phase: 'analyzing' }, '正在分析'],
+      ]) {
+        api.setProcessing(processing)
+        await refresh.click()
+        await serverStatus.filter({ hasText: new RegExp('^服务器：' + label + '$') }).waitFor()
+        assert.equal(await page.getByRole('progressbar').count(), 0)
+        if (processing.phase === 'analyzing') await page.getByText(/每 15 秒刷新/).waitFor()
+      }
+      api.setProcessing(undefined)
+      await refresh.click()
+      await serverStatus.waitFor({ state: 'hidden' })
+      await page.getByText('已入库转写 5 条', { exact: true }).waitFor()
       api.setNote({ status: 'needs_review', artifact_id: null })
       await refresh.click()
       await page.getByText('手动录音笔记：存在多条处理记录，待核对；请勿重复提交', { exact: true }).waitFor()

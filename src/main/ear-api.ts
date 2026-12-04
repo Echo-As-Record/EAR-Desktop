@@ -4,7 +4,7 @@ import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisi
 
 import { joinSpeakers } from './speaker-evidence.js'
 
-import { processingStages, workerPhases, type UploadProgress } from '../shared/ear.js'
+import { processingStages, workerPhases, workerSubstages, type UploadProgress } from '../shared/ear.js'
 import { noteStates, type RecordingNoteProgress } from '../shared/recording-note.js'
 
 class EarError extends Error {
@@ -247,10 +247,16 @@ export class EarSession {
       stage, transcripts: data.transcripts, analysisNotes: data.notes, manualNote: null, automaticNote: null,
     }
     if (data.processing && typeof data.processing === 'object') {
-      const { phase: raw, done, total } = object(data.processing)
+      const { phase: raw, done, total, substage: rawSubstage } = object(data.processing)
       const phase = workerPhases.find(value => value === raw)
-      if (phase) progress.processing = phase === 'transcribing' && count(done) && count(total) && total > 0 && done <= total
-        ? { phase, done, total } : { phase }
+      if (phase === 'analyzing') {
+        const substage = workerSubstages.find(value => value === rawSubstage)
+        progress.processing = substage ? { phase, substage } : { phase }
+      } else if (phase === 'transcribing' && count(done) && count(total) && total > 0 && done <= total) {
+        progress.processing = { phase, done, total }
+      } else if (phase) {
+        progress.processing = { phase }
+      }
     }
     if (data.automatic_note != null) {
       const auto = object(data.automatic_note)
