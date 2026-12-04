@@ -133,6 +133,7 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
   const [elapsed, setElapsed] = useState(0)
   const [waveform, setWaveform] = useState<number[]>([])
   const [error, setError] = useState<string | null>(null)
+  const [importing, setImporting] = useState(false)
   const [uploading, setUploading] = useState<string | null>(null)
   const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
@@ -210,6 +211,14 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
     }
   }
 
+  async function importM4a() {
+    setError(null)
+    setImporting(true)
+    try { if (await window.earRecording.importM4a()) await refresh() }
+    catch (cause) { setError(detail(cause, '无法导入这段录音。')) }
+    finally { setImporting(false) }
+  }
+
   return <section id="recording-panel" className="recording-panel" hidden={!visible} aria-labelledby="recording-heading">
     <div className="recording-inner">
       <div className="recording-device">
@@ -245,7 +254,10 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
       </div>}
       {error && <p className="error recording-message" role="alert">{error}</p>}
       {list && !list.available && <p className="muted recording-message">{list.encoderMissing ? 'Windows 录音需要 FFmpeg。安装后请重启 EAR Desktop。' : '此平台暂不支持录音。'}</p>}
-      {list?.available && <>
+      {list && <>
+        {!offlinePreview && <button type="button" disabled={importing} onClick={() => void importM4a()}>
+          {importing ? '正在导入…' : '导入 M4A'}
+        </button>}
         {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
           : list.uploadConfigured ? <div className="recording-auth">
           <label htmlFor="upload-token">上传令牌</label>
@@ -258,11 +270,17 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
         {list.items.length > 0 && <ul className="recording-list">
           {list.items.map(item => <li key={item.id}>
             <div>
+              {item.filename && <div className="recording-filename">{item.filename}</div>}
+              {item.timeSource === 'embedded' && '封装时间：'}
+              {item.timeSource === 'import-time-fallback' && '导入时间（缺少封装时间）：'}
               <time dateTime={item.startedAt}>{dateTime.format(new Date(item.startedAt))}</time>
               {item.durationMs > 0 && <span className="recording-length">{displayDuration(Math.floor(item.durationMs / 1000))}</span>}
             </div>
             <div className="recording-controls">
               <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
+              {!offlinePreview && item.state === 'uploaded' && item.recordId && <details>
+                <summary>收件回执</summary><code>{item.recordId}</code>
+              </details>}
               {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
                 disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -79,6 +79,25 @@ ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => windowSess
 ipcMain.handle(moduleChannels.closeView, event => windowSession(event).view.close())
 
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
+let selectingRecording = false
+ipcMain.handle(recordingChannels.importM4a, async event => {
+  const store = recordingStore(event)
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window || selectingRecording) return false
+  selectingRecording = true
+  try {
+    const selected = await dialog.showOpenDialog(window, {
+      title: '选择要导入的 M4A 录音', properties: ['openFile'],
+      filters: [{ name: 'M4A', extensions: ['m4a'] }],
+    })
+    if (selected.canceled || selected.filePaths.length !== 1 || window.isDestroyed()) return false
+    await store.importM4a(selected.filePaths[0])
+    return true
+  } catch (error) {
+    if (error instanceof Error && /^[\u3400-\u9fff]/.test(error.message)) throw error
+    throw new Error('无法导入这段录音。')
+  } finally { selectingRecording = false }
+})
 ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))

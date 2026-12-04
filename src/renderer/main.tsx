@@ -1,3 +1,4 @@
+import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
@@ -180,7 +181,7 @@ function DayFeed({ kind, range, date, refreshRevision }: {
           </div>
           <article className="timeline-body">
             <TimelineTime item={item} />
-            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <p className="record-text">{item.text}</p>}
+            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <><SpeakerLabel item={item} /><p className="record-text">{item.text}</p></>}
           </article>
         </li>)}
       </ol>

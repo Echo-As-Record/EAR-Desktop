@@ -385,3 +385,4 @@ button.source-selected, button.source-selected:not(:disabled):hover { background
   .sidebar-item { width: auto; gap: 0.3rem; }
   .account-popover { top: calc(anchor(bottom) + 0.3rem); right: 0.5rem; bottom: auto; left: auto; }
 }
+.recording-filename, .recording-controls code { overflow-wrap: anywhere; }

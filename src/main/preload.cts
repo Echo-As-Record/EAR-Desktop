@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
   list: () => ipcRenderer.invoke('recording:list'),
+  importM4a: () => ipcRenderer.invoke('recording:import-m4a'),
   start: () => ipcRenderer.invoke('recording:start'),
   append: samples => ipcRenderer.invoke('recording:append', samples),
   finish: () => ipcRenderer.invoke('recording:finish'),

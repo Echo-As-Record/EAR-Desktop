@@ -44,6 +44,8 @@ npm run preview:offline
 
 ## Windows 录音与安装包
 
+「采集」也支持从系统文件选择框导入本机 M4A。导入后仍需手动上传，收到回执后可展开「收件回执」查看编号。导入无需麦克风或 FFmpeg。
+
 Windows x64 复用「采集」里的桌面麦克风、录音列表和手动上传。Windows 录音依赖 FFmpeg。把 `ffmpeg.exe` 所在目录加入 PATH，或在启动应用前将 `EAR_DESKTOP_FFMPEG_PATH` 设为该程序的绝对路径，然后重新打开应用。若系统禁用桌面应用麦克风访问，请在 Windows 隐私设置中检查麦克风权限。
 
 在 PowerShell 中用 `$env:EAR_DESKTOP_API_URL = 'https://ear.example.org'` 设置读结果的构建地址，用 `$env:EAR_DESKTOP_INGEST_URL = 'https://ingest.example.org'` 设置独立的上传地址。把示例地址替换为测试实例后运行 `npm run dev`。运行 `npm run package:win` 生成 Windows x64 安装包，详见[打包和验收](docs/development.md#windows-x64-打包)。

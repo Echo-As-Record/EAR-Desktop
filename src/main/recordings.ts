@@ -3,7 +3,11 @@ import {
   appendFileSync, mkdirSync, openAsBlob, openSync, closeSync, readFileSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
-import { join } from 'node:path'
+import { basename, extname, join } from 'node:path'
+import { createWriteStream } from 'node:fs'
+import { lstat, mkdtemp, open, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
+import { maxImportBytes, readM4a } from './m4a-import.js'
 import { maxSamples, sampleRate, type LocalRecording, type RecordingList } from '../shared/recording.js'
 
 import { recordingEncoder } from './recording-encoder.js'
@@ -71,6 +75,47 @@ export class Recordings {
     })
     items.sort((a, b) => b.startedAt.localeCompare(a.startedAt))
     return { available: this.available, encoderMissing: process.platform === 'win32' && !this.available, uploadConfigured: this.ingestOrigin !== null, deviceId: this.deviceId, items }
+  }
+
+  async importM4a(source: string): Promise<void> {
+    const filename = basename(source)
+    if (extname(filename).toLowerCase() !== '.m4a') throw new Error('请选择扩展名为 .m4a 的音频文件。')
+    const input = await lstat(source).catch(() => null)
+    if (!input?.isFile() || input.size === 0) throw new Error('请选择可读取的非空 M4A 文件。')
+    if (input.size > maxImportBytes) throw new Error('M4A 文件不能超过 256 MiB。')
+
+    // The list only sees UUID directories; publish audio and metadata together.
+    const staging = await mkdtemp(join(this.root, '.import-'))
+    try {
+      const destination = join(staging, audioName)
+      const handle = await open(source, 'r')
+      try {
+        const before = await handle.stat()
+        if (!before.isFile() || input.dev !== before.dev || input.ino !== before.ino) {
+          throw new Error('所选文件已变化，请重新选择。')
+        }
+        await pipeline(handle.createReadStream({ start: 0, end: maxImportBytes, autoClose: false }),
+          createWriteStream(destination, { flags: 'wx', mode: 0o600 }))
+        const after = await handle.stat()
+        if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) {
+          throw new Error('所选文件在导入期间发生变化，请重试。')
+        }
+      } finally { await handle.close() }
+      const now = new Date()
+      const { durationMs, createdAt } = await readM4a(destination, now)
+      const importedAt = now.toISOString()
+      const row: LocalRecording = {
+        id: randomUUID(), filename, importedAt, startedAt: createdAt ?? importedAt,
+        timeSource: createdAt ? 'embedded' : 'import-time-fallback', durationMs, state: 'saved',
+      }
+      await writeFile(join(staging, 'recording.json'), JSON.stringify(row), { flag: 'wx', mode: 0o600 })
+      await rename(staging, join(this.root, row.id))
+    } catch (error) {
+      await unlink(join(staging, audioName)).catch(() => {})
+      await unlink(join(staging, 'recording.json')).catch(() => {})
+      await rmdir(staging).catch(() => {})
+      throw error
+    }
   }
 
   start(owner: number): void {

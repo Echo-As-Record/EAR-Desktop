@@ -2,6 +2,8 @@ import type { CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, Re
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
+import { joinSpeakers } from './speaker-evidence.js'
+
 class EarError extends Error {
   constructor(readonly code: Failure) { super(code) }
 }
@@ -129,7 +131,10 @@ export class EarSession {
       if (!Array.isArray(page.items)
         || (page.next_cursor !== null && (typeof page.next_cursor !== 'string'
           || !page.next_cursor || page.next_cursor === cursor))) throw new EarError('invalid_response')
-      return { items: page.items.map(item => record(item, kind)), nextCursor: page.next_cursor }
+      if (page.items.length > 20) throw new EarError('invalid_response')
+      const items = page.items.map(item => record(item, kind))
+      if (kind === 'transcript_segment') await this.speakers(active, signal, items, page.items)
+      return { items, nextCursor: page.next_cursor }
     })
   }
 
@@ -150,11 +155,23 @@ export class EarSession {
     })
   }
 
+  private async speakers(active: Credentials, signal: AbortSignal, items: EarRecord[], raw: unknown[]) {
+    await joinSpeakers(items, raw, async path => {
+      try { return await this.get(active, path, signal) }
+      catch (error) {
+        if (signal.aborted || (error instanceof EarError && error.code === 'unauthorized')) throw error
+        return null // The transcript remains readable if optional evidence is unavailable.
+      }
+    })
+  }
+
   async transcript(id: unknown): Promise<Result<EarRecord>> {
     if (typeof id !== 'string' || !idPattern.test(id)) return { ok: false, error: 'not_found' }
     return this.authorized(async (active, signal) => {
-      const item = record(await this.get(active, `/v1/records/transcript_segment/${id}`, signal), 'transcript_segment')
+      const raw = await this.get(active, '/v1/records/transcript_segment/' + id, signal)
+      const item = record(raw, 'transcript_segment')
       if (item.id !== id) throw new EarError('invalid_response')
+      await this.speakers(active, signal, [item], [raw])
       return item
     })
   }
