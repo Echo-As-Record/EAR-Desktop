@@ -119,8 +119,8 @@ function detail(error: unknown, fallback: string): string {
   return fallback
 }
 
-const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机已保存', uploaded: '已上传' }
-const previewStateLabel = { incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
+const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机已保存', 'upload-unconfirmed': '收件待确认', uploaded: '已上传' }
+const previewStateLabel = { ...stateLabel, incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
 export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecording, subject }: {
@@ -282,6 +282,9 @@ export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecordin
             </div>
             <div className="recording-controls">
               <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
+              {item.state === 'upload-unconfirmed' && uploading !== item.id && <span className="muted">
+                录音仍在本机。请先核实接收端是否已收件，勿重复上传。
+              </span>}
               {!offlinePreview && item.state === 'uploaded' && item.recordId && <details>
                 <summary>收件回执</summary><code>{item.recordId}</code>
               </details>}

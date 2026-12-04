@@ -16,7 +16,7 @@ export interface LocalRecording {
   timeSource?: 'embedded' | 'import-time-fallback'
   startedAt: string
   durationMs: number
-  state: 'incomplete' | 'saved' | 'uploaded'
+  state: 'incomplete' | 'saved' | 'upload-unconfirmed' | 'uploaded'
   recordId?: string
 }
 

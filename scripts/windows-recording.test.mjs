@@ -29,7 +29,7 @@ test('Windows records AAC M4A and retries upload with the same identity', async 
         meta: form.get('segment_meta'), audio: Buffer.from(await attachment.arrayBuffer()),
       })
       return requests.length === 1
-        ? new Response(null, { status: 401 })
+        ? Response.json({ detail: 'Invalid bearer token' }, { status: 401, headers: { 'WWW-Authenticate': 'Bearer' } })
         : Response.json({ ok: true, record_id: 'synthetic-receipt' })
     })
     assert.equal(store.list().available, true, 'Set EAR_DESKTOP_FFMPEG_PATH or add FFmpeg to PATH')

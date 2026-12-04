@@ -10,6 +10,9 @@ import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { ModuleView } from './module-view.js'
 
+// Keep one writer for recording metadata and upload attempts per profile.
+if (!app.requestSingleInstanceLock()) app.exit(0)
+
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
 const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
@@ -166,6 +169,12 @@ function openWindow(): void {
 
 void app.whenReady().then(() => {
   openWindow()
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (!window) { openWindow(); return }
+    if (window.isMinimized()) window.restore()
+    window.focus()
+  })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow()
   })
