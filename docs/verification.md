@@ -86,6 +86,22 @@ EAR_DESKTOP_API_URL="$(cat "$smoke_dir/origin")" \
 
 离线验证：构建后运行 `node --test scripts/recordings-upload.test.mjs scripts/m4a-import.test.mjs`。测试使用临时目录和注入的接收响应，覆盖超时、丢回执、解析有效回执后落盘前子进程退出、原子替换失败、并发点击、旧记录读取及明确未接收后的手动重试。Windows 和 macOS 都可执行；进程退出模拟不等同于整机掉电测试。
 
+## 隐藏 Electron 窗口的合成回归
+
+从干净 checkout 准备项目依赖、OpenSSL（PATH 中可用）和已有的 Playwright 包。Windows PowerShell 示例：
+
+```powershell
+npm run build
+$env:EAR_NOTE_TEST_PLAYWRIGHT = 'C:/path/to/node_modules/playwright'
+$env:EAR_NOTE_TEST_GUI = '1'
+try { node --test scripts/recording-note.test.mjs }
+finally { Remove-Item Env:EAR_NOTE_TEST_GUI }
+```
+
+可设 `EAR_NOTE_TEST_ELECTRON` 指向本地 Electron 可执行文件；否则使用项目依赖中的 Electron。只跑丢回执可在 `--test` 后加 `--test-name-pattern='committed upload'`。测试只在显式设置 `EAR_NOTE_TEST_GUI=1` 时启动 Electron；窗口从创建时即隐藏、不可聚焦。harness 只改变临时构建的窗口配置和回环地址，复用仓库中的测试，无需外部审计目录或改写测试数据。
+
+丢回执用例用真实采集页提交一次 POST、本机 HTTPS 服务保存附件后断开响应，并验证进程重启后仍待确认、无上传按钮、上传 IPC 拒绝且 POST 总数仍为一次。另两项 GUI 用例覆盖录音引用及进度、退避和自动笔记。测试使用独立临时 profile、合成令牌和一次性证书。
+
 ## 真实云端验收
 
 - 用普通用户令牌连接，确认识别到正确的账号。

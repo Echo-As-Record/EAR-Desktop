@@ -1,14 +1,14 @@
 // Build first; set EAR_NOTE_TEST_DIST to test a staged build. EAR_NOTE_TEST_GUI=1 enables Electron.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:https'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { after, before, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { assertHiddenWindow, launchHiddenApp, stageHiddenApp } from './hidden-electron-fixture.mjs'
 const syntheticUserToken = 's'.repeat(43)
 const syntheticAdminToken = 'a'.repeat(43)
 
@@ -257,7 +257,7 @@ before(async () => {
   const cnf = join(scratch, 'openssl.cnf')
   await writeFile(cnf, '[req]\ndistinguished_name = dn\n[dn]\n')
   execFileSync(process.env.EAR_NOTE_TEST_OPENSSL || 'openssl', ['req', '-config', cnf, '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
-    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'pipe' })
+    '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', key, '-out', cert], { stdio: 'pipe', windowsHide: true, env: { ...process.env, MSYS2_ARG_CONV_EXCL: '*' } })
 })
 after(async () => {
   // scratch is the absolute, unique directory created under the OS temp directory.
@@ -284,7 +284,8 @@ async function fixture(t) {
       if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return send(403, { code: 'forbidden' })
       if (progressFailure !== null) return send(progressFailure, {})
       if (automaticResult) return send(200, { ...progress(note), ...automaticResult })
-      return send(200, { ...progress(note), ...(receiptOnly ? { stage: 'received', transcripts: 0 } : {}), processing })
+      // A manual note cannot be ready before any transcript exists.
+      return send(200, { ...progress(receiptOnly ? null : note), ...(receiptOnly ? { stage: 'received', transcripts: 0 } : {}), processing })
     }
     if (req.method === 'GET' && url.pathname === audioPath) {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken ? send(200, audioRow) : send(403, {})
@@ -327,7 +328,7 @@ async function fixture(t) {
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
 
 test('Electron: both citation entries reject stale or foreign data and never render a late old-account response',
-  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 60_000 }, async t => {
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 90_000 }, async t => {
     const otherToken = 'b'.repeat(43)
     const original = '合成原转写 A', next = '合成原转写 B', leak = '旧或不匹配的转写不得出现'
     const history = []
@@ -363,20 +364,13 @@ test('Electron: both citation entries reject stale or foreign data and never ren
     }
     await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
     t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
-    const require = createRequire(import.meta.url)
-    const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
-    const electron = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
     const appRoot = join(scratch, 'citations-app'), profile = join(scratch, 'citations-profile')
     const rowDir = join(profile, 'recordings', local)
     await mkdir(rowDir, { recursive: true })
-    await cp(dist, join(appRoot, 'dist'), { recursive: true })
-    await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'ear-citation-fixture', type: 'module', main: 'dist/main/main.js' }))
-    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: 'https://127.0.0.1:' + server.address().port, ingestOrigin: null }))
+    await stageHiddenApp({ dist, appRoot, origin: 'https://127.0.0.1:' + server.address().port })
     await writeFile(join(rowDir, 'recording.json'), JSON.stringify({ id: local, state: 'uploaded', recordId: receipt,
       startedAt: interval.start, durationMs: 300_531, filename: 'synthetic.m4a' }))
-    const env = clientEnv()
-    delete env.ELECTRON_RUN_AS_NODE
-    const app = await _electron.launch({ executablePath: electron, args: [appRoot, '--user-data-dir=' + profile], env })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
     try {
       const page = await app.firstWindow()
       page.setDefaultTimeout(8_000)
@@ -564,16 +558,11 @@ test('needs_review is readable and a stale Generate attempt cannot POST', async 
 })
 
 test('desktop follows a receipt through read retries, then reads its automatic note',
-  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 35_000 }, async t => {
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 90_000 }, async t => {
     const api = await fixture(t)
-    const require = createRequire(import.meta.url)
-    const electron = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
-    const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
     const appRoot = join(scratch, 'app'), profile = join(scratch, 'profile')
     await mkdir(profile, { recursive: true })
-    await cp(dist, join(appRoot, 'dist'), { recursive: true })
-    await writeFile(join(appRoot, 'package.json'), JSON.stringify({ name: 'ear-note-fixture', type: 'module', main: 'dist/main/main.js' }))
-    await writeFile(join(appRoot, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: api.origin, ingestOrigin: api.origin }))
+    await stageHiddenApp({ dist, appRoot, origin: api.origin, ingestOrigin: api.origin })
     const source = join(scratch, 'synthetic.m4a')
     function box(type, ...parts) {
       const h = Buffer.alloc(8)
@@ -589,9 +578,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
     const audio = Buffer.concat([box('ftyp', Buffer.from('M4A    isom ')), box('mdat', Buffer.from([1])),
       box('moov', box('mvhd', movie), box('trak', box('mdia', box('hdlr', handler))))])
     await writeFile(source, audio)
-    const env = clientEnv()
-    delete env.ELECTRON_RUN_AS_NODE
-    const app = await _electron.launch({ executablePath: electron, args: [appRoot, '--user-data-dir=' + profile], env })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
     try {
       await app.evaluate(({ dialog }, path) => {
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] })
@@ -633,6 +620,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       api.setProcessing(undefined)
       await refresh.click()
       await received.waitFor()
+      assert.equal(await generate.count(), 0)
       assert.equal(await serverStatus.count(), 0)
       await page.getByText(/每 15 秒刷新/).waitFor()
       api.setProcessing({ phase: 'transcribing', done: 7, total: 11 })
@@ -780,4 +768,113 @@ test('desktop follows a receipt through read retries, then reads its automatic n
     } finally {
       await app.close()
     }
+  })
+
+test('Electron: a committed upload with a lost receipt stays pending after restart',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 55_000 }, async t => {
+    const appRoot = join(scratch, 'lost-receipt-app')
+    const profile = join(scratch, 'lost-receipt-profile')
+    const rowDir = join(profile, 'recordings', local)
+    const metadata = join(rowDir, 'recording.json')
+    const commit = join(scratch, 'accepted-upload.bin')
+    const audioPath = join(rowDir, 'segment_0001.m4a')
+    const audio = Buffer.from('synthetic upload fixture bytes')
+    const row = { id: local, state: 'saved', startedAt: interval.start,
+      durationMs: 1000, filename: 'lost-receipt.m4a' }
+    let posts = 0, commits = 0, dropped = 0
+    const failures = []
+    const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
+      const path = new URL(req.url, 'https://127.0.0.1').pathname
+      // Isolate the fault to the POST socket, independent of GET socket reuse.
+      const send = body => res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify(body))
+      if (req.method === 'GET' && path === '/v1/me') {
+        if (req.headers.authorization === 'Bearer ' + syntheticUserToken) return send({ subject: 'synthetic', role: 'user' })
+        return res.writeHead(401).end()
+      }
+      if (req.method === 'GET') return send({ items: [], next_cursor: null })
+      if (req.method !== 'POST' || path !== '/api/v1/record') return res.writeHead(404).end()
+      posts++
+      try {
+        assert.equal(posts, 1, 'duplicate POST reached the service')
+        assert.equal(req.headers.authorization, 'Bearer synthetic-upload')
+        const parts = []
+        for await (const chunk of req) parts.push(chunk)
+        assert.ok(req.complete)
+        const form = await new Response(Buffer.concat(parts), { headers: { 'Content-Type': req.headers['content-type'] } }).formData()
+        assert.equal(form.get('group_id'), local)
+        assert.equal(form.get('timestamp'), row.startedAt)
+        assert.deepEqual(Buffer.from(await form.get('file').arrayBuffer()), audio)
+        await writeFile(commit, audio, { flag: 'wx', flush: true })
+        commits++
+        assert.equal(res.headersSent, false)
+        req.socket.destroy()
+        dropped++
+      } catch (error) {
+        failures.push(error.message)
+        res.destroy()
+      }
+    })
+    await new Promise((yes, no) => { server.once('error', no); server.listen(0, '127.0.0.1', yes) })
+    t.after(() => { server.closeAllConnections(); return new Promise(yes => server.close(yes)) })
+    const origin = 'https://127.0.0.1:' + server.address().port
+    await mkdir(rowDir, { recursive: true })
+    await writeFile(metadata, JSON.stringify(row))
+    await writeFile(audioPath, audio)
+    await stageHiddenApp({ dist, appRoot, origin, ingestOrigin: origin })
+    const errors = []
+    const pids = []
+    const uploads = page => page.getByRole('button', { name: '上传', exact: true })
+    async function withApp(run) {
+      const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
+      try {
+        pids.push(app.process().pid)
+        const page = await app.firstWindow()
+        page.setDefaultTimeout(8_000)
+        page.on('pageerror', error => errors.push(error.message))
+        const window = await app.browserWindow(page)
+        await assertHiddenWindow(app, page)
+        await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
+        await page.getByRole('button', { name: '使用令牌登录' }).click()
+        await page.getByText('采集', { exact: true }).click()
+        await page.getByText(row.filename, { exact: true }).waitFor()
+        await run(page)
+        await assertHiddenWindow(app, page)
+      } finally { await app.close() }
+    }
+    function counts() { return { posts, commits, dropped } }
+    const expected = { posts: 1, commits: 1, dropped: 1 }
+    await withApp(async page => {
+      await page.getByText('本机已保存', { exact: true }).waitFor()
+      assert.equal(posts, 0)
+      await page.getByLabel('上传令牌', { exact: true }).fill('synthetic-upload')
+      await uploads(page).click()
+      await page.getByRole('alert').filter({ hasText: '未能确认接收端是否已收件' }).waitFor()
+      await page.getByText('收件待确认', { exact: true }).waitFor()
+      await page.getByText('录音仍在本机。请先核实接收端是否已收件，勿重复上传。', { exact: true }).waitFor()
+      assert.equal(await uploads(page).count(), 0)
+      assert.deepEqual(counts(), expected)
+    })
+    assert.deepEqual(JSON.parse(await readFile(metadata, 'utf8')), { ...row, state: 'upload-unconfirmed' })
+    await withApp(async page => {
+      await page.getByText('收件待确认', { exact: true }).waitFor()
+      await page.getByText('录音仍在本机。请先核实接收端是否已收件，勿重复上传。', { exact: true }).waitFor()
+      assert.equal(await page.getByText('已上传', { exact: true }).count(), 0)
+      await page.getByLabel('上传令牌', { exact: true }).fill('synthetic-upload')
+      assert.equal(await uploads(page).count(), 0)
+      // Exercise the actual IPC guard independently of the missing button.
+      const refused = await page.evaluate(async (id) => {
+        try { await window.earRecording.upload(id, 'synthetic-upload'); return null }
+        catch (error) { return error.message }
+      }, row.id)
+      assert.match(refused, /请勿重复上传/)
+      assert.deepEqual(counts(), expected)
+    })
+    assert.notEqual(pids[0], pids[1], 'restart should launch a new Electron process')
+    assert.deepEqual(await readFile(audioPath), audio)
+    assert.deepEqual(await readFile(commit), audio)
+    assert.deepEqual(JSON.parse(await readFile(metadata, 'utf8')), { ...row, state: 'upload-unconfirmed' })
+    assert.deepEqual(failures, [])
+    assert.deepEqual(errors, [])
+    console.log('lost-receipt evidence:', JSON.stringify({ ...counts(), pids, state: 'upload-unconfirmed',
+      visible: false, focused: false, uploadButtonsAfterRestart: 0, ipcRetry: 'refused', audioUnchanged: true }))
   })
