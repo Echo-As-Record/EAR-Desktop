@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { UploadProgress, WorkerSubstage } from '../shared/ear.js'
 import type { NoteState } from '../shared/recording-note.js'
+import { activePollDelay, progressPollMode, recoveryPollDelays } from '../shared/recording-progress-poll.js'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
 import type { AutomaticNoteDetail } from '../shared/ear.js'
@@ -15,7 +16,6 @@ const note: Record<NoteState, string> = { unavailable: '暂不可生成', ready:
 
 const phases = { queued: '等待服务器处理', transcribing: '正在转写', analyzing: '正在分析', blocked: '处理受阻', failed: '处理失败', complete: '流程已结束' }
 const substages: Record<WorkerSubstage, string> = { attribution: '正在进行说话人归属', asr_complete: '转写已完成，正在分析' }
-const pollInterval = 15_000
 const retryDelays = [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]
 
 export function RecordingNote({ receipt, visible, close }: { receipt: string; visible: boolean; close: () => void }) {
@@ -26,10 +26,12 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
   const [updated, setUpdated] = useState('')
   const [nextPoll, setNextPoll] = useState<number | null>(0)
   const retryCount = useRef(0)
+  // Counts scheduled checks in the current recovery episode, across visibility changes.
+  const recoveryCount = useRef(0)
 
   const refresh = useCallback(async (manual = false) => {
     if (lock.current || !visible || document.hidden) return
-    if (manual) retryCount.current = 0
+    if (manual) retryCount.current = recoveryCount.current = 0
     lock.current = true
     setBusy(true)
     try {
@@ -37,10 +39,15 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
       if (result.ok) {
         retryCount.current = 0
         setProgress(result.value); setUpdated(new Date().toLocaleTimeString()); setMessage('')
-        setNextPoll(Date.now() + pollInterval)
+        const mode = progressPollMode(result.value)
+        if (mode !== 'recovery') recoveryCount.current = 0
+        const delay = mode === 'recovery' ? recoveryPollDelays[recoveryCount.current++]
+          : mode === 'active' ? activePollDelay : undefined
+        setNextPoll(delay === undefined ? null : Date.now() + delay)
       } else {
         const retryable = result.error === 'connection' || result.error === 'progress_unavailable'
-        const delay = retryable ? retryDelays[retryCount.current++] : undefined
+        const delay = !retryable ? undefined : recoveryCount.current > 0
+          ? recoveryPollDelays[recoveryCount.current++] : retryDelays[retryCount.current++]
         setNextPoll(delay === undefined ? null : Date.now() + delay)
         setMessage(delay !== undefined ? '暂时查不到最新状态，将自动重试。'
           : result.error === 'not_found' ? '此服务未提供该回执的处理状态。' : '暂时查不到最新状态，请手动刷新。')
@@ -48,12 +55,9 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
     } catch { setNextPoll(null); setMessage('无法查询服务器，请手动刷新。') }
     finally { lock.current = false; setBusy(false) }
   }, [receipt, visible])
-  const manualPending = ['pending','queued','running','retry_wait','submission_unknown'].includes(progress?.manualNote?.status ?? '')
-  const terminal = !!progress && !manualPending && (progress.automaticNote !== null || (progress.processing
-    ? ['blocked','failed','complete'].includes(progress.processing.phase) || progress.stage === 'waiting_attribution'
-    : !['received','transcripts_available'].includes(progress.stage)))
+  const mode = progress && progressPollMode(progress)
   useEffect(() => {
-    if (!visible || terminal || busy || nextPoll === null) return
+    if (!visible || busy || nextPoll === null) return
     let timer: number | undefined
     const due = nextPoll
     function schedule() {
@@ -63,7 +67,7 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
     schedule()
     document.addEventListener('visibilitychange', schedule)
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', schedule) }
-  }, [visible, terminal, busy, nextPoll, refresh])
+  }, [visible, busy, nextPoll, refresh])
 
   async function submitNote() {
     if (lock.current || progress?.manualNote?.status !== 'ready' || message) return
@@ -74,6 +78,9 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
         const result = await window.ear.requestRecordingNote(receipt)
         if (result.ok) {
           setProgress(current => current && { ...current, manualNote: result.value })
+          // A user-submitted note starts a new read cycle, even on a settled receipt.
+          retryCount.current = recoveryCount.current = 0
+          setNextPoll(Date.now() + activePollDelay)
         } else {
           setProgress(null)
           setMessage(result.error === 'conflict' ? '当前状态已变化，请重新查看进度。' : '无法提交，请重新查看进度。')
@@ -101,7 +108,9 @@ export function RecordingNote({ receipt, visible, close }: { receipt: string; vi
       {progress && <p>已入库转写 {progress.transcripts} 条</p>}
       {progress && <p>分析：{analysis[progress.stage]}{progress.analysisNotes !== null && ' · 分析产物 ' + progress.analysisNotes + ' 份'}</p>}
       {progress && <p>自动录音笔记：{progress.automaticNote ? '已生成' : '服务尚未确认生成'}</p>}
-      {updated && <small>上次更新 {updated}{visible && !terminal && nextPoll !== null && !message ? ' · 每 15 秒刷新' : ''}</small>}
+      {updated && <small>上次更新 {updated}{visible && !message && (mode === 'recovery'
+        ? nextPoll !== null ? ' · 间隔检查是否恢复' : ' · 已暂停自动检查，可手动刷新'
+        : mode === 'active' && nextPoll !== null ? ' · 每 15 秒刷新' : '')}</small>}
       {progress?.manualNote && <p>手动录音笔记：{note[progress.manualNote.status]}</p>}
     </div>
     {!message && progress?.automaticNote && <AutomaticNoteReadback key={progress.automaticNote.artifactId}

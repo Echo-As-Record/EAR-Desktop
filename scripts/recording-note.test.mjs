@@ -710,6 +710,57 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       await page.clock.runFor(120_000)
       assert.equal(gets(), count)
       assert.deepEqual(api.posts, [])
+
+      // Track recovery without reopening the progress panel or clicking refresh between states.
+      api.setAutomatic({ stage: 'waiting_attribution', processing: { phase: 'analyzing' } })
+      await refresh.click()
+      await page.getByText('分析：等待确认归属', { exact: true }).waitFor()
+      await page.getByText(/间隔检查是否恢复/).waitFor()
+      count = gets()
+      await page.clock.runFor(59_999)
+      assert.equal(gets(), count)
+      await setHidden(true)
+      await page.clock.runFor(300_000)
+      assert.equal(gets(), count)
+      api.setAutomatic({ stage: 'transcripts_available', processing: { phase: 'failed' } })
+      await setHidden(false)
+      await page.clock.runFor(1)
+      await page.getByText('服务器：处理失败', { exact: true }).waitFor()
+      assert.equal(gets(), count + 1)
+
+      api.setAutomatic({ stage: 'transcripts_available', processing: { phase: 'blocked' } })
+      await afterDelay(120_000, gets())
+      await page.getByText('服务器：处理受阻', { exact: true }).waitFor()
+
+      // The server may report complete on note readback before independent analysis settles.
+      api.setAutomatic({ stage: 'transcripts_available', automatic_note: automatic, manual_note: null, notes: 1,
+        processing: { phase: 'complete' } })
+      await afterDelay(240_000, gets())
+      await page.getByText('自动录音笔记：已生成', { exact: true }).waitFor()
+      await page.getByText(/分析：已有转写，尚未返回分析结果/).waitFor()
+      await page.getByText(/间隔检查是否恢复/).waitFor()
+      await afterDelay(300_000, gets())
+      await page.getByText(/已暂停自动检查，可手动刷新/).waitFor()
+      count = gets()
+      await page.clock.runFor(600_000)
+      assert.equal(gets(), count)
+      assert.deepEqual(api.posts, [])
+      assert.equal(api.requests.filter(([, path]) => path === artifactPath).length, 0)
+
+      // Manual refresh restarts the recovery budget. The next GET sees a stable result.
+      await refresh.click()
+      await page.getByText(/间隔检查是否恢复/).waitFor()
+      assert.equal(gets(), count + 1)
+      api.setAutomatic({ stage: 'succeeded', automatic_note: automatic, manual_note: null, notes: 3,
+        processing: { phase: 'complete' } })
+      await afterDelay(60_000, gets())
+      await page.getByText('分析：已完成 · 分析产物 2 份', { exact: true }).waitFor()
+      count = gets()
+      await page.clock.runFor(600_000)
+      assert.equal(gets(), count)
+      assert.deepEqual(api.posts, [])
+      api.setAutomatic(null)
+
       api.setNote({ status: 'needs_review', artifact_id: null })
       await refresh.click()
       await page.getByText('手动录音笔记：存在多条处理记录，待核对；请勿重复提交', { exact: true }).waitFor()
