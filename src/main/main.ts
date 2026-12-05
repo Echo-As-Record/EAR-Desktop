@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -9,6 +9,9 @@ import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { ModuleView } from './module-view.js'
+
+// Keep one writer for recording metadata and upload attempts per profile.
+if (!app.requestSingleInstanceLock()) app.exit(0)
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
@@ -54,6 +57,12 @@ ipcMain.handle(channels.disconnect, event => {
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
   sessionFor(event).records(kind, cursor, day))
 ipcMain.handle(channels.weekCoverage, (event, days: unknown) => sessionFor(event).weekCoverage(days))
+ipcMain.handle(channels.uploadProgress, (event, id: unknown) => sessionFor(event).uploadProgress(id))
+ipcMain.handle(channels.readAutomaticNote, (event, receipt: unknown, expectedArtifactId: unknown) =>
+  sessionFor(event).readAutomaticNote(receipt, expectedArtifactId))
+ipcMain.handle(channels.noteCitation, (event, artifact: unknown, version: unknown, index: unknown, receipt: unknown) =>
+  sessionFor(event).noteCitation(artifact, version, index, receipt))
+ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
@@ -79,6 +88,25 @@ ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => windowSess
 ipcMain.handle(moduleChannels.closeView, event => windowSession(event).view.close())
 
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
+let selectingRecording = false
+ipcMain.handle(recordingChannels.importM4a, async event => {
+  const store = recordingStore(event)
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window || selectingRecording) return false
+  selectingRecording = true
+  try {
+    const selected = await dialog.showOpenDialog(window, {
+      title: '选择要导入的 M4A 录音', properties: ['openFile'],
+      filters: [{ name: 'M4A', extensions: ['m4a'] }],
+    })
+    if (selected.canceled || selected.filePaths.length !== 1 || window.isDestroyed()) return false
+    await store.importM4a(selected.filePaths[0])
+    return true
+  } catch (error) {
+    if (error instanceof Error && /^[\u3400-\u9fff]/.test(error.message)) throw error
+    throw new Error('无法导入这段录音。')
+  } finally { selectingRecording = false }
+})
 ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
@@ -141,6 +169,12 @@ function openWindow(): void {
 
 void app.whenReady().then(() => {
   openWindow()
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (!window) { openWindow(); return }
+    if (window.isMinimized()) window.restore()
+    window.focus()
+  })
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow()
   })

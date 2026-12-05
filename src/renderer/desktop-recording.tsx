@@ -9,7 +9,8 @@ export const desktopRecording = {
   icon: 'mic',
 } as const
 
-export function DesktopRecording({ visible, recording, uploadToken, onUploadToken, onRecording }: {
+export function DesktopRecording({ visible, recording, uploadToken, onUploadToken, onRecording, subject }: {
+  subject: string | null
   visible: boolean
   recording: boolean
   uploadToken: string
@@ -46,6 +47,6 @@ export function DesktopRecording({ visible, recording, uploadToken, onUploadToke
         </div>
       </section>
     </section>
-    <RecordingPanel visible={visible} uploadToken={uploadToken} onUploadToken={onUploadToken} onRecording={onRecording} />
+    <RecordingPanel subject={subject} visible={visible} uploadToken={uploadToken} onUploadToken={onUploadToken} onRecording={onRecording} />
   </div>
 }

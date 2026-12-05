@@ -54,4 +54,4 @@ npm run package:mac-preview -- /path/to/output
 npm run package:win
 ```
 
-安装包与解包目录位于 `release/windows/`。本地打包配置使用 Electron Builder 的 NSIS x64 目标和当前用户安装模式。Windows 录音运行时依赖本机 FFmpeg，安装包只包含 EAR Desktop 与 Electron。对外发行需提供签名，并在干净 Windows 上验证安装、首次启动、升级和卸载。
+安装包与解包目录位于 `release/windows/`。本地打包配置使用 Electron Builder 的 NSIS x64 目标和当前用户安装模式。Windows 麦克风录音依赖支持原生 AAC 编码与 M4A 封装的本机 FFmpeg。可通过 EAR_DESKTOP_FFMPEG_PATH 传入 ffmpeg.exe 的绝对路径；未设置时使用 PATH 上第一个匹配项。安装包只包含 EAR Desktop 与 Electron，Electron 自带的 ffmpeg.dll 不能代替 ffmpeg.exe。对外发行需提供签名，并在干净 Windows 上验证安装、首次启动、升级和卸载。
