@@ -36,6 +36,10 @@ test('only committed EarLink recording IDs resolve to files inside the profile',
   const media = join(root, relative)
   await mkdir(join(root, 'imports', endpoint, id), { recursive: true })
   await writeFile(media, 'synthetic recording')
+  const recordingDirectory = join(root, 'imports', endpoint, id)
+  const manifest = JSON.stringify({ request: { id, context: 'd'.repeat(32) } })
+  await writeFile(join(recordingDirectory, 'recording.json'), manifest)
+  await writeFile(join(recordingDirectory, 'context.jsonl.gz'), 'synthetic context')
 
   const fixture = join(root, 'helper.mjs')
   await writeFile(fixture, `
@@ -71,6 +75,12 @@ test('only committed EarLink recording IDs resolve to files inside the profile',
   assert.equal(await link.recordingPath(endpoint, id), await realpath(media))
   await assert.rejects(link.recordingPath(endpoint, foreignId), /Unknown EarLink recording/)
   await assert.rejects(link.recordingPath(endpoint, '../../outside.m4a'), /Unknown EarLink recording/)
+
+  const exported = await link.exportRecording(endpoint, id, root)
+  assert.equal(await readFile(join(exported, 'recording.m4a'), 'utf8'), 'synthetic recording')
+  assert.equal(await readFile(join(exported, 'context.jsonl.gz'), 'utf8'), 'synthetic context')
+  assert.equal(await readFile(join(exported, 'recording.json'), 'utf8'), manifest)
+  assert.notEqual(await link.exportRecording(endpoint, id, root), exported)
 
   if (process.platform !== 'win32') {
     const unrelated = join(root, 'unrelated.m4a')
@@ -159,14 +169,13 @@ test('relay checks expose the last result and saving restarts with the same devi
       send({ id, result })
     }
   `)
-  const initialReady = Promise.withResolvers()
-  const restartedReady = Promise.withResolvers()
+  const ready = Array.from({ length: 4 }, () => Promise.withResolvers())
   let readyTransitions = 0
   let lastState
   const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), [], async () => {
     const { state } = await link.status()
     if (state === 'ready' && lastState !== 'ready') {
-      ++readyTransitions === 1 ? initialReady.resolve() : restartedReady.resolve()
+      ready[readyTransitions++]?.resolve()
     }
     lastState = state
   })
@@ -175,13 +184,13 @@ test('relay checks expose the last result and saving restarts with the same devi
     await rm(root, { recursive: true, force: true })
   })
   link.start()
-  await initialReady.promise
+  await ready[0].promise
   assert.equal(link.knownDeviceId(endpoint), endpoint)
   assert.throws(() => link.knownDeviceId('b'.repeat(64)), /Unknown EarLink device/)
-  await assert.rejects(link.saveRelay('https://relay.fixture.test/not-an-origin', 30001))
+  await assert.rejects(link.saveRelay('https://relay.fixture.test/not-an-origin', 30001, true))
   assert.equal((await link.status()).relay.state, 'disabled')
-  await link.saveRelay(checked + '/', 30001)
-  await restartedReady.promise
+  await link.saveRelay(checked + '/', 30001, true)
+  await ready[1].promise
   const status = await link.checkRelay()
   assert.equal(status.endpointId, endpoint)
   assert.equal(status.relay.url, checked)
@@ -189,6 +198,22 @@ test('relay checks expose the last result and saving restarts with the same devi
   assert.equal(status.relay.state, 'online')
   assert.ok(status.relay.checkedAtMs > 0)
   assert.deepEqual(JSON.parse(await readFile(join(root, 'relay-settings.json'), 'utf8')), {
-    url: checked, quicPort: 30001,
+    enabled: true, url: checked, quicPort: 30001,
   })
+
+  const disabled = await link.saveRelay(checked, 30001, false)
+  assert.equal(disabled.relay.state, 'disabled')
+  assert.equal(disabled.relay.url, null)
+  assert.equal(disabled.relay.preferredUrl, checked)
+  assert.equal(disabled.relay.preferredQuicPort, 30001)
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'relay-settings.json'), 'utf8')), {
+    enabled: false, url: checked, quicPort: 30001,
+  })
+  await ready[2].promise
+  await link.saveRelay(disabled.relay.preferredUrl, disabled.relay.preferredQuicPort, true)
+  await ready[3].promise
+  const restored = await link.status()
+  assert.equal(restored.endpointId, endpoint)
+  assert.equal(restored.relay.url, checked)
+  assert.equal(restored.relay.quicPort, 30001)
 })

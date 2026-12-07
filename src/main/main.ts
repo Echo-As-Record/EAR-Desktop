@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, desktopCapturer, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -117,22 +117,23 @@ function activityFor(event: IpcMainInvokeEvent): DesktopActivity {
   return desktopActivity
 }
 
-function earLinkRelayArgs(root: string): string[] {
+function earLinkRelayArgs(root: string): { active: string[]; preferred?: string[] } {
   try {
     const config = JSON.parse(readFileSync(join(root, 'relay-settings.json'), 'utf8'))
-    return relaySettingsArgs(config.url, config.quicPort)
+    const preferred = relaySettingsArgs(config.url, config.quicPort)
+    return { active: config.enabled === false ? [] : preferred, preferred }
   } catch {
     // Older installs use the deployment defaults until a setting is saved.
   }
   try {
     const config = JSON.parse(readFileSync(join(import.meta.dirname, 'earlink-config.json'), 'utf8'))
     const relay = typeof config.relay === 'string' ? connectionOrigin(config.relay) : null
-    if (!relay) return []
+    if (!relay) return { active: [] }
     const port = config.relayQuicPort
-    return Number.isInteger(port) && port >= 1 && port <= 65535
-      ? ['--relay', relay, '--relay-quic-port', String(port)] : ['--relay', relay]
+    return { active: Number.isInteger(port) && port >= 1 && port <= 65535
+      ? ['--relay', relay, '--relay-quic-port', String(port)] : ['--relay', relay] }
   } catch {
-    return []
+    return { active: [] }
   }
 }
 
@@ -294,7 +295,8 @@ ipcMain.handle(earLinkChannels.retry, event => {
   return link.status()
 })
 ipcMain.handle(earLinkChannels.checkRelay, event => earLinkFor(event).checkRelay())
-ipcMain.handle(earLinkChannels.saveRelay, (event, url: unknown, port: unknown) => earLinkFor(event).saveRelay(url, port))
+ipcMain.handle(earLinkChannels.saveRelay, (event, url: unknown, port: unknown, enabled: unknown) =>
+  earLinkFor(event).saveRelay(url, port, enabled))
 ipcMain.handle(earLinkChannels.copyDeviceId, (event, endpointId: unknown) =>
   clipboard.writeText(earLinkFor(event).knownDeviceId(endpointId)))
 ipcMain.handle(earLinkChannels.invite, event => earLinkFor(event).invite())
@@ -306,6 +308,19 @@ ipcMain.handle(earLinkChannels.setReceivingEnabled, (event, enabled: unknown) =>
 ipcMain.handle(earLinkChannels.openRecording, async (event, endpointId: unknown, id: unknown) => {
   const file = await earLinkFor(event).recordingPath(endpointId, id)
   if (await shell.openPath(file)) throw new Error('Could not open the EarLink recording.')
+})
+ipcMain.handle(earLinkChannels.revealRecording, async (event, endpointId: unknown, id: unknown) => {
+  const file = await earLinkFor(event).recordingPath(endpointId, id)
+  shell.showItemInFolder(file)
+})
+ipcMain.handle(earLinkChannels.exportRecording, async (event, endpointId: unknown, id: unknown) => {
+  const link = earLinkFor(event)
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return false
+  const selection = await dialog.showOpenDialog(window, { title: '保存录音原件', properties: ['openDirectory', 'createDirectory'] })
+  if (selection.canceled || !selection.filePaths[0]) return false
+  await link.exportRecording(endpointId, id, selection.filePaths[0])
+  return true
 })
 ipcMain.handle(earLinkChannels.relayApproval, event => earLinkFor(event).relayApproval())
 ipcMain.handle(earLinkChannels.copyRelayApprovalId, event => clipboard.writeText(relayApprovalId(event)))
@@ -419,13 +434,14 @@ void app.whenReady().then(() => {
       }
     })
     const linkRoot = join(app.getPath('userData'), 'earlink')
+    const relay = earLinkRelayArgs(linkRoot)
     earLink = new EarLinkService(linkRoot,
-      () => earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged), earLinkRelayArgs(linkRoot), () => {
+      () => earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged), relay.active, () => {
         for (const window of BrowserWindow.getAllWindows()) {
           const contents = window.webContents
           if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(earLinkChannels.changed)
         }
-      })
+      }, relay.preferred)
     earLink.start()
   }
   openWindow()

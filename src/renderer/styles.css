@@ -422,6 +422,7 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
   width: 2.04rem; height: 2.04rem; color: var(--accent); background: var(--icon-fill);
 }
 .native-icon .app-icon { font-size: 1.05rem; }
+.phone-recording-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .glass-action, .connection-actions button, .connection-shortcut, .phone-receipt button {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.38rem;
   padding: 0.35rem 0.67rem; min-height: 2.25rem; border-radius: 0.56rem;

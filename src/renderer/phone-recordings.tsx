@@ -97,6 +97,7 @@ export function PhoneRecordings({ status, items, loadError, selectedKey, onSelec
   receiveControl: ReactNode
 }) {
   const [openError, setOpenError] = useState('')
+  const [exportedKey, setExportedKey] = useState<string | null>(null)
   const sources = new Map(status.peers.map(peer => [peer.endpointId, peer.name]))
   for (const item of items ?? []) {
     if (!sources.has(item.endpointId)) sources.set(item.endpointId, phoneName(item, status))
@@ -115,10 +116,18 @@ export function PhoneRecordings({ status, items, loadError, selectedKey, onSelec
   const connectedCount = status.peers.filter(peer => peer.connected).length
   const receiverLabel = status.state === 'starting' ? '正在连接…' : status.state === 'ready' ? '未配对' : '连接服务不可用'
 
-  async function open(item: EarLinkRecording) {
+  async function accessRecording(item: EarLinkRecording, action: 'openRecording' | 'revealRecording') {
     setOpenError('')
-    try { await window.earLink.openRecording(item.endpointId, item.id) }
-    catch { setOpenError('无法打开这条录音。') }
+    try { await window.earLink[action](item.endpointId, item.id) }
+    catch { setOpenError(action === 'revealRecording' ? '无法打开录音所在文件夹。' : '无法打开这条录音。') }
+  }
+
+  async function exportOriginal(item: EarLinkRecording) {
+    setOpenError('')
+    setExportedKey(null)
+    try {
+      if (await window.earLink.exportRecording(item.endpointId, item.id)) setExportedKey(recordingKey(item))
+    } catch { setOpenError('无法导出这条录音的原件。') }
   }
 
   return <section className="desktop-pane" aria-labelledby="earlink-recordings-heading">
@@ -177,7 +186,18 @@ export function PhoneRecordings({ status, items, loadError, selectedKey, onSelec
             <dt>接收时间</dt><dd><time dateTime={new Date(selected.receivedAtMs).toISOString()}>{detailedTime.format(selected.receivedAtMs)}</time></dd>
           </div>}
         </dl>
-        {!offlinePreview && <button type="button" onClick={() => void open(selected)}><Icon name="play" />打开录音</button>}
+        <div className="phone-recording-actions">
+          <button type="button" disabled={offlinePreview} onClick={() => void accessRecording(selected, 'openRecording')}>
+            <Icon name="play" />打开录音
+          </button>
+          <button type="button" disabled={offlinePreview} onClick={() => void accessRecording(selected, 'revealRecording')}>
+            <Icon name="folder-opened" />显示原件
+          </button>
+          <button type="button" disabled={offlinePreview} onClick={() => void exportOriginal(selected)}>
+            <Icon name="export" />导出原件
+          </button>
+        </div>
+        {exportedKey === recordingKey(selected) && <p className="recording-message" role="status">已导出录音原件。</p>}
         {openError && <p className="error recording-message" role="alert">{openError}</p>}
       </section>
     </div>}

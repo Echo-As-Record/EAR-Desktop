@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, relative } from 'node:path'
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import type { EarLinkInvite, EarLinkPairing, EarLinkPeer, EarLinkRecording, EarLinkRelayStatus, EarLinkStatus } from '../shared/earlink.js'
 import { connectionOrigin } from './ear-api.js'
@@ -108,6 +108,7 @@ export class EarLinkService {
     private readonly command: () => Command | null,
     private relayArgs: string[],
     private readonly onChanged: () => void,
+    private preferredRelayArgs = relayArgs,
   ) {}
 
   start(): void {
@@ -153,7 +154,7 @@ export class EarLinkService {
     child.stdin.on('error', fail)
     child.stdout.on('error', fail)
     child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      if (this.child !== child) return
+      if (this.child !== child || child.stdin.writableEnded) return
       buffer += chunk
       let end: number
       while ((end = buffer.indexOf('\n')) !== -1) {
@@ -181,7 +182,10 @@ export class EarLinkService {
 
   stop(): void {
     const child = this.child
-    if (child) child.stdin.end(JSON.stringify({ id: 'shutdown', method: 'shutdown', params: {} }) + '\n')
+    if (child && !child.stdin.writableEnded) {
+      this.state = 'starting'
+      child.stdin.end(JSON.stringify({ id: 'shutdown', method: 'shutdown', params: {} }) + '\n')
+    }
   }
 
   private receive(frame: Record<string, unknown>): void {
@@ -262,22 +266,32 @@ export class EarLinkService {
     return this.status()
   }
 
-  async saveRelay(url: unknown, port: unknown): Promise<EarLinkStatus> {
-    const args = relaySettingsArgs(url, port)
+  async saveRelay(url: unknown, port: unknown, enabled: unknown): Promise<EarLinkStatus> {
+    const preferred = relaySettingsArgs(url, port)
+    if (typeof enabled !== 'boolean' || (enabled && !preferred.length)) {
+      throw new Error('Choose whether to use the configured relay.')
+    }
+    const args = enabled ? preferred : []
     if (this.savingRelay) throw new Error('EarLink is already applying a relay change.')
-    if (JSON.stringify(args) === JSON.stringify(this.relayArgs)) return this.status()
+    const restart = JSON.stringify(args) !== JSON.stringify(this.relayArgs)
+    if (!restart && JSON.stringify(preferred) === JSON.stringify(this.preferredRelayArgs)) return this.status()
     this.savingRelay = true
     const settings = join(this.root, 'relay-settings.json')
     const staging = join(this.root, `.relay-settings-${randomUUID()}`)
     try {
       await mkdir(this.root, { recursive: true, mode: 0o700 })
       try {
-        await writeFile(staging, JSON.stringify({ url: args[1] ?? null, quicPort: args.length ? port : null }), {
+        await writeFile(staging, JSON.stringify({ enabled, url: preferred[1] ?? null, quicPort: preferred.length ? port : null }), {
           mode: 0o600, flag: 'wx', flush: true,
         })
         await rename(staging, settings)
       } finally {
         await rm(staging, { force: true })
+      }
+      this.preferredRelayArgs = preferred
+      if (!restart) {
+        this.onChanged()
+        return this.status()
       }
       this.relayArgs = args
       this.relayCheckedAtMs = undefined
@@ -362,6 +376,8 @@ export class EarLinkService {
         quicPort: this.relayArgs.length ? Number(this.relayArgs[3] ?? defaultQuicPort) : null,
         state: this.relayArgs.length ? this.relayState : 'disabled',
         checkedAtMs: this.relayCheckedAtMs,
+        preferredUrl: this.preferredRelayArgs[1],
+        preferredQuicPort: this.preferredRelayArgs.length ? Number(this.preferredRelayArgs[3] ?? defaultQuicPort) : undefined,
       },
     }
   }
@@ -434,6 +450,33 @@ export class EarLinkService {
       }]
     })
     return this.cachedRecordings
+  }
+
+  async exportRecording(endpointId: unknown, id: unknown, destination: string): Promise<string> {
+    const audio = await this.recordingPath(endpointId, id)
+    const source = dirname(audio)
+    const manifest = join(source, 'recording.json')
+    if (await realpath(manifest) !== manifest || !(await stat(manifest)).isFile()) {
+      throw new Error('The EarLink recording manifest is unavailable.')
+    }
+    const request = object(object(JSON.parse(await readFile(manifest, 'utf8'))).request)
+    if (request.id !== id || (request.context !== null && !matches(request.context, recordingPattern))) {
+      throw new Error('The EarLink recording manifest is invalid.')
+    }
+    const context = join(source, 'context.jsonl.gz')
+    if (request.context !== null && (await realpath(context) !== context || !(await stat(context)).isFile())) {
+      throw new Error('The EarLink recording context is unavailable.')
+    }
+    const folder = await mkdtemp(join(destination, `EAR-${String(id)}-`))
+    try {
+      await copyFile(audio, join(folder, 'recording.m4a'))
+      if (request.context !== null) await copyFile(context, join(folder, 'context.jsonl.gz'))
+      await copyFile(manifest, join(folder, 'recording.json'))
+      return folder
+    } catch (error) {
+      await rm(folder, { recursive: true, force: true })
+      throw error
+    }
   }
 
   async recordingPath(endpointId: unknown, id: unknown): Promise<string> {
