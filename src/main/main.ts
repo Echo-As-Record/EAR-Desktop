@@ -1,3 +1,5 @@
+import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
+import { existsSync, readFileSync } from 'node:fs'
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -18,10 +20,16 @@ import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { EarLinkService, earLinkCommand, earLinkRelayAdmin, relaySettingsArgs } from './earlink.js'
 import { ModuleView } from './module-view.js'
+import { previewApps } from '../shared/preview-apps.js'
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
 const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
+const previewViews = new Map<number, ModuleView>()
+const initialPreview = previewApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
+const offlinePreview = Boolean(initialPreview) || process.argv.includes('--ear-offline-preview')
+const previewQuery = { mode: 'offline-preview', app: initialPreview?.view ?? '' }
+const previewUrl = rendererUrl + '?' + new URLSearchParams(previewQuery)
 const offlinePreview = process.argv.includes('--ear-offline-preview')
 const [osMajor, osMinor] = process.getSystemVersion().split('.').map(Number)
 const meetingAvailable = !offlinePreview && process.platform === 'darwin' && (osMajor > 14 || osMajor === 14 && osMinor >= 2)
@@ -152,6 +160,13 @@ function windowSession(event: IpcMainInvokeEvent) {
 
 function sessionFor(event: IpcMainInvokeEvent): EarSession { return windowSession(event).business }
 
+function moduleViewFor(event: IpcMainInvokeEvent): ModuleView {
+  if (!offlinePreview) return windowSession(event).view
+  const view = previewViews.get(event.sender.id)
+  if (!view || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== previewUrl) {
+    throw new Error('Unexpected EAR preview request source')
+  }
+  return view
 function earLinkFor(event: IpcMainInvokeEvent): EarLinkService {
   sessionFor(event)
   if (!earLink) throw new Error('EarLink is unavailable.')
@@ -191,13 +206,20 @@ ipcMain.handle(moduleChannels.detail, (event, id: unknown) => windowSession(even
 ipcMain.handle(moduleChannels.save, (event, id: unknown, revision: unknown, values: unknown) =>
   windowSession(event).admin.saveSetting(id, revision, values))
 ipcMain.handle(moduleChannels.showView, (event, id: unknown, bounds: unknown) => {
+  if (offlinePreview) {
+    const view = moduleViewFor(event)
+    const app = previewApps.find(item => item.id === id)
+    if (!app) return false
+    const file = join(import.meta.dirname, '../renderer/application-preview', app.view + '.html')
+    return existsSync(file) ? view.showPreview(file, bounds) : false
+  }
   const { business, view } = windowSession(event)
   if (typeof id !== 'string') return false
   const path = business.moduleView(id)
   return path ? view.show(path, bounds) : false
 })
-ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => windowSession(event).view.resize(bounds))
-ipcMain.handle(moduleChannels.closeView, event => windowSession(event).view.close())
+ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => moduleViewFor(event).resize(bounds))
+ipcMain.handle(moduleChannels.closeView, event => moduleViewFor(event).close())
 
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
@@ -333,7 +355,7 @@ ipcMain.handle(earLinkChannels.dismissRelayApproval, event => earLinkFor(event).
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
   const window = new BrowserWindow({
-    title: offlinePreview ? 'EAR Desktop · 离线预览' : 'EAR Desktop',
+    title: initialPreview ? 'EAR Desktop · ' + initialPreview.name : offlinePreview ? 'EAR Desktop · 离线预览' : 'EAR Desktop',
     width: Math.min(1280, workArea.width),
     height: Math.min(820, workArea.height),
     minWidth: Math.min(400, workArea.width),
@@ -347,6 +369,7 @@ function openWindow(): void {
     },
   })
 
+  if (offlinePreview) window.on('page-title-updated', event => event.preventDefault())
   const contents = window.webContents
   contents.session.setDisplayMediaRequestHandler((request, respond) => {
     if (contents.isDestroyed() || request.frame !== contents.mainFrame || request.frame?.url !== rendererUrl
@@ -367,7 +390,13 @@ function openWindow(): void {
     resolve(supportsMicrophone(process.platform) && permission === 'media' && 'mediaTypes' in details
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
   })
-  if (!offlinePreview) {
+  if (offlinePreview) {
+    const contentsId = contents.id
+    const view = new ModuleView(window, null)
+    previewViews.set(contentsId, view)
+    window.on('close', () => view.clear())
+    contents.once('destroyed', () => previewViews.delete(contentsId))
+  } else {
     const contentsId = contents.id
     const view = new ModuleView(window, cloudOrigin)
     const admin = new EarSession(cloudOrigin, fetch, () => {
@@ -405,7 +434,7 @@ function openWindow(): void {
   }
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', event => event.preventDefault())
-  const options = offlinePreview ? { query: { mode: 'offline-preview' } } : undefined
+  const options = offlinePreview ? { query: previewQuery } : undefined
   void window.loadFile(renderer, options).catch(() => {
     console.error('EAR Desktop could not load its local interface.')
     app.quit()

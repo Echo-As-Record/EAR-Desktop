@@ -60,7 +60,7 @@
 .applications-header h1 { font-size: clamp(1.65rem, 3.8vw, 2.55rem); line-height: 1.2; }
 .applications-header p { margin-top: 0.4rem; color: var(--muted); }
 .applications-header > button, .applications-header > .module-muted-label { margin-inline-start: auto; }
-.applications-header > button, .applications-section-heading > button, .module-back,
+.applications-header > button, .applications-section-heading > button,
 .module-setting-header > button, .hosted-module-bar > button {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; font-size: 0.82rem;
 }
@@ -104,7 +104,7 @@
   --icon-paper: light-dark(#f0e9fa, #453458);
 }
 .application-card-copy { display: grid; gap: 0.2rem; min-width: 0; overflow-wrap: anywhere; }
-.application-card-copy small, .applications-empty p, .application-card-bottom, .sample-list small {
+.application-card-copy small, .applications-empty p, .application-card-bottom {
   color: var(--muted); font-size: 0.8rem;
 }
 .application-card-top, .application-card-bottom { display: flex; align-items: center; justify-content: space-between; gap: 0.35rem; }
@@ -115,20 +115,7 @@
   display: flex; align-items: center; gap: 0.75rem; padding: 0.85rem;
   border: 1px solid var(--app-line); border-radius: 0.75rem; background: var(--app-tint);
 }
-.sample-detail { max-width: 61rem; }
-.sample-detail .applications-header { margin-top: 0.85rem; }
-.sample-list {
-  list-style: none; margin: 0; padding: 0;
-  border: 1px solid var(--line); border-radius: 0.75rem; background: var(--surface);
-}
-.sample-list > * + * { border-top: 1px solid var(--line); }
-.sample-list label { cursor: pointer; display: flex; align-items: center; gap: 0.75rem; padding: 0.8rem 1rem; }
-.sample-list input, .module-field input[type="checkbox"] { accent-color: var(--accent); margin: 0; width: 1.1rem; height: 1.1rem; flex: none; }
-.sample-list label > span { display: grid; flex: 1; }
-.sample-list label:has(:checked) strong { text-decoration: line-through; color: var(--muted); }
-.sample-list details { padding: 0.8rem 1rem; }
-.sample-list summary { cursor: pointer; font-weight: 600; }
-.sample-list details p { margin-top: 0.45rem; }
+.module-field input[type="checkbox"] { accent-color: var(--accent); margin: 0; width: 1.1rem; height: 1.1rem; flex: none; }
 
 .hosted-page:not([hidden]) { overflow: hidden; }
 .hosted-module { height: 100%; display: grid; grid-template-rows: auto minmax(0, 1fr); }

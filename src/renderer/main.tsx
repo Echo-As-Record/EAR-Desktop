@@ -15,6 +15,13 @@ import { EarLinkConnections, useEarLinkStatus } from './connections.js'
 import { ActivityButton, DesktopActivityView, describeActivity, useDesktopActivity } from './desktop-activity-view.js'
 import { EarLinkRelayApproval } from './earlink.js'
 import { Icon } from './icon.js'
+import { Applications, categoryIcons, categoryLabels, HostedModule, moduleIcon, moduleRequest } from './applications.js'
+import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
+import { DesktopRecording } from './desktop-recording.js'
+import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
+import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
+import { ApplicationPreview } from './application-preview.js'
+import { previewApps } from '../shared/preview-apps.js'
 import { MeetingSourcePicker, useMeetingCapture } from './meeting-capture.js'
 import { useMeetingAutomation } from './meeting-automation.js'
 import { describeMeeting, MeetingButton, MeetingView } from './meeting-view.js'
@@ -342,6 +349,17 @@ function App() {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [page, setPage] = useState<Page>(() => {
+    if (!offlinePreview) return 'summary'
+    const view = new URLSearchParams(window.location.search).get('app')
+    const preview = previewApps.find(item => item.view === view)
+    return preview ? `module:${preview.id}` : 'summary'
+  })
+  const [editor, setEditor] = useState<OrganizationEditor | null>(null)
+  const organization = useAppOrganization()
+  const [recording, setRecording] = useState(false)
+  const [uploadToken, setUploadToken] = useState('')
+  const [uploadAvailable, setUploadAvailable] = useState(false)
   const [page, setPage] = useState<Page>('summary')
   const [microphone, setMicrophone] = useState<MicrophoneStatus>({
     phase: 'idle', available: null, uploadAvailable: false, problem: null,
@@ -479,13 +497,13 @@ function App() {
   const otherModules = navigable.filter(item => item.category !== 'application')
   const appLinks: AppLink[] = [
     ...navigable.filter(item => item.category === 'application').map((item): AppLink => ({
-      id: `module:${item.id}`, name: item.frontend?.label ?? item.name, icon: categoryIcons[item.category],
+      id: `module:${item.id}`, name: item.frontend?.label ?? item.name, icon: moduleIcon(item),
     })),
-    ...sampleApps.map((item): AppLink => ({ id: `sample:${item.id}`, name: item.name, icon: item.icon })),
+    ...(offlinePreview ? previewApps.map((item): AppLink => ({ id: `module:${item.id}`, name: item.name, icon: item.icon })) : []),
   ]
   const selectedModule = page.startsWith('module:') ? navigable.find(item => item.id === page.slice(7)) : undefined
-  const selectedSample = sampleApps.find(item => page === `sample:${item.id}`)
-  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule)
+  const selectedPreview = offlinePreview ? previewApps.find(item => page === `module:${item.id}`) : undefined
+  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule && !selectedPreview)
 
   async function setReceiving(enabled: boolean) {
     if (receiverApplying.current) return
@@ -605,8 +623,8 @@ function App() {
         {page === 'capture' && visibleCapture === 'activity' && <DesktopActivityView activity={activity} onOverview={openOverview} />}
       </div>
       {workbench && <div className="app-page">
-        <Applications modules={modules} catalog={catalog} preview={offlinePreview} completed={completed}
-          onSample={id => setPage(`sample:${id}`)} onModule={id => setPage(`module:${id}`)}
+        <Applications modules={modules} catalog={catalog} preview={offlinePreview}
+          onModule={id => setPage(`module:${id}`)}
           pinned={organization.pinned} onOrganize={id => {
             const app = appLinks.find(item => item.id === id)
             if (app) setEditor({ kind: 'app', app })
@@ -616,12 +634,8 @@ function App() {
             if (admin.identity) void admin.refresh()
           }} onSettings={openSettings} />
       </div>}
-      {selectedSample && <div className="app-page">
-        <SampleView key={selectedSample.id} id={selectedSample.id} completed={completed}
-          onToggle={title => setCompleted(previous => previous.includes(title)
-            ? previous.filter(item => item !== title) : [...previous, title])}
-          onBack={() => setPage('applications')} />
-      </div>}
+      {selectedPreview && <ApplicationPreview key={selectedPreview.id} app={selectedPreview}
+        covered={editor !== null} onBack={() => setPage('applications')} />}
       {selectedModule && <div className="app-page hosted-page">
         <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null} onBack={() => setPage('applications')} />
       </div>}

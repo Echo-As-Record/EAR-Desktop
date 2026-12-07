@@ -46,8 +46,14 @@ test('Desktop discovers hosted modules and saves settings in a separate admin se
   const admin = new EarSession(origin)
   assert.equal((await business.connect(syntheticAdminToken)).error, 'forbidden')
   assert.equal(value(await business.connect(syntheticUserToken)).role, 'user')
-  assert.equal(value(await business.views())[0].id, 'activity_notes')
+  assert.deepEqual(value(await business.views()).map(item => item.id), [
+    'activity_notes', 'sequential_records', 'person_memory', 'weekly_report', 'todo',
+  ])
   assert.equal(business.moduleView('activity_notes'), '/results/?view=module&item=activity-notes')
+  assert.equal(business.moduleView('sequential_records'), '/results/?view=module&item=sequential-records')
+  assert.equal(business.moduleView('person_memory'), '/results/?view=module&item=person-memory')
+  assert.equal(business.moduleView('weekly_report'), '/results/?view=module&item=weekly-report')
+  assert.equal(business.moduleView('todo'), '/results/?view=module&item=todo')
   assert.equal((await business.settings()).error, 'forbidden')
   assert.equal((await admin.connect(syntheticUserToken, 'admin')).error, 'forbidden')
   assert.equal(value(await admin.connect(syntheticAdminToken, 'admin')).role, 'admin')

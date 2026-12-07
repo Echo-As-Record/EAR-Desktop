@@ -11,6 +11,9 @@
   "scripts": {
     "dev": "npm run build && electron .",
     "preview:offline": "npm run build && electron . --ear-offline-preview",
+    "preview:person-memory": "npm run build && electron . --ear-offline-preview=person-memory",
+    "preview:weekly-report": "npm run build && electron . --ear-offline-preview=weekly-report",
+    "preview:todo": "npm run build && electron . --ear-offline-preview=todo",
     "start": "electron .",
     "package:mac-preview": "node scripts/package-macos-preview.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json",
