@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "npm run build && electron .",
+    "dev:ssh": "node scripts/start-ssh-tunnel.mjs",
     "preview:offline": "npm run build && electron . --ear-offline-preview",
     "preview:person-memory": "npm run build && electron . --ear-offline-preview=person-memory",
     "preview:weekly-report": "npm run build && electron . --ear-offline-preview=weekly-report",
@@ -21,7 +22,7 @@
     "build:earlink": "node scripts/build-earlink.mjs",
     "preview:win-https": "node scripts/windows-https-preview.mjs",
     "package:win": "npm run build && electron-builder --config electron-builder.win.json --win nsis --x64 --publish never",
-    "test": "node --test scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs",
+    "test": "node --test scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs scripts/start-ssh-tunnel.test.mjs",
     "test:https": "node scripts/windows-https-preview.mjs --check",
     "test:win-recording": "node --test scripts/windows-recording.test.mjs"
   },
