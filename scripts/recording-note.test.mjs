@@ -12,6 +12,10 @@ import { assertHiddenWindow, launchHiddenApp, stageHiddenApp } from './hidden-el
 const syntheticUserToken = 's'.repeat(43)
 const syntheticAdminToken = 'a'.repeat(43)
 
+function openMicrophone(page) {
+  return page.locator('#capture-sources').getByRole('button', { name: /^桌面麦克风/ }).click()
+}
+
 const dist = process.env.EAR_NOTE_TEST_DIST || fileURLToPath(new URL('../dist', import.meta.url))
 const moduleUrl = pathToFileURL(resolve(dist, 'main/ear-api.js')).href
 const { EarSession } = await import(moduleUrl)
@@ -423,7 +427,7 @@ test('Electron: both citation entries reject stale or foreign data and never ren
       await button('收起依据（2）').click()
       detail = automaticRow
 
-      await button('采集').click()
+      await openMicrophone(page)
       await button('查看处理进度').click()
       const open = '查看自动录音笔记'
       const readFailed = '无法读取这条回执的自动录音笔记。请刷新进度后重试。'
@@ -454,7 +458,7 @@ test('Electron: both citation entries reject stale or foreign data and never ren
       oldAccount.release()
       await button('分析笔记').click()
       await has('当天没有可查看的分析笔记。')
-      await button('采集').click()
+      await openMicrophone(page)
       const follow = button('查看处理进度')
       if (await follow.count()) await follow.click()
       await has('暂时查不到最新状态，请手动刷新。')
@@ -589,7 +593,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       page.on('pageerror', err => errors.push(err.message))
       await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
       await page.getByRole('button', { name: '使用令牌登录' }).click()
-      await page.getByText('采集', { exact: true }).click()
+      await openMicrophone(page)
       await page.getByRole('button', { name: '导入 M4A' }).click()
       await page.getByText('synthetic.m4a', { exact: true }).waitFor()
       await page.getByText(/封装时间/).waitFor()
@@ -886,7 +890,7 @@ test('Electron: a committed upload with a lost receipt stays pending after resta
         await assertHiddenWindow(app, page)
         await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
         await page.getByRole('button', { name: '使用令牌登录' }).click()
-        await page.getByText('采集', { exact: true }).click()
+        await openMicrophone(page)
         await page.getByText(row.filename, { exact: true }).waitFor()
         await run(page)
         await assertHiddenWindow(app, page)

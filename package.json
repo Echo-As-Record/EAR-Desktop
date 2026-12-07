@@ -21,6 +21,8 @@
     "build:earlink": "node scripts/build-earlink.mjs",
     "preview:win-https": "node scripts/windows-https-preview.mjs",
     "package:win": "npm run build && electron-builder --config electron-builder.win.json --win nsis --x64 --publish never",
+    "test": "node --test scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs",
+    "test:https": "node scripts/windows-https-preview.mjs --check",
     "test:win-recording": "node --test scripts/windows-recording.test.mjs"
   },
   "dependencies": {
@@ -35,6 +37,7 @@
     "@types/react-dom": "19.3.0",
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
+    "playwright": "1.65.2",
     "typescript": "5.9.3",
     "vite": "8.4.0"
   }

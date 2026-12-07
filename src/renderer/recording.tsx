@@ -122,7 +122,6 @@ const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机�
 const previewStateLabel = { ...stateLabel, incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
-export function RecordingPanel({ visible, uploadToken, onUploadToken, onRecording, subject }: {
 type Phase = 'idle' | 'starting' | 'recording' | 'saving'
 type RecordingProblem = { status: string; message: string }
 export interface MicrophoneStatus {
@@ -133,7 +132,7 @@ export interface MicrophoneStatus {
 }
 export interface MicrophoneControl { toggle(): void }
 
-export function RecordingPanel({ visible, observe, control, onStatus, onOverview, uploadToken, onUploadToken }: {
+export function RecordingPanel({ visible, observe, control, onStatus, onOverview, uploadToken, onUploadToken, subject }: {
   visible: boolean
   observe: boolean
   control: Ref<MicrophoneControl>
@@ -142,7 +141,6 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   uploadToken: string
   onUploadToken: (token: string) => void
   subject: string | null
-  onRecording: (recording: boolean) => void
 }) {
   const [followed, setFollowed] = useState<string | null>(null)
   useEffect(() => { setFollowed(null) }, [subject])
@@ -151,7 +149,7 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   const currentPhase = useRef<Phase>('idle')
   const [elapsed, setElapsed] = useState(0)
   const [waveform, setWaveform] = useState<number[]>([])
-  const [error, setError] = useState<string | null>(null)
+  const [importError, setImportError] = useState<string | null>(null)
   const [importing, setImporting] = useState(false)
   const [problem, setProblem] = useState<RecordingProblem | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
@@ -258,14 +256,14 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   }
 
   async function importM4a() {
-    setError(null)
+    setImportError(null)
     setImporting(true)
     try { if (await window.earRecording.importM4a()) await refresh() }
-    catch (cause) { setError(detail(cause, '无法导入这段录音。')) }
+    catch (cause) { setImportError(detail(cause, '无法导入这段录音。')) }
     finally { setImporting(false) }
   }
 
-  const error = problem?.message ?? uploadError
+  const error = problem?.message ?? importError ?? uploadError
   return <section id="recording-panel" className="recording-panel" hidden={!visible} aria-labelledby="recording-heading">
     <div className="desktop-pane">
       <header className="capture-detail-heading">

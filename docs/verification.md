@@ -88,13 +88,16 @@ EAR_DESKTOP_API_URL="$(cat "$smoke_dir/origin")" \
 
 离线验证：构建后运行 `node --test scripts/recordings-upload.test.mjs scripts/m4a-import.test.mjs`。测试使用临时目录和注入的接收响应，覆盖超时、丢回执、解析有效回执后落盘前子进程退出、原子替换失败、并发点击、旧记录读取及明确未接收后的手动重试。Windows 和 macOS 都可执行；进程退出模拟不等同于整机掉电测试。
 
+## PR 自动检查
+
+打开或更新目标为 `main` 的 PR 时，CI 在 macOS 和 Windows 运行 `npm ci`、类型检查、构建、`npm test` 和回环 HTTPS 测试。macOS 同时启用隐藏 Electron 窗口的录音进度与笔记回归。Windows 加跑 FFmpeg AAC 编码和上传回归。测试使用合成数据，运行时无需私有 EarLink SDK 或真实云端凭据。
+
 ## 隐藏 Electron 窗口的合成回归
 
-从干净 checkout 准备项目依赖、OpenSSL（PATH 中可用）和已有的 Playwright 包。Windows PowerShell 示例：
+从干净 checkout 运行 `npm ci`，并确保 OpenSSL 可在 PATH 找到。Playwright 随项目开发依赖安装。Windows PowerShell 示例：
 
 ```powershell
 npm run build
-$env:EAR_NOTE_TEST_PLAYWRIGHT = 'C:/path/to/node_modules/playwright'
 $env:EAR_NOTE_TEST_GUI = '1'
 try { node --test scripts/recording-note.test.mjs }
 finally { Remove-Item Env:EAR_NOTE_TEST_GUI }
