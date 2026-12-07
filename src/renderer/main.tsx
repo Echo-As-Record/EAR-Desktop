@@ -5,8 +5,6 @@ import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
-import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
-import { Applications, categoryIcons, categoryLabels, HostedModule, moduleRequest, sampleApps, SampleView } from './applications.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
   CaptureOverview, CaptureStatus, MicrophoneButton, PhoneReceiveControls, ReceivingSwitch,
@@ -19,7 +17,6 @@ import { EarLinkRelayApproval } from './earlink.js'
 import { Icon } from './icon.js'
 import { Applications, categoryIcons, categoryLabels, HostedModule, moduleIcon, moduleRequest } from './applications.js'
 import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
-import { DesktopRecording } from './desktop-recording.js'
 import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
 import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
 import { ApplicationPreview } from './application-preview.js'
@@ -27,8 +24,6 @@ import { previewApps } from '../shared/preview-apps.js'
 import { MeetingSourcePicker, useMeetingCapture } from './meeting-capture.js'
 import { useMeetingAutomation } from './meeting-automation.js'
 import { describeMeeting, MeetingButton, MeetingView } from './meeting-view.js'
-import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
-import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
 import { PhoneRecordings, phoneName, recordingKey, usePhoneRecordings } from './phone-recordings.js'
 import { RecordingPanel, type MicrophoneControl, type MicrophoneStatus } from './recording.js'
 import './styles.css'
@@ -343,12 +338,6 @@ function App() {
     const preview = previewApps.find(item => item.view === view)
     return preview ? `module:${preview.id}` : 'summary'
   })
-  const [editor, setEditor] = useState<OrganizationEditor | null>(null)
-  const organization = useAppOrganization()
-  const [recording, setRecording] = useState(false)
-  const [uploadToken, setUploadToken] = useState('')
-  const [uploadAvailable, setUploadAvailable] = useState(false)
-  const [page, setPage] = useState<Page>('summary')
   const [microphone, setMicrophone] = useState<MicrophoneStatus>({
     phase: 'idle', available: null, uploadAvailable: false, problem: null,
   })
@@ -587,13 +576,11 @@ function App() {
           </form>}
         </section>}
       </div>
-      <DesktopRecording subject={identity?.subject ?? null} visible={page === 'capture'} recording={recording} onRecording={setRecording}
-        uploadToken={uploadToken} onUploadToken={setUploadToken} />
       <div className="app-page capture-page" hidden={page !== 'capture'}>
         <RecordingPanel visible={page === 'capture' && visibleCapture === 'microphone'}
           observe={page === 'capture' || page === 'settings' && !viewingConnections}
           control={microphoneControl} onStatus={setMicrophone} onOverview={openOverview}
-          uploadToken={uploadToken} onUploadToken={setUploadToken} />
+          subject={identity?.subject ?? null} uploadToken={uploadToken} onUploadToken={setUploadToken} />
         {visibleCapture === 'overview' && <CaptureOverview sources={sources} statuses={statuses} onOpen={openCapture}
           errors={[receiverError, microphone.problem?.message, meeting.problem?.message, activity.error]}
           controls={{

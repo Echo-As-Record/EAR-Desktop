@@ -19,12 +19,12 @@ export async function stageHiddenApp({ dist, appRoot, origin, ingestOrigin = nul
   let source = await readFile(entry, 'utf8')
   for (const [anchor, addition] of [
     ['const window = new BrowserWindow({', '\n        show: false, focusable: false, skipTaskbar: true, paintWhenInitiallyHidden: true,'],
-    ['webPreferences: {', ' backgroundThrottling: false,'],
+    ["preload: join(import.meta.dirname, 'preload.cjs'),", ' backgroundThrottling: false,'],
   ]) {
     assert.equal(source.split(anchor).length, 2, 'Update hidden window fixture: ' + anchor)
     source = source.replace(anchor, anchor + addition)
   }
-  const guard = 'const contents = window.webContents;'
+  const guard = 'const contents = window.webContents;\n    contents.session.setDisplayMediaRequestHandler'
   assert.equal(source.split(guard).length, 2, 'Update hidden window fixture guard')
   source = source.replace(guard, [
     "if (window.isVisible() || window.isFocused()) throw new Error('Expected hidden fixture window');",

@@ -1,8 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
-import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
 import { existsSync, readFileSync } from 'node:fs'
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { channels } from '../shared/ear.js'
@@ -34,7 +31,6 @@ const initialPreview = previewApps.find(item => process.argv.includes(`--ear-off
 const offlinePreview = Boolean(initialPreview) || process.argv.includes('--ear-offline-preview')
 const previewQuery = { mode: 'offline-preview', app: initialPreview?.view ?? '' }
 const previewUrl = rendererUrl + '?' + new URLSearchParams(previewQuery)
-const offlinePreview = process.argv.includes('--ear-offline-preview')
 const [osMajor, osMinor] = process.getSystemVersion().split('.').map(Number)
 const meetingAvailable = !offlinePreview && process.platform === 'darwin' && (osMajor > 14 || osMajor === 14 && osMinor >= 2)
 const meetingSelections = new Map<number, { source: DesktopCapturerSource; systemAudio: boolean; until: number }>()
@@ -171,6 +167,8 @@ function moduleViewFor(event: IpcMainInvokeEvent): ModuleView {
     throw new Error('Unexpected EAR preview request source')
   }
   return view
+}
+
 function earLinkFor(event: IpcMainInvokeEvent): EarLinkService {
   sessionFor(event)
   if (!earLink) throw new Error('EarLink is unavailable.')
