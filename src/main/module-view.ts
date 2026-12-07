@@ -1,4 +1,5 @@
 import { BrowserWindow, WebContentsView, session } from 'electron'
+import { pathToFileURL } from 'node:url'
 import type { ViewBounds } from '../shared/modules.js'
 
 export class ModuleView {
@@ -7,12 +8,21 @@ export class ModuleView {
   constructor(private readonly window: BrowserWindow, private readonly origin: string | null) {}
 
   async show(path: string, bounds: unknown): Promise<boolean> {
-    this.close()
-    const rectangle = this.rectangle(bounds)
-    if (!rectangle || !this.origin) return false
+    if (!this.origin) return false
     const target = new URL(path, this.origin)
     const allowed = (url: string) => URL.parse(url)?.origin === this.origin
     if (!allowed(target.href)) return false
+    return this.open(target, bounds, allowed)
+  }
+
+  showPreview(file: string, bounds: unknown): Promise<boolean> {
+    return this.open(pathToFileURL(file), bounds, () => false)
+  }
+
+  private async open(target: URL, bounds: unknown, allowed: (url: string) => boolean): Promise<boolean> {
+    this.close()
+    const rectangle = this.rectangle(bounds)
+    if (!rectangle) return false
 
     const isolated = session.fromPartition(`ear-module-${this.window.id}`, { cache: false })
     isolated.setPermissionCheckHandler(() => false)

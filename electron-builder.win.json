@@ -3,6 +3,7 @@
   "productName": "EAR Desktop",
   "directories": { "output": "release/windows" },
   "files": ["dist/**/*", "package.json"],
+  "extraResources": [{ "from": "release/earlink/win32-x64/earlink-desktop", "to": "earlink", "filter": ["**/*"] }],
   "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
   "nsis": { "oneClick": false, "perMachine": false }
 }

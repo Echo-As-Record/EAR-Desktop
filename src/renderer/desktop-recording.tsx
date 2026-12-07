@@ -1,7 +1,3 @@
-import { Icon } from './icon.js'
-import { offlinePreview } from './offline-preview.js'
-import { RecordingPanel } from './recording.js'
-
 export const desktopRecording = {
   id: 'desktop_recording',
   name: '桌面端录音',

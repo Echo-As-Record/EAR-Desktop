@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { previewPort } from './synthetic-api.mjs'
 
@@ -30,6 +30,13 @@ try {
   rmSync(join(resources, 'default_app.asar'), { force: true })
   mkdirSync(join(source, 'preview'), { recursive: true })
   cpSync(join(root, 'dist'), join(source, 'dist'), { recursive: true })
+  const helpers = join(app, 'Contents', 'Helpers')
+  mkdirSync(helpers, { recursive: true })
+  renameSync(join(source, 'dist/main/ear-meeting-probe'), join(helpers, 'ear-meeting-probe'))
+  const earLink = join(root, 'release', 'earlink', 'darwin-arm64', 'earlink-desktop')
+  if (existsSync(join(earLink, 'earlink-desktop'))) {
+    cpSync(earLink, join(resources, 'earlink'), { recursive: true, verbatimSymlinks: true })
+  }
   writeFileSync(join(source, 'dist/main/ear-cloud.json'), JSON.stringify({
     origin: 'https://127.0.0.1:' + previewPort,
   }))
@@ -48,7 +55,8 @@ try {
   for (const [key, value] of Object.entries({
     CFBundleName: appName,
     CFBundleDisplayName: appName,
-    NSMicrophoneUsageDescription: 'EAR Desktop 在您点击开始录音后访问麦克风。',
+    NSMicrophoneUsageDescription: 'EAR Desktop 在您主动录音，或开启会议录制的麦克风后访问麦克风。',
+    NSAudioCaptureUsageDescription: 'EAR Desktop 在您开启会议录制的系统声音后记录系统播放的声音。',
     CFBundleIdentifier: 'org.echoasrecord.ear-desktop-preview',
     CFBundleShortVersionString: metadata.version,
     CFBundleVersion: metadata.version,

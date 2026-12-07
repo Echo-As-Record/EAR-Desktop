@@ -11,10 +11,14 @@
   "scripts": {
     "dev": "npm run build && electron .",
     "preview:offline": "npm run build && electron . --ear-offline-preview",
+    "preview:person-memory": "npm run build && electron . --ear-offline-preview=person-memory",
+    "preview:weekly-report": "npm run build && electron . --ear-offline-preview=weekly-report",
+    "preview:todo": "npm run build && electron . --ear-offline-preview=todo",
     "start": "electron .",
     "package:mac-preview": "node scripts/package-macos-preview.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.renderer.json",
-    "build": "tsc -p tsconfig.main.json && vite build && node scripts/write-cloud-config.mjs",
+    "build": "tsc -p tsconfig.main.json && vite build && node scripts/write-cloud-config.mjs && node scripts/build-meeting-probe.mjs",
+    "build:earlink": "node scripts/build-earlink.mjs",
     "preview:win-https": "node scripts/windows-https-preview.mjs",
     "package:win": "npm run build && electron-builder --config electron-builder.win.json --win nsis --x64 --publish never",
     "test:win-recording": "node --test scripts/windows-recording.test.mjs"

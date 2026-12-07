@@ -52,6 +52,16 @@ export function createSyntheticApi(tls, beforeRequest) {
     id: 'activity_notes', category: 'application',
     frontend: { label: '活动与笔记', view_id: 'activity-notes', assets: ['activity-notes.js'] },
   }
+  const installedViews = [activityView,
+    { id: 'sequential_records', category: 'application',
+      frontend: { label: '时序记录', view_id: 'sequential-records', assets: ['sequential-records.js'] } },
+    { id: 'person_memory', category: 'application',
+      frontend: { label: '人物记忆', view_id: 'person-memory', assets: ['person-memory.js', 'person-memory.css'] } },
+    { id: 'weekly_report', category: 'application',
+      frontend: { label: '周报', view_id: 'weekly-report', assets: ['weekly-report.js'] } },
+    { id: 'todo', category: 'application',
+      frontend: { label: '待办', view_id: 'todo', assets: ['todo.js'] } },
+  ]
   const revision = { module_id: 'uploaded_recording', revision: 1, effective_revision: 1, restart_required: false }
   const fields = {
     batch_size: { type: 'integer', label: '每批处理录音数', description: '每批纳入处理的录音数量。',
@@ -70,14 +80,15 @@ export function createSyntheticApi(tls, beforeRequest) {
     const admin = auth === 'Bearer ' + syntheticAdminToken
     if (req.method === 'GET' && url.pathname === '/v1/web-views') {
       if (auth) return send(400, { code: 'unexpected_authorization' })
-      return send(200, { modules: [activityView] })
+      return send(200, { modules: installedViews })
     }
     if (req.method === 'GET' && url.pathname === '/v1/session') return send(200, { test_no_auth: false })
-    if (req.method === 'GET' && url.pathname === '/results/' && url.searchParams.get('item') === 'activity-notes') {
+    const hosted = installedViews.find(item => item.frontend.view_id === url.searchParams.get('item'))
+    if (req.method === 'GET' && url.pathname === '/results/' && hosted) {
       if (auth) return send(400, { code: 'unexpected_authorization' })
       return res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8',
         'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'" })
-        .end('<!doctype html><html lang="zh-CN"><title>活动与笔记</title><h1>合成云端活动页</h1></html>')
+        .end(`<!doctype html><html lang="zh-CN"><title>${hosted.frontend.label}</title><h1>合成云端页面 · ${hosted.frontend.label}</h1></html>`)
     }
     if (admin && req.method === 'GET' && url.pathname === '/v1/me') {
       return send(200, { subject: 'desktop-admin-fixture', role: 'admin' })

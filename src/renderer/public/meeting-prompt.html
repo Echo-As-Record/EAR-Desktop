@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>会议录制提醒</title>
+  <link rel="stylesheet" href="./meeting-prompt.css">
+  <script defer src="./meeting-prompt.js"></script>
+</head>
+<body>
+  <main class="prompt" aria-labelledby="meeting-title">
+    <p class="app-name">EAR Desktop</p>
+    <div class="meeting">
+      <h1 id="meeting-title">会议录制</h1>
+      <button type="button" class="record" disabled>开始录制</button>
+    </div>
+    <button type="button" class="dismiss" aria-label="关闭提醒">×</button>
+    <p class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>
