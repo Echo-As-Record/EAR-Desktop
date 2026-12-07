@@ -7,5 +7,5 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["src/main/**/*.ts", "src/main/**/*.cts"]
+  "include": ["src/main/**/*.ts", "src/main/**/*.cts", "src/shared/capture-plugin.ts"]
 }
