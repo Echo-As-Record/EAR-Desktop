@@ -22,6 +22,10 @@
 
 用侧栏「应用」旁的「＋」新建分类。通过「待办」旁的「⋯」把它移入分类，再将它置顶，确认它移到分类上方。重启同一桌面配置，确认分类和置顶仍在。取消置顶后检查应用回到原分类。重命名分类后再删除，确认应用回到「未分类」。
 
+## 回执子阶段的 Electron 合成验收
+
+按[集成 PR 的复跑步骤](desktop-recording-integration-pr.md#复跑windows-powershell)开启 GUI 测试。真实 Electron 窗口从临时 HTTPS 服务查询合成回执，验证「转写已完成，正在分析」和「正在进行说话人归属」都不显示转写百分比；未知值回到「正在分析」，冲突的失败响应仍显示「处理失败」，没有子阶段或整个 `processing` 的旧响应仍可用。Windows x64 已跑通；macOS 共用同一实现，本次未在 Mac 实机复跑。测试使用独立应用目录和 profile，不接触已运行的 EAR。
+
 ## macOS 本机可复跑的合成联调
 
 在仓库根目录执行 `npm ci`。需要 Bash、Node.js 22.12+ 和支持 `req -addext` 的 OpenSSL。将下面的代码保存为仓库外的临时脚本，从仓库根目录用 `bash /path/to/ear-smoke.sh` 运行。脚本只监听回环地址，使用合成转写和测试令牌。它为这次启动生成临时证书，退出时清理本地测试服务和文件。证书仅通过当前进程的 `NODE_EXTRA_CA_CERTS` 生效。
@@ -80,7 +84,27 @@ EAR_DESKTOP_API_URL="$(cat "$smoke_dir/origin")" \
 
 ## macOS 录音和 HTTPS 接收验收
 
-构建前将 `EAR_DESKTOP_INGEST_URL` 设为测试接收服务的 HTTPS 根地址。只使用合成音源或明确同意的测试录音。在「采集」中开始录音，检查计时和波形。切到总结与设置，确认两页仍在同一个主窗口内，侧栏继续显示「录音中」。点「录音中」回到采集，停止录音后确认列表显示「本机已保存」，并在本地应用数据目录用音频工具确认 M4A 可以读取。用错误的上传令牌确认录音会保留，再用测试令牌上传，核对接收的音频字节与本地一致，且列表在有效收件回执后显示「已上传」。
+构建前将 `EAR_DESKTOP_INGEST_URL` 设为测试接收服务的 HTTPS 根地址。只使用合成音源或明确同意的测试录音。在「采集」中开始录音，检查计时和波形。切到总结与设置，确认两页仍在同一个主窗口内，侧栏继续显示「录音中」。点「录音中」回到采集，停止录音后确认列表显示「本机已保存」，并在本地应用数据目录用音频工具确认 M4A 可以读取。让测试端在保存前拒绝错误令牌，返回 401、`WWW-Authenticate: Bearer` 和 `{"detail":"Invalid bearer token"}`；确认录音保留并仍可重试。再用正确测试令牌上传，核对音频字节与本地一致，且有效回执落盘后显示「已上传」。
+
+离线验证：构建后运行 `node --test scripts/recordings-upload.test.mjs scripts/m4a-import.test.mjs`。测试使用临时目录和注入的接收响应，覆盖超时、丢回执、解析有效回执后落盘前子进程退出、原子替换失败、并发点击、旧记录读取及明确未接收后的手动重试。Windows 和 macOS 都可执行；进程退出模拟不等同于整机掉电测试。
+
+## 隐藏 Electron 窗口的合成回归
+
+从干净 checkout 准备项目依赖、OpenSSL（PATH 中可用）和已有的 Playwright 包。Windows PowerShell 示例：
+
+```powershell
+npm run build
+$env:EAR_NOTE_TEST_PLAYWRIGHT = 'C:/path/to/node_modules/playwright'
+$env:EAR_NOTE_TEST_GUI = '1'
+try { node --test scripts/recording-note.test.mjs }
+finally { Remove-Item Env:EAR_NOTE_TEST_GUI }
+```
+
+可设 `EAR_NOTE_TEST_ELECTRON` 指向本地 Electron 可执行文件；否则使用项目依赖中的 Electron。只跑丢回执可在 `--test` 后加 `--test-name-pattern='committed upload'`。测试只在显式设置 `EAR_NOTE_TEST_GUI=1` 时启动 Electron；窗口从创建时即隐藏、不可聚焦。harness 只改变临时构建的窗口配置和回环地址，复用仓库中的测试，无需外部审计目录或改写测试数据。
+
+丢回执用例用真实采集页提交一次 POST、本机 HTTPS 服务保存附件后断开响应，并验证进程重启后仍待确认、无上传按钮、上传 IPC 拒绝且 POST 总数仍为一次。另两项 GUI 用例覆盖录音引用及进度、退避和自动笔记。测试使用独立临时 profile、合成令牌和一次性证书。
+
+只跑进度用例可加 `--test-name-pattern='desktop follows a receipt'`。它用合成时钟验证待归属、失败与受阻后的慢速 GET、不可见时暂停、自动笔记先到仍跟踪独立分析、到上限后停查、手动刷新恢复及稳定终态停查。恢复检查段不发 POST，也不自动读笔记正文。
 
 ## macOS 本机采集验收
 
@@ -141,7 +165,7 @@ macOS 15.7.5 实际获取隔离测试窗口画面并生成可读取的 VP8 WebM�
 
 `npm run preview:win-https -- --check` 自动验证主进程的 HTTPS 连接、令牌错误、拒绝重定向、周覆盖、转写分页、分析笔记、证据回读和重新登录，也验证公开模块发现、独立管理会话、配置保存与修订冲突。此命令会构建测试配置，之后用常规构建重新写入正式地址。
 
-安装 FFmpeg 后，在构建产物存在时执行 `npm run test:win-recording`。它用合成 PCM 检查 AAC M4A 编码与解码、上传拒绝后保留文件、相同分段重试及有效回执。上传响应由测试提供。真实麦克风测试按上面的 macOS 录音步骤操作，并检查 Windows 的拒绝权限、无可用设备和缺少 FFmpeg 提示。
+在当前 PowerShell 会话设置 `$env:EAR_DESKTOP_FFMPEG_PATH = 'C:/path/to/ffmpeg.exe'`，可避免误用 PATH 上的旧版。所选 FFmpeg 必须支持原生 AAC 编码和 M4A 封装；测试会记录实际选用的绝对路径和版本。构建后执行 `npm run test:win-recording`。它用合成 PCM 检查 AAC M4A 编码与解码、上传拒绝后保留文件、相同分段重试及有效回执。上传响应由测试提供。真实麦克风测试按上面的 macOS 录音步骤操作，并检查 Windows 的拒绝权限、无可用设备和缺少 FFmpeg 提示。
 
 ## Windows 安装包验收
 

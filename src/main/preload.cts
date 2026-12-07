@@ -18,6 +18,10 @@ const ear: EarBridge = {
   },
   records: (kind, cursor, day) => ipcRenderer.invoke('ear:records', kind, cursor, day),
   weekCoverage: days => ipcRenderer.invoke('ear:week-coverage', days),
+  uploadProgress: id => ipcRenderer.invoke('ear:upload-progress', id),
+  readAutomaticNote: (receipt, expectedArtifactId) => ipcRenderer.invoke('ear:read-automatic-note', receipt, expectedArtifactId),
+  noteCitation: (artifact, version, index, receipt) => ipcRenderer.invoke('ear:note-citation', artifact, version, index, receipt),
+  requestRecordingNote: id => ipcRenderer.invoke('ear:request-recording-note', id),
   transcript: id => ipcRenderer.invoke('ear:transcript', id),
 }
 
@@ -44,6 +48,7 @@ contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
   list: () => ipcRenderer.invoke('recording:list'),
+  importM4a: () => ipcRenderer.invoke('recording:import-m4a'),
   start: () => ipcRenderer.invoke('recording:start'),
   append: samples => ipcRenderer.invoke('recording:append', samples),
   finish: () => ipcRenderer.invoke('recording:finish'),

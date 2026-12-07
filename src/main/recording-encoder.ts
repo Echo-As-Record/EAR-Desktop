@@ -10,7 +10,7 @@ export function supportsMicrophone(platform: NodeJS.Platform): boolean {
   return platform === 'darwin' || platform === 'win32'
 }
 
-function windowsEncoder(): string | undefined {
+export function windowsEncoder(): string | undefined {
   const configured = process.env.EAR_DESKTOP_FFMPEG_PATH?.trim()
   const candidates = configured ? [configured] : (process.env.PATH ?? '').split(delimiter)
     .map(directory => directory.trim().replace(/^"|"$/g, ''))

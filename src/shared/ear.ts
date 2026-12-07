@@ -1,3 +1,5 @@
+import type { RecordingNoteProgress } from './recording-note.js'
+
 export type RecordKind = 'transcript_segment' | 'artifact'
 
 export interface DayRange {
@@ -26,6 +28,14 @@ export interface EarRecord {
   end: string | null
   text: string
   evidenceIds: string[]
+  citationVersion?: number
+  speaker?: { state: 'unavailable' } | { state: 'unverified' } | { state: 'resolved'; name: string | null }
+}
+
+export interface AutomaticNoteDetail {
+  text: string
+  citationVersion: number
+  citationCount: number
 }
 
 export interface EarPage {
@@ -33,13 +43,33 @@ export interface EarPage {
   nextCursor: string | null
 }
 
+export const processingStages = ['received', 'transcripts_available', 'succeeded', 'blocked', 'failed', 'waiting_attribution', 'below_minimum'] as const
+export const workerPhases = ['queued', 'transcribing', 'analyzing', 'blocked', 'failed', 'complete'] as const
+export const workerSubstages = ['attribution', 'asr_complete'] as const
+type WorkerPhase = typeof workerPhases[number]
+export type WorkerSubstage = typeof workerSubstages[number]
+type WorkerProcessing =
+  | { phase: 'analyzing'; substage?: WorkerSubstage }
+  | { phase: 'transcribing'; done?: number; total?: number }
+  | { phase: Exclude<WorkerPhase, 'analyzing' | 'transcribing'> }
+export interface UploadProgress {
+  processing?: WorkerProcessing
+  stage: typeof processingStages[number]; transcripts: number; analysisNotes: number | null
+  automaticNote: { artifactId: string } | null
+  manualNote: RecordingNoteProgress | null
+}
+
 export type Failure = 'invalid_token' | 'unconfigured' | 'unauthorized' | 'forbidden' | 'not_found'
-  | 'connection' | 'redirect' | 'server' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input'
+  | 'connection' | 'redirect' | 'server' | 'progress_unavailable' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input'
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
 export const channels = {
   configured: 'ear:configured',
+  uploadProgress: 'ear:upload-progress',
+  readAutomaticNote: 'ear:read-automatic-note',
+  noteCitation: 'ear:note-citation',
+  requestRecordingNote: 'ear:request-recording-note',
   connect: 'ear:connect',
   sessionExpired: 'ear:session-expired',
   disconnect: 'ear:disconnect',
@@ -50,6 +80,10 @@ export const channels = {
 
 export interface EarBridge {
   configured(): Promise<boolean>
+  uploadProgress(id: string): Promise<Result<UploadProgress>>
+  readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
+  noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
+  requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
   connect(token: string): Promise<Result<Identity>>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void

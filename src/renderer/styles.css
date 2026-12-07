@@ -554,6 +554,15 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
   border-radius: 50%;
   background: var(--recording-dot);
 }
+.recording-panel { min-width: 0; border-inline-start: 1px solid var(--line); background: var(--sidebar); }
+.recording-inner { padding: 1.75rem clamp(0.85rem, 2vw, 1.25rem); }
+.recording-device { display: flex; align-items: center; gap: 0.65rem; }
+.recording-device p { font-size: 0.82rem; }
+.recorder-icon { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; background: var(--selected); color: var(--accent); border-radius: 0.65rem; }
+.recorder-icon .app-icon { font-size: 1.2rem; }
+.recording-card { margin-top: 1rem; padding: 0.75rem; background: var(--surface); border: 1px solid var(--line); border-radius: 0.65rem; }
+.recording-heading, .recording-controls, .recording-list > li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.recording-heading, .recording-list > li { justify-content: space-between; }
 .recording-panel { min-width: 0; }
 .recording-card {
   padding: 2rem 1.4rem 1.65rem; border-radius: var(--group-radius);
@@ -585,6 +594,9 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 .recording-auth details { margin: 0; }
 .recording-auth code { overflow-wrap: anywhere; }
 .recording-message { margin-top: 0.45rem; font-size: 0.84rem; }
+.recent-recordings { margin-top: 1.15rem; }
+.recording-list { margin: 0; padding: 0; list-style: none; }
+.recording-list > li { padding-block: 0.55rem; border-bottom: 1px solid var(--line); }
 .recent-recordings { margin-top: 1.2rem; }
 .recording-list { margin: 0; padding: 0 0.94rem; list-style: none; border-radius: var(--group-radius); background: var(--surface); }
 .recording-list li { min-height: 3.44rem; padding-block: 0.55rem; }
@@ -631,3 +643,6 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
   .app-sidebar { background: var(--sidebar); backdrop-filter: none; }
   .connection-dialog, .earlink-approval { background: var(--paper); backdrop-filter: none; }
 }
+.recording-filename, .recording-controls code { overflow-wrap: anywhere; }
+
+.recording-progress { flex: 1 0 100%; min-width: 0; }

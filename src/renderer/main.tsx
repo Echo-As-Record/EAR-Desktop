@@ -1,6 +1,8 @@
+import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import Markdown from 'react-markdown'
+import { AnalysisNote } from './analysis-note.js'
+import { NoteEvidence } from './note-evidence.js'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
@@ -47,6 +49,7 @@ const message: Record<Failure, string> = {
   connection: '无法连接 EAR。请检查网络，或联系部署方确认服务和 HTTPS 证书。',
   redirect: '服务器返回了重定向，请联系部署方检查 EAR API 配置。',
   server: 'EAR 服务暂时无法完成请求，请稍后重试。',
+  progress_unavailable: 'EAR 服务暂时无法返回录音进度，请稍后重试。',
   invalid_response: 'EAR 返回了无法识别的数据，请确认服务器版本和 API 地址。',
   disconnected: '连接已关闭，请重新连接。',
   conflict: '服务端记录已更新，请刷新后重试。',
@@ -59,24 +62,6 @@ async function read<T>(operation: Promise<Result<T>>): Promise<Result<T>> {
   } catch {
     return { ok: false, error: 'connection' }
   }
-}
-
-function AnalysisNote({ text }: { text: string }) {
-  return <div className="analysis-markdown">
-    <Markdown
-      skipHtml
-      disallowedElements={['a', 'img']}
-      unwrapDisallowed
-      components={{
-        h1: ({ children }) => <h3>{children}</h3>,
-        h2: ({ children }) => <h4>{children}</h4>,
-        h3: ({ children }) => <h5>{children}</h5>,
-        h4: ({ children }) => <h6>{children}</h6>,
-      }}
-    >
-      {text}
-    </Markdown>
-  </div>
 }
 
 const weekday = new Intl.DateTimeFormat('zh-CN', { weekday: 'short' })
@@ -198,7 +183,10 @@ function DayFeed({ kind, range, date, refreshRevision }: {
           </div>
           <article className="timeline-body">
             <TimelineTime item={item} />
-            {kind === 'artifact' ? <AnalysisNote text={item.text} /> : <p className="record-text">{item.text}</p>}
+            {kind === 'artifact' ? <><AnalysisNote text={item.text} />
+              {!offlinePreview && item.citationVersion !== undefined && <NoteEvidence key={item.citationVersion}
+                artifact={item.id} version={item.citationVersion} receipt={null} count={item.evidenceIds.length} />}</>
+              : <><SpeakerLabel item={item} /><p className="record-text">{item.text}</p></>}
           </article>
         </li>)}
       </ol>
@@ -447,11 +435,11 @@ function App() {
 
   async function disconnect() {
     setConnecting(true)
+    setIdentity(null)
+    setPage('summary')
+    admin.reset()
     try {
       await window.ear.disconnect()
-      setIdentity(null)
-      setPage('summary')
-      admin.reset()
     } catch {
       setError('connection')
     } finally {
@@ -585,7 +573,7 @@ function App() {
     <div className="app-main">
       {identity && error && <p className="settings-error error" role="alert">{message[error]}</p>}
       <div className="app-page summary-page" hidden={page !== 'summary'}>
-        {(offlinePreview || identity) ? <Timeline /> : <section className="connection">
+        {(offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
           <h2>登录 EAR</h2>
           {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
           {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
@@ -599,6 +587,8 @@ function App() {
           </form>}
         </section>}
       </div>
+      <DesktopRecording subject={identity?.subject ?? null} visible={page === 'capture'} recording={recording} onRecording={setRecording}
+        uploadToken={uploadToken} onUploadToken={setUploadToken} />
       <div className="app-page capture-page" hidden={page !== 'capture'}>
         <RecordingPanel visible={page === 'capture' && visibleCapture === 'microphone'}
           observe={page === 'capture' || page === 'settings' && !viewingConnections}
