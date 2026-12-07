@@ -3,14 +3,25 @@ import { createRoot } from 'react-dom/client'
 import Markdown from 'react-markdown'
 import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
-import { dayRange, localDay, monday } from './calendar.js'
-import { DateJump } from './date-jump.js'
-import { Icon } from './icon.js'
-import { Applications, categoryIcons, categoryLabels, HostedModule, moduleRequest, sampleApps, SampleView } from './applications.js'
 import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
-import { DesktopRecording } from './desktop-recording.js'
+import { Applications, categoryIcons, categoryLabels, HostedModule, moduleRequest, sampleApps, SampleView } from './applications.js'
+import { dayRange, localDay, monday } from './calendar.js'
+import {
+  CaptureOverview, CaptureStatus, MicrophoneButton, PhoneReceiveControls, ReceivingSwitch,
+  captureOrder, captureSources, describeMicrophone, describeReceiver, type CaptureSource,
+} from './capture-overview.js'
+import { DateJump } from './date-jump.js'
+import { EarLinkConnections, useEarLinkStatus } from './connections.js'
+import { ActivityButton, DesktopActivityView, describeActivity, useDesktopActivity } from './desktop-activity-view.js'
+import { EarLinkRelayApproval } from './earlink.js'
+import { Icon } from './icon.js'
+import { MeetingSourcePicker, useMeetingCapture } from './meeting-capture.js'
+import { useMeetingAutomation } from './meeting-automation.js'
+import { describeMeeting, MeetingButton, MeetingView } from './meeting-view.js'
 import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
 import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
+import { PhoneRecordings, phoneName, recordingKey, usePhoneRecordings } from './phone-recordings.js'
+import { RecordingPanel, type MicrophoneControl, type MicrophoneStatus } from './recording.js'
 import './styles.css'
 import './modules.css'
 
@@ -263,11 +274,8 @@ function Timeline() {
   </div>
 }
 
-const pageLabels = { summary: '总结', applications: '应用工作台', capture: '采集', settings: '设置' } as const
-type MainPage = keyof typeof pageLabels
-type Page = MainPage | AppId
-
-const pageIcons = { summary: 'notebook', applications: 'extensions', capture: 'mic', settings: 'settings-gear' } as const
+type Page = 'summary' | 'capture' | 'applications' | 'settings' | AppId
+type CaptureView = CaptureSource | 'overview'
 
 function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
   identity: Identity | null
@@ -335,11 +343,44 @@ function App() {
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [page, setPage] = useState<Page>('summary')
+  const [microphone, setMicrophone] = useState<MicrophoneStatus>({
+    phase: 'idle', available: null, uploadAvailable: false, problem: null,
+  })
+  const [uploadToken, setUploadToken] = useState('')
+  const microphoneControl = useRef<MicrophoneControl>(null)
+  const [captureSource, setCaptureSource] = useState<CaptureView>('overview')
+  const [captureExpanded, setCaptureExpanded] = useState(true)
+  const [settingsSection, setSettingsSection] = useState<'general' | 'connections'>('general')
+  const [selectedRecording, setSelectedRecording] = useState<string | null>(null)
+  const [phoneFilter, setPhoneFilter] = useState('')
+  const [receiverBusy, setReceiverBusy] = useState(false)
+  const [receiverError, setReceiverError] = useState('')
+  const receiverApplying = useRef(false)
+  const sourceList = useRef<HTMLDivElement>(null)
+  const viewingPhone = page === 'capture' && captureSource === 'earlink'
+  const viewingConnections = page === 'settings' && settingsSection === 'connections'
+  const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || viewingConnections)
+  const { items, error: phoneLoadError, arrival, dismissArrival } = usePhoneRecordings()
+  const meeting = useMeetingCapture()
+  const meetingAutomation = useMeetingAutomation(meeting)
+  const activity = useDesktopActivity(page === 'capture' && captureSource === 'activity')
+  const sources = captureOrder.filter(source => {
+    if (source === 'meeting') return meeting.available
+    if (source === 'activity') return activity.status.available
+    return true
+  })
+  const visibleCapture = captureSource !== 'overview' && sources.includes(captureSource) ? captureSource : 'overview'
+  const statuses = {
+    earlink: describeReceiver(linkStatus), microphone: describeMicrophone(microphone),
+    meeting: describeMeeting(meeting), activity: describeActivity(activity.status),
+  }
+
+  useEffect(() => {
+    if (page !== 'capture' || !captureExpanded) return
+    sourceList.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
+  }, [page, visibleCapture, captureExpanded])
   const [editor, setEditor] = useState<OrganizationEditor | null>(null)
   const organization = useAppOrganization()
-  const [recording, setRecording] = useState(false)
-  const [uploadToken, setUploadToken] = useState('')
-  const [uploadAvailable, setUploadAvailable] = useState(false)
   const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
   const [catalogRevision, refreshCatalog] = useState(0)
@@ -359,15 +400,6 @@ function App() {
     })
     return () => { current = false }
   }, [configured, identity, catalogRevision])
-
-  useEffect(() => {
-    if (offlinePreview || page !== 'settings') return
-    let current = true
-    void window.earRecording.list().then(result => {
-      if (current) setUploadAvailable(result.uploadConfigured && result.available)
-    }, () => { if (current) setUploadAvailable(false) })
-    return () => { current = false }
-  }, [page])
 
   useEffect(() => {
     if (offlinePreview) return
@@ -423,6 +455,25 @@ function App() {
     else void disconnect()
   }
 
+  function openCapture(source: CaptureView) {
+    setCaptureSource(source)
+    setPage('capture')
+    const heading = source === 'overview' ? 'capture-overview-heading' : captureSources[source].heading
+    requestAnimationFrame(() => document.getElementById(heading)?.focus())
+  }
+  const openOverview = () => openCapture('overview')
+
+  function openSettings() {
+    setSettingsSection('general')
+    setPage('settings')
+  }
+
+  function openConnections() {
+    setSettingsSection('connections')
+    setPage('settings')
+    requestAnimationFrame(() => document.getElementById('earlink-settings')?.focus())
+  }
+
   const modules = catalog?.ok ? catalog.value : []
   const navigable = modules.filter(item => item.frontend && item.enabled !== false)
   const otherModules = navigable.filter(item => item.category !== 'application')
@@ -436,22 +487,56 @@ function App() {
   const selectedSample = sampleApps.find(item => page === `sample:${item.id}`)
   const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule)
 
-  function navigationButton(item: MainPage) {
-    return <button type="button" className="sidebar-item" aria-current={page === item ? 'page' : undefined}
-      onClick={() => setPage(item)} aria-label={item === 'capture' && recording ? '采集，录音中' : pageLabels[item]}>
-      <Icon name={pageIcons[item]} />{pageLabels[item]}
-      {item === 'capture' && recording && <span className="sidebar-recording">
-        <span>{offlinePreview ? '模拟录音中' : '录音中'}</span>
-      </span>}
-    </button>
+  async function setReceiving(enabled: boolean) {
+    if (receiverApplying.current) return
+    receiverApplying.current = true
+    setReceiverBusy(true)
+    setReceiverError('')
+    try {
+      if (offlinePreview) setLinkStatus(previous => ({ ...previous, receivingEnabled: enabled }))
+      else setLinkStatus(await window.earLink.setReceivingEnabled(enabled))
+    } catch {
+      setReceiverError('无法更改手机录音接收状态，请重试。')
+    } finally {
+      receiverApplying.current = false
+      setReceiverBusy(false)
+    }
   }
+  const receiver = { receivingEnabled: linkStatus.receivingEnabled, busy: receiverBusy, onChange: (enabled: boolean) => void setReceiving(enabled) }
 
   return <main className="application">
+    {!offlinePreview && <EarLinkRelayApproval />}
+    <MeetingSourcePicker meeting={meeting} />
     <aside className="app-sidebar">
       <nav className="app-navigation" aria-label="主导航">
-        {navigationButton('summary')}
-        {navigationButton('capture')}
-        {navigationButton('applications')}
+        <span className="sidebar-brand">EAR</span>
+        <button type="button" className="sidebar-item" aria-current={page === 'summary' ? 'page' : undefined}
+          onClick={() => setPage('summary')}><Icon name="notebook" />总结</button>
+        <div className="sidebar-group">
+          <button type="button" className="sidebar-item" onClick={openOverview}
+            aria-current={page === 'capture' && visibleCapture === 'overview' ? 'page' : undefined}>
+            <Icon name="layers" />采集
+          </button>
+          <button type="button" className="sidebar-disclosure" aria-expanded={captureExpanded} aria-controls="capture-sources"
+            aria-label={captureExpanded ? '折叠采集来源' : '展开采集来源'} onClick={() => setCaptureExpanded(value => !value)}>
+            <Icon name={captureExpanded ? 'chevron-down' : 'chevron-right'} />
+          </button>
+        </div>
+        <div id="capture-sources" className="capture-source-list" ref={sourceList} hidden={!captureExpanded}>
+          {sources.map(key =>
+            <button type="button" className="sidebar-item source-item capture-source-item" key={key}
+              aria-current={page === 'capture' && visibleCapture === key ? 'page' : undefined}
+              onClick={() => openCapture(key)}>
+              <Icon name={captureSources[key].icon} />
+              <span className="sidebar-source-copy">
+                <span className="sidebar-source-label">{captureSources[key].name}</span>
+                <CaptureStatus status={statuses[key]} />
+              </span>
+            </button>,
+          )}
+        </div>
+        <button type="button" className="sidebar-item" aria-current={workbench ? 'page' : undefined}
+          onClick={() => setPage('applications')}><Icon name="extensions" />应用工作台</button>
         <div className="sidebar-modules">
           <AppSidebar apps={appLinks} organization={organization} active={page} onOpen={setPage} onEdit={setEditor} />
           {otherModules.length > 0 && <><p>模块</p>
@@ -465,8 +550,18 @@ function App() {
         </div>
       </nav>
       <div className="sidebar-footer">
+        <button type="button" className="sidebar-item" aria-current={page === 'settings' && settingsSection === 'general' ? 'page' : undefined}
+          onClick={openSettings}><Icon name="settings-gear" />设置</button>
+        {page === 'settings' && <button type="button" className="sidebar-item source-item settings-source"
+          aria-current={viewingConnections ? 'page' : undefined} onClick={openConnections}><Icon name="link" />连接</button>}
+        {microphone.phase === 'recording' && !captureExpanded && <button type="button" className="sidebar-item" onClick={() => openCapture('microphone')}>
+          <Icon name="record-small" />录音中
+        </button>}
+        {meeting.phase === 'recording' && !captureExpanded && <button type="button" className="sidebar-item" onClick={() => openCapture('meeting')}>
+          <Icon name="record-small" />会议录制中
+        </button>}
+        {offlinePreview && <p className="preview-badge">离线预览 · 示例数据</p>}
         <AccountMenu identity={identity} connecting={connecting} onConnect={openLogin} onDisconnect={signOut} />
-        {navigationButton('settings')}
       </div>
     </aside>
     <div className="app-main">
@@ -486,8 +581,29 @@ function App() {
           </form>}
         </section>}
       </div>
-      <DesktopRecording visible={page === 'capture'} recording={recording} onRecording={setRecording}
-        uploadToken={uploadToken} onUploadToken={setUploadToken} />
+      <div className="app-page capture-page" hidden={page !== 'capture'}>
+        <RecordingPanel visible={page === 'capture' && visibleCapture === 'microphone'}
+          observe={page === 'capture' || page === 'settings' && !viewingConnections}
+          control={microphoneControl} onStatus={setMicrophone} onOverview={openOverview}
+          uploadToken={uploadToken} onUploadToken={setUploadToken} />
+        {visibleCapture === 'overview' && <CaptureOverview sources={sources} statuses={statuses} onOpen={openCapture}
+          errors={[receiverError, microphone.problem?.message, meeting.problem?.message, activity.error]}
+          controls={{
+            earlink: <ReceivingSwitch {...receiver} />,
+            microphone: <MicrophoneButton status={microphone} onToggle={() => microphoneControl.current?.toggle()} />,
+            meeting: <MeetingButton meeting={meeting} />,
+            activity: <ActivityButton activity={activity} />,
+          }} />}
+        {viewingPhone && <PhoneRecordings status={linkStatus} items={items} loadError={phoneLoadError}
+          selectedKey={selectedRecording} onSelect={setSelectedRecording} filter={phoneFilter}
+          onFilter={setPhoneFilter} onManage={openConnections} onOverview={openOverview}
+          receiveControl={<>
+            <PhoneReceiveControls status={statuses.earlink} receiver={receiver} />
+            {receiverError && <p className="error recording-message" role="alert">{receiverError}</p>}
+          </>} />}
+        {page === 'capture' && visibleCapture === 'meeting' && <MeetingView meeting={meeting} automation={meetingAutomation} onOverview={openOverview} />}
+        {page === 'capture' && visibleCapture === 'activity' && <DesktopActivityView activity={activity} onOverview={openOverview} />}
+      </div>
       {workbench && <div className="app-page">
         <Applications modules={modules} catalog={catalog} preview={offlinePreview} completed={completed}
           onSample={id => setPage(`sample:${id}`)} onModule={id => setPage(`module:${id}`)}
@@ -498,7 +614,7 @@ function App() {
           onRefresh={() => {
             refreshCatalog(current => current + 1)
             if (admin.identity) void admin.refresh()
-          }} onSettings={() => setPage('settings')} />
+          }} onSettings={openSettings} />
       </div>}
       {selectedSample && <div className="app-page">
         <SampleView key={selectedSample.id} id={selectedSample.id} completed={completed}
@@ -510,14 +626,29 @@ function App() {
         <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null} onBack={() => setPage('applications')} />
       </div>}
       <div className="app-page" hidden={page !== 'settings'}>
-        <div className="settings-page module-settings-page">
-          <h2 className="page-title">设置</h2>
-          <ModuleSettingsPanel admin={admin} modules={modules} preview={offlinePreview} configured={configured}
-            uploadAvailable={uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken} onCapture={() => setPage('capture')} />
+        {viewingConnections && <EarLinkConnections status={linkStatus} onStatus={setLinkStatus} />}
+        <div hidden={viewingConnections}>
+          <div className="settings-page module-settings-page">
+            <h2 className="page-title">设置</h2>
+            <ModuleSettingsPanel admin={admin} modules={modules} preview={offlinePreview} configured={configured}
+              uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
+              onCapture={() => openCapture('microphone')} />
+          </div>
+          <Settings configured={configured} identity={identity} />
         </div>
-        <Settings configured={configured} identity={identity} />
       </div>
     </div>
+    {arrival && <aside className="receipt-toast">
+      <Icon name="check" />
+      <p role="status">已接收 {phoneName(arrival, linkStatus)} 的录音</p>
+      <button type="button" onClick={() => {
+        setSelectedRecording(recordingKey(arrival))
+        setPhoneFilter('')
+        openCapture('earlink')
+        dismissArrival()
+      }}>查看</button>
+      <button type="button" aria-label="关闭接收提示" onClick={dismissArrival}><Icon name="close" /></button>
+    </aside>}
     {editor && <AppOrganizationDialog editor={editor} organization={organization} onClose={() => setEditor(null)} />}
   </main>
 }

@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { EarLinkService, earLinkCommand } from '../dist/main/earlink.js'
+
+test('the bundled EarLink helper takes precedence in the stock Electron preview', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-command-'))
+  const previous = process.env.EAR_DESKTOP_EARLINK_HELPER
+  t.after(async () => {
+    if (previous === undefined) delete process.env.EAR_DESKTOP_EARLINK_HELPER
+    else process.env.EAR_DESKTOP_EARLINK_HELPER = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  const resources = join(root, 'Resources')
+  const override = join(root, 'dev-helper')
+  await writeFile(override, '')
+  process.env.EAR_DESKTOP_EARLINK_HELPER = override
+  assert.equal(earLinkCommand(resources, root, true), null)
+  assert.deepEqual(earLinkCommand(resources, root, false), { executable: override, args: [] })
+
+  const binary = join(resources, 'earlink', process.platform === 'win32' ? 'earlink-desktop.exe' : 'earlink-desktop')
+  await mkdir(join(resources, 'earlink'), { recursive: true })
+  await writeFile(binary, '')
+  assert.deepEqual(earLinkCommand(resources, root, true), { executable: binary, args: [] })
+  assert.deepEqual(earLinkCommand(resources, root, false), { executable: binary, args: [] })
+})
+
+test('only committed EarLink recording IDs resolve to files inside the profile', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-test-'))
+  const endpoint = 'a'.repeat(64)
+  const id = 'b'.repeat(32)
+  const foreignId = 'c'.repeat(32)
+  const relative = `imports/${endpoint}/${id}/recording.m4a`
+  const media = join(root, relative)
+  await mkdir(join(root, 'imports', endpoint, id), { recursive: true })
+  await writeFile(media, 'synthetic recording')
+
+  const fixture = join(root, 'helper.mjs')
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    const status = { endpoint_id: '${endpoint}', peers: [] }
+    const recording = { endpoint_id: '${endpoint}', id: '${id}', name: 'Test.m4a',
+      started_at_ms: 1, ended_at_ms: 2, size: 19, path: '${relative}' }
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'shutdown') break
+      const result = method === 'status' ? status : { recordings: [
+        recording, { ...recording, id: '${foreignId}', path: '../../outside.m4a' },
+      ] }
+      send({ id, result })
+    }
+  `)
+
+  const ready = Promise.withResolvers()
+  let changes = 0
+  const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), [], () => {
+    if (++changes === 2) ready.resolve()
+  })
+  t.after(async () => {
+    link.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  link.start()
+  await ready.promise
+  assert.equal((await link.status()).state, 'ready')
+  assert.deepEqual((await link.recordings()).map(item => item.id), [id])
+  assert.equal(await link.recordingPath(endpoint, id), await realpath(media))
+  await assert.rejects(link.recordingPath(endpoint, foreignId), /Unknown EarLink recording/)
+  await assert.rejects(link.recordingPath(endpoint, '../../outside.m4a'), /Unknown EarLink recording/)
+
+  if (process.platform !== 'win32') {
+    const unrelated = join(root, 'unrelated.m4a')
+    await writeFile(unrelated, 'unrelated content')
+    await rm(media)
+    await symlink(unrelated, media)
+    await assert.rejects(link.recordingPath(endpoint, id), /recording is unavailable/)
+  }
+})
+
+test('relay approval requires the production relay and the running endpoint', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-admission-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const endpoint = 'a'.repeat(64)
+  const other = 'b'.repeat(64)
+  const fixture = join(root, 'helper.mjs')
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    const status = { endpoint_id: '${endpoint}', peers: [] }
+    const events = [
+      { endpoint_id: '${other}', state: 'approval_pending' }, null,
+      { endpoint_id: '${endpoint}', state: 'unavailable' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'unavailable' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'online' },
+      { endpoint_id: '${endpoint}', state: 'approval_pending' },
+      { endpoint_id: '${endpoint}', state: 'online' },
+    ]
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'shutdown') break
+      send({ method: 'relay.admission', params: events.shift() })
+      send({ id, result: status })
+    }
+  `)
+
+  function start(relayArgs) {
+    let changes = 0
+    const ready = Promise.withResolvers()
+    const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), relayArgs, () => {
+      if (++changes === 2) ready.resolve()
+    })
+    t.after(() => link.stop())
+    link.start()
+    return { link, ready: ready.promise, changeCount: () => changes }
+  }
+
+  const { link, ready, changeCount } = start(['--relay', 'https://relay.mythlink.cn:30000'])
+  await ready
+  const expected = [null, null, null, endpoint, endpoint, null, null, null, endpoint, null]
+  for (const [index, approval] of expected.entries()) {
+    await link.status()
+    assert.equal(link.relayApproval(), approval)
+    if (index === 4) link.dismissRelayApproval()
+  }
+  assert.equal(changeCount(), 6)
+
+  const custom = start(['--relay', 'https://relay.example.org'])
+  await custom.ready
+  for (let i = 0; i < 5; i++) await custom.link.status()
+  assert.equal(custom.link.relayApproval(), null)
+  assert.equal(custom.changeCount(), 2)
+})
+
+test('relay checks expose the last result and saving restarts with the same device storage', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-settings-'))
+  const endpoint = 'a'.repeat(64)
+  const fixture = join(root, 'helper.mjs')
+  const checked = 'https://relay.fixture.test:30000'
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    const endpoint_id = '${endpoint}'
+    const status = { endpoint_id, peers: [] }
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'shutdown') break
+      const result = method === 'relay.check'
+        ? { state: process.argv.includes('${checked}') ? 'online' : 'unavailable' }
+        : status
+      send({ id, result })
+    }
+  `)
+  const initialReady = Promise.withResolvers()
+  const restartedReady = Promise.withResolvers()
+  let readyTransitions = 0
+  let lastState
+  const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), [], async () => {
+    const { state } = await link.status()
+    if (state === 'ready' && lastState !== 'ready') {
+      ++readyTransitions === 1 ? initialReady.resolve() : restartedReady.resolve()
+    }
+    lastState = state
+  })
+  t.after(async () => {
+    link.stop()
+    await rm(root, { recursive: true, force: true })
+  })
+  link.start()
+  await initialReady.promise
+  assert.equal(link.knownDeviceId(endpoint), endpoint)
+  assert.throws(() => link.knownDeviceId('b'.repeat(64)), /Unknown EarLink device/)
+  await assert.rejects(link.saveRelay('https://relay.fixture.test/not-an-origin', 30001))
+  assert.equal((await link.status()).relay.state, 'disabled')
+  await link.saveRelay(checked + '/', 30001)
+  await restartedReady.promise
+  const status = await link.checkRelay()
+  assert.equal(status.endpointId, endpoint)
+  assert.equal(status.relay.url, checked)
+  assert.equal(status.relay.quicPort, 30001)
+  assert.equal(status.relay.state, 'online')
+  assert.ok(status.relay.checkedAtMs > 0)
+  assert.deepEqual(JSON.parse(await readFile(join(root, 'relay-settings.json'), 'utf8')), {
+    url: checked, quicPort: 30001,
+  })
+})
