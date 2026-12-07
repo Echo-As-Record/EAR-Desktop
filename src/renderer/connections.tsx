@@ -139,21 +139,29 @@ export function EarLinkConnections({ status, onStatus }: {
 
   function startEditing() {
     setError('')
-    setRelayUrl(relay?.url ?? '')
-    setRelayPort(String(relay?.quicPort ?? fallbackPort))
+    setRelayUrl(relay?.preferredUrl ?? relay?.url ?? defaultRelay)
+    setRelayPort(String(relay?.preferredQuicPort ?? relay?.quicPort ?? defaultPort))
     setEditing(true)
+  }
+
+  function toggleRelay() {
+    const url = relay?.preferredUrl ?? relay?.url ?? defaultRelay
+    const port = relay?.preferredQuicPort ?? relay?.quicPort ?? defaultPort
+    void run(async () => {
+      onStatus(await window.earLink.saveRelay(url, port, !relay?.url))
+    }, '无法切换中继。', 'save')
   }
 
   function saveRelay(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const url = relayUrl.trim()
-    const port = url ? Number(relayPort) : fallbackPort
-    if (url && (!/^https:\/\//i.test(url) || !Number.isInteger(port) || port < 1 || port > 65535)) {
+    const port = Number(relayPort)
+    if (!/^https:\/\//i.test(url) || !Number.isInteger(port) || port < 1 || port > 65535) {
       setError('请输入 HTTPS 中继地址及 1–65535 之间的 UDP 端口。')
       return
     }
     void run(async () => {
-      onStatus(await window.earLink.saveRelay(url, port))
+      onStatus(await window.earLink.saveRelay(url, port, Boolean(relay?.url)))
       closeDialog()
     }, '无法保存。请检查 HTTPS 地址和 UDP 端口。', 'save')
   }
@@ -220,6 +228,9 @@ export function EarLinkConnections({ status, onStatus }: {
           {relay && relay.state !== 'disabled' && <span className="status-pill" data-tone={relayTone} role="status">
             {busy === 'check' ? '正在检查…' : relayLabels[relay.state]}
           </span>}
+          <button type="button" role="switch" className="capture-switch" aria-label="使用中继"
+            aria-checked={Boolean(relay?.url)} disabled={offlinePreview || busy !== null || !relay}
+            onClick={toggleRelay}><span aria-hidden="true" /></button>
         </div>
         {relay?.url && <div className="relay-facts">
           {relay.quicPort !== null && <span>UDP 地址发现 <code>{relay.quicPort}</code></span>}
@@ -271,14 +282,12 @@ export function EarLinkConnections({ status, onStatus }: {
         <h2 id="connection-dialog-title">中继设置</h2>
         <form className="relay-form" onSubmit={saveRelay}>
           <label htmlFor="relay-url">HTTPS 中继</label>
-          <input id="relay-url" value={relayUrl} placeholder="留空仅使用局域网"
+          <input id="relay-url" value={relayUrl} required
             autoComplete="off" spellCheck={false} onChange={event => setRelayUrl(event.target.value)} />
-          {relayUrl.trim() && <>
-            <label htmlFor="relay-port">UDP 地址发现端口</label>
-            <input id="relay-port" type="number" min="1" max="65535" required value={relayPort}
-              onChange={event => setRelayPort(event.target.value)} />
-          </>}
-          <p className="muted">保存会重启连接，旧配对码将失效。手机可能需要重新扫码。设备 ID 和已接收录音会保留。</p>
+          <label htmlFor="relay-port">UDP 地址发现端口</label>
+          <input id="relay-port" type="number" min="1" max="65535" required value={relayPort}
+            onChange={event => setRelayPort(event.target.value)} />
+          <p className="muted">启用中继时，改动地址会重启连接。手机可能需要重新扫码。</p>
           <div className="connection-actions dialog-actions">
             <button type="button" disabled={busy !== null} onClick={() => {
               setRelayUrl(defaultRelay)

@@ -64,6 +64,12 @@ class RecordingImportTests(unittest.TestCase):
         media = self.state / rows[0]["path"]
         self.assertEqual(media.read_bytes(), AUDIO)
         self.assertEqual(media.with_name("context.jsonl.gz").read_bytes(), CONTEXT)
+        manifest = json.loads(media.with_name("recording.json").read_text())
+        self.assertEqual(manifest["schema_version"], 1)
+        self.assertEqual(manifest["endpoint_id"], PEER)
+        self.assertEqual(manifest["request"], request)
+        self.assertEqual(manifest["audio_sha256"], hashlib.sha256(AUDIO).hexdigest())
+        self.assertEqual(manifest["context_sha256"], hashlib.sha256(CONTEXT).hexdigest())
         with self.assertRaisesRegex(ImportRejected, "conflict"):
             reloaded.prepare(PEER, {**request, "ended_at_ms": 3_000})
 

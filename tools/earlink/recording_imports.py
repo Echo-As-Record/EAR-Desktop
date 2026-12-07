@@ -162,11 +162,16 @@ class RecordingImports:
         try:
             inbox = self.state_dir / "received" / peer_id
             info = _copy_attachment(inbox, request["audio"], pending / AUDIO, audio=True)
+            context = None
             if request["context"] is not None:
-                _copy_attachment(inbox, request["context"], pending / CONTEXT, audio=False)
+                context = _copy_attachment(inbox, request["context"], pending / CONTEXT, audio=False)
             with (pending / MANIFEST).open("x", encoding="utf-8") as manifest:
                 json.dump({
+                    "schema_version": 1,
+                    "endpoint_id": peer_id,
                     "request": request, "name": info.name, "size": info.size,
+                    "audio_sha256": info.sha256,
+                    "context_sha256": context.sha256 if context is not None else None,
                     "received_at_ms": time.time_ns() // 1_000_000, "peer_name": peer_name,
                 }, manifest, ensure_ascii=False)
                 manifest.flush()

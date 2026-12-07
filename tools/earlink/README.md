@@ -33,7 +33,7 @@
 }
 ```
 
-`id` 是手机持久队列中的录音 ID。`audio` 和 `context` 是 EarLink 文件流的传输 ID。桌面核对文件名、容器签名、长度和 SHA-256，保留压缩 Context 原样。录音、Context 和元数据在同一个目录提交后，才返回应用回执 `{ "id": "…", "imported": true }`。手机据此将队列任务标为完成。
+`id` 是手机持久队列中的录音 ID。`audio` 和 `context` 是 EarLink 文件流的传输 ID。桌面核对文件名、容器签名、长度和 SHA-256，保留压缩 Context 原样。录音、Context 和元数据在同一个目录提交后，才返回应用回执 `{ "id": "…", "imported": true }`。手机据此将目标桌面端的队列任务标为完成。「手机录音 → 显示原件」会打开收件目录，里面有未转码的 M4A、可选的压缩 Context 和 `recording.json`。新收件的清单记录版本、认证设备 ID、`recording.import` 参数和附件 SHA-256，较早收件仍可查看。「导出原件」将三者按原样复制到所选目录下的新文件夹。未来的 EAR 导入可以读取该目录并单独返回导入回执。
 
 重试时保留原文件名、内容和录音 ID。同一设备用新命令请求 ID 重试相同的应用参数时，会收到同一成功回执。应用拒绝返回 `{ "imported": false, "error": "…" }`，错误码为 `missing_files`、`invalid_recording`、`conflict`、`busy`、`device_removed` 或 `storage_error`。桌面在启动时清理中断的应用提交。EarLink 接收目录保留原文件及部分文件，支持回执丢失和中途断线后的重试。云端录音上传沿用 EAR 的独立路径。
 

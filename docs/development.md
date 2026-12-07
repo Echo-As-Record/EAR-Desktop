@@ -74,6 +74,6 @@ Windows x64 用 `py -3 -m venv tools/earlink/.venv` 创建环境，用 `tools\ea
 
 默认中继为 `https://relay.mythlink.cn:30000`，UDP 地址探测端口为 `30001`。构建时可通过 `EAR_DESKTOP_EARLINK_RELAY_URL` 换用其他 HTTPS 中继。自建中继沿用 SDK 的探测端口 `7842`，可用 `EAR_DESKTOP_EARLINK_RELAY_QUIC_PORT` 指定实际端口。将 `EAR_DESKTOP_EARLINK_RELAY_URL` 显式设为空值或空白可仅使用局域网，此时无需设置探测端口。使用中继的两端设备都需通过该部署的准入。
 
-手机从配对码读取中继地址和探测端口。如果之前只在局域网配过对，在手机上移除旧配对后扫描桌面生成的新码。
+桌面端在「设置 → 连接 → 中继」用开关选择是否使用中继。关闭后只使用局域网，已保存的地址和端口会在开启时恢复。客户端设置优先于构建默认值。手机从配对码读取中继地址和探测端口。如果之前只在局域网配过对，在手机上移除旧配对后扫描桌面生成的新码。
 
 打包时在对应系统上向上述虚拟环境安装 `PyInstaller==6.17.0`，然后执行 `npm run build:earlink`。macOS 预览打包和 Windows NSIS 打包会纳入对应架构已构建的辅助程序。使用者运行含该程序的桌面安装包时只需系统凭据存储。缺少辅助程序时，应用仍能使用云端浏览和原有麦克风功能，设置中会显示 EarLink 不可用。开发联调可在未打包应用启动时通过 `EAR_DESKTOP_EARLINK_HELPER` 指定测试用可执行文件的绝对路径。

@@ -11,6 +11,8 @@ export const earLinkChannels = {
   recordings: 'earlink:recordings',
   setReceivingEnabled: 'earlink:set-receiving-enabled',
   openRecording: 'earlink:open-recording',
+  revealRecording: 'earlink:reveal-recording',
+  exportRecording: 'earlink:export-recording',
   relayApproval: 'earlink:relay-approval',
   copyRelayApprovalId: 'earlink:copy-relay-approval-id',
   openRelayAdmin: 'earlink:open-relay-admin',
@@ -47,6 +49,8 @@ export interface EarLinkRelayStatus {
   quicPort: number | null
   state: 'disabled' | 'unchecked' | 'checking' | 'online' | 'approval_pending' | 'unavailable'
   checkedAtMs?: number
+  preferredUrl?: string
+  preferredQuicPort?: number
 }
 
 export interface EarLinkRecording {
@@ -68,7 +72,7 @@ export interface EarLinkBridge {
   status(): Promise<EarLinkStatus>
   retry(): Promise<EarLinkStatus>
   checkRelay(): Promise<EarLinkStatus>
-  saveRelay(url: string, quicPort: number): Promise<EarLinkStatus>
+  saveRelay(url: string, quicPort: number, enabled: boolean): Promise<EarLinkStatus>
   copyDeviceId(endpointId: string): Promise<void>
   invite(): Promise<EarLinkInvite>
   copyInvite(): Promise<void>
@@ -77,6 +81,8 @@ export interface EarLinkBridge {
   recordings(): Promise<EarLinkRecording[]>
   setReceivingEnabled(enabled: boolean): Promise<EarLinkStatus>
   openRecording(endpointId: string, id: string): Promise<void>
+  revealRecording(endpointId: string, id: string): Promise<void>
+  exportRecording(endpointId: string, id: string): Promise<boolean>
   relayApproval(): Promise<string | null>
   copyRelayApprovalId(): Promise<void>
   openRelayAdmin(): Promise<void>
