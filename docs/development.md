@@ -67,13 +67,26 @@ npm run package:mac-preview -- /path/to/output
 
 ## Windows x64 打包
 
-在 Windows x64 上执行 `npm ci`、`npm run typecheck`。用 PowerShell 设置构建所需的 `EAR_DESKTOP_API_URL` 和可选的 `EAR_DESKTOP_INGEST_URL`，再运行：
+在 Windows x64 上执行 `npm ci`、`npm run typecheck`。按需在 PowerShell 中设置 `EAR_DESKTOP_API_URL` 和兼容旧服务用的 `EAR_DESKTOP_INGEST_URL`，再运行：
 
 ```powershell
 npm run package:win
+npm run verify:win-package
 ```
 
-安装包与解包目录位于 `release/windows/`。默认生成当前用户安装的 NSIS x64 包。需要随包提供 EarLink 和 MCP 时，应先在本机分别构建两个辅助程序。麦克风录音仍依赖支持 AAC 和 M4A 的 FFmpeg。可通过 `EAR_DESKTOP_FFMPEG_PATH` 指定 `ffmpeg.exe` 绝对路径，也可以加入 PATH。Electron 自带的 `ffmpeg.dll` 不能替代它。
+`release/windows/` 下生成当前用户安装的 NSIS x64 安装包 `EAR-Desktop-Setup-<version>-x64.exe`、对应的 `.exe.sha256`、构建清单 `build-manifest.json` 和解包目录 `win-unpacked/`。验收命令检查校验和、清单、包内配置及组件；在没有安装过 EAR Desktop 的干净 Windows 环境中，可设置 `$env:EAR_ALLOW_INSTALL_TEST = '1'` 后运行 `npm run verify:win-package -- --test-install` 验证静默安装和卸载。
+
+打包参数放在 `npm run package:win --` 之后：
+
+- `--official` 要求 EarLink、MCP、HTTPS API 地址及桌面、后端、EarLink 三个仓库的 40 位小写十六进制提交记录，不强制包含 FFmpeg。
+- `--require-earlink`、`--require-mcp` 要求对应 PyInstaller 目录及可执行文件已在本机构建；`--require-ffmpeg` 要求随包提供 FFmpeg。
+- `--require-api-url` 要求配置 HTTPS API 地址，并核对构建后及包内 `app.asar` 的 API 和可选上传地址与构建环境一致。
+- `--ffmpeg <path>` 指定 `ffmpeg.exe` 的 Windows 绝对路径，也可设置 `EAR_DESKTOP_BUNDLE_FFMPEG_PATH`（空白视为未设置）；两者都未指定时检测 `release/ffmpeg/win32-x64/ffmpeg.exe`。同目录至少须放置一个 `LICENSE`、`COPYING` 或 `NOTICE` 文件（可带后缀），请选用可独立运行且支持 AAC/M4A 的版本。
+- `--skip-build` 使用已有的 `dist/`，不能与 `--official` 或 `--require-api-url` 同用。
+
+Windows 麦克风录音按 `EAR_DESKTOP_FFMPEG_PATH` → 安装包内置 `resources/ffmpeg/ffmpeg.exe` → `PATH` 查找编码器。显式设置的非空路径无效时不回退；空白视为未设置。Electron 自带的 `ffmpeg.dll` 不能替代 `ffmpeg.exe`。
+
+`.github/workflows/desktop-package.yml` 分为四个作业：`windows-smoke` 在 PR 上用固定公开后端提交和测试地址打包，验证 MCP 及静默安装、卸载；`windows-continuous` 在每次推送更新 `main`／`dev` 分支或手动触发 `workflow_dispatch` 时自动构建安装包工件 `ear-desktop-windows-x64`（分支推送若已配置 `EARLINK_READ_TOKEN` 会自动在无凭据隔离步骤纳入 EarLink，手动触发仅使用公开依赖）；`windows-official` 在受保护的 `windows-release` 环境中处理与 `package.json` 版本一致的 `v<version>` 标签，要求配置 `EAR_DESKTOP_API_URL`、40 位提交变量 `EAR_BACKEND_COMMIT` 和只读 Secret `EARLINK_READ_TOKEN`，按 `--official` 打包验收；`publish-draft-release` 校验清单、校验和与标签指向的提交后创建 Draft Release，不自动发布。持续构建和官方构建均可同时设置 `EAR_DESKTOP_FFMPEG_WIN64_URL` 与 `EAR_DESKTOP_FFMPEG_WIN64_SHA256`，在校验归档摘要及许可证文件后内置 FFmpeg。
 
 ## EarLink 开发和打包
 
@@ -93,4 +106,4 @@ Windows x64 用 `py -3 -m venv tools/earlink/.venv` 创建环境，用 `tools\ea
 
 桌面端在「设置 → 连接 → 中继」用开关选择是否使用中继。关闭后只使用局域网，已保存的地址和端口会在开启时恢复。客户端设置优先于构建默认值。手机从配对码读取中继地址和探测端口。如果之前只在局域网配过对，在手机上移除旧配对后扫描桌面生成的新码。
 
-打包时在对应系统上向上述虚拟环境安装 `PyInstaller==6.17.0`，然后执行 `npm run build:earlink`。macOS 预览打包和 Windows NSIS 打包会纳入对应架构已构建的辅助程序。使用者运行含该程序的桌面安装包时只需系统凭据存储。缺少辅助程序时，应用仍能使用云端浏览和原有麦克风功能，设置中会显示 EarLink 不可用。开发联调可在未打包应用启动时通过 `EAR_DESKTOP_EARLINK_HELPER` 指定测试用可执行文件的绝对路径。
+打包时在对应系统上向上述虚拟环境安装 `PyInstaller==6.17.0`，然后执行 `npm run build:earlink`。macOS 预览打包和 Windows NSIS 打包会纳入对应架构已构建的辅助程序。使用者运行含该程序的桌面安装包时只需系统凭据存储。未打包 `earlink-desktop` 时，云端浏览和本机麦克风录音不受影响（Windows 录音仍需 FFmpeg），但 EarLink 手机录音接收和 EarLink 云端发送均不可用。开发联调可在未打包应用启动时通过 `EAR_DESKTOP_EARLINK_HELPER` 指定测试用可执行文件的绝对路径。
