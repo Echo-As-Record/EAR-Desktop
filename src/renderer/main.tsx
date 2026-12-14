@@ -1,4 +1,5 @@
 import { McpSettings } from './mcp-settings.js'
+import { NetworkSettingsPanel } from './network-settings.js'
 import { Originals } from './originals.js'
 import { CloudControls } from './cloud-controls.js'
 import { SpeakerLabel } from './speaker-label.js'
@@ -6,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, NetworkSettings, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -300,17 +301,27 @@ function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
   </div>
 }
 
-function Settings({ configured, identity }: {
+function Settings({ configured, identity, network }: {
   configured: boolean | null
   identity: Identity | null
+  network: NetworkSettings | null
 }) {
+  const mode = network && {
+    earlink: '仅 EarLink / 本机模式',
+    ssh: 'SSH 本机隧道',
+    domain: 'HTTPS 域名 / 公网地址',
+  }[network.mode]
+
   return <div className="settings-page">
     <section className="settings-group" aria-labelledby="cloud-settings">
       <h3 id="cloud-settings">云端与存储</h3>
       <dl className="settings-list">
         <div><dt>EAR 云端</dt><dd>
-          {offlinePreview ? '未连接云端' : identity ? '已连接'
-            : configured === null ? '正在检查…' : configured ? '未连接' : '尚未配置'}
+          <span>{offlinePreview ? '未连接云端' : identity ? '已连接'
+            : configured === null ? '正在检查…' : configured ? '未连接'
+              : network?.mode === 'earlink' ? '不连接云端' : '尚未配置'}</span>
+          {mode && <span>· {mode}</span>}
+          {network?.activeOrigin && <code>{network.activeOrigin}</code>}
         </dd></div>
         <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : '录音保存在本机'}</dd></div>
       </dl>
@@ -320,10 +331,11 @@ function Settings({ configured, identity }: {
 
 function App() {
   const [configured, setConfigured] = useState<boolean | null>(null)
-  useEffect(() => {
-    if (offlinePreview) return
-    void window.ear.configured().then(setConfigured, () => setConfigured(false))
-  }, [])
+  const [network, setNetwork] = useState<NetworkSettings | null>(null)
+  const [networkRequest, setNetworkRequest] = useState(0)
+  const previousActiveOrigin = useRef<string | null | undefined>(undefined)
+  const latestNetworkRevision = useRef(0)
+  const connectGeneration = useRef(0)
   const [token, setToken] = useState('')
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
@@ -404,8 +416,49 @@ function App() {
   const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
   const [catalogRevision, refreshCatalog] = useState(0)
-  const admin = useModuleAdmin(!offlinePreview, identity)
+  const admin = useModuleAdmin(!offlinePreview, identity, network?.activeOrigin ?? null)
   const resetAdmin = admin.reset
+
+  const applyNetworkSettings = useCallback((next: NetworkSettings) => {
+    if (next.revision < latestNetworkRevision.current) return
+    latestNetworkRevision.current = next.revision
+    const previous = previousActiveOrigin.current
+    previousActiveOrigin.current = next.activeOrigin
+    setNetwork(next)
+    setConfigured(next.activeOrigin !== null)
+
+    if (previous === next.activeOrigin ||
+        (previous === undefined && connectGeneration.current === 0)) return
+
+    connectGeneration.current += 1
+    setToken('')
+    setIdentity(null)
+    setReceipt(null)
+    setUploadToken('')
+    setError(null)
+    setConnecting(false)
+    setPage(current => current === 'originals' || current.startsWith('module:') ? 'summary' : current)
+    resetAdmin()
+    refreshCatalog(n => n + 1)
+  }, [resetAdmin])
+
+  useEffect(() => {
+    if (offlinePreview) return
+    let live = true
+    const unsubscribe = window.ear.onNetworkChanged(applyNetworkSettings)
+
+    void window.ear.networkSettings().then(next => {
+      if (live) applyNetworkSettings(next)
+    }, () => {
+      // Fail closed if the authoritative origin snapshot cannot be read.
+      if (live && latestNetworkRevision.current === 0) setConfigured(false)
+    })
+
+    return () => {
+      live = false
+      unsubscribe()
+    }
+  }, [applyNetworkSettings, networkRequest])
 
   useEffect(() => {
     if (offlinePreview || configured === null) return
@@ -438,9 +491,17 @@ function App() {
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    const targetOrigin = network?.activeOrigin ?? null
+    if (!targetOrigin) {
+      setError('unconfigured')
+      return
+    }
+    const generation = ++connectGeneration.current
     setError(null)
     setConnecting(true)
-    const result = await read(window.ear.connect(token))
+    const result = await read(window.ear.connect(token, targetOrigin))
+    if (generation !== connectGeneration.current) return
+
     if (result.ok) {
       setToken('')
       setRuntime('checking')
@@ -492,6 +553,12 @@ function App() {
   function openSettings() {
     setSettingsSection('general')
     setPage('settings')
+  }
+
+  function openNetworkSettings() {
+    setSettingsSection('general')
+    setPage('settings')
+    requestAnimationFrame(() => document.getElementById('network-settings-heading')?.focus())
   }
 
   function openConnections() {
@@ -605,17 +672,35 @@ function App() {
           {runtime === 'uninitialized' && <button className="primary" onClick={() => checkRuntime(true)}>初始化个人空间</button>}
           {runtime !== 'checking' && <button onClick={() => checkRuntime(false)}>重新检查</button>}
         </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
-          <h2>登录 EAR</h2>
-          {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
-          {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
-          {configured && <form onSubmit={event => void connect(event)}>
-            <label htmlFor="token">账号令牌</label>
-            <input id="token" type="password" required autoComplete="off" spellCheck={false}
-              value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
-            <p className="muted">关闭窗口后需要重新输入令牌。</p>
-            {error && <p className="error" role="alert">{message[error]}</p>}
-            <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
-          </form>}
+          {configured === false && network?.mode === 'earlink' ? <>
+            <h2>当前为 EarLink / 本机模式</h2>
+            <p className="muted">本机录音与手机 EarLink 互联默认已开启。如需使用令牌登录云端查看转写、分析笔记与应用，请在网络设置中切换为 SSH 本机隧道或 HTTPS 域名。</p>
+            <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>配置网络与云端连接</button><button type="button" onClick={openConnections}>管理 EarLink 设备</button></div>
+          </> : <>
+            <h2>登录 EAR</h2>
+            {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
+            {configured === false && <>
+              <p className="error" role="alert">{network === null ? '暂时无法读取本机网络设置，为保护账号令牌已暂停登录。' : message.unconfigured}</p>
+              {network === null && <button type="button" onClick={() => {
+                setConfigured(null)
+                setNetworkRequest(n => n + 1)
+              }}>重新检查</button>}
+            </>}
+            {configured && network?.activeOrigin && <div className="connection-target">
+              <span>
+                {network.mode === 'ssh' ? 'SSH 本机隧道' : 'HTTPS 域名'} · {network.activeOrigin}
+              </span>
+              <button type="button" onClick={openNetworkSettings}>网络设置</button>
+            </div>}
+            {configured && network?.activeOrigin && <form onSubmit={event => void connect(event)}>
+              <label htmlFor="token">账号令牌</label>
+              <input id="token" type="password" required autoComplete="off" spellCheck={false}
+                value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
+              <p className="muted">关闭窗口后需要重新输入令牌。</p>
+              {error && <p className="error" role="alert">{message[error]}</p>}
+              <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
+            </form>}
+          </>}
         </section>}
       </div>
       {identity && !offlinePreview && page === 'originals' && <div className="app-page">
@@ -670,13 +755,15 @@ function App() {
         <div hidden={viewingConnections || viewingMcp}>
           <div className="settings-page module-settings-page">
             <h2 className="page-title">设置</h2>
+            <NetworkSettingsPanel settings={network} signedIn={!!identity} offline={offlinePreview}
+              onSaved={applyNetworkSettings} onOpenEarLink={openConnections} />
             {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
               <CloudControls key={identity.subject} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
             <ModuleSettingsPanel key={identity?.subject ?? 'signed-out'} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
               uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
               onCapture={() => openCapture('microphone')} />
           </div>
-          <Settings configured={configured} identity={identity} />
+          <Settings configured={configured} identity={identity} network={network} />
         </div>
       </div>
     </div>

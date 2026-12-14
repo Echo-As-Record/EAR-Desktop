@@ -109,7 +109,7 @@ export class Recordings {
 
   constructor(
     private readonly root: string,
-    private readonly ingestOrigin: string | null,
+    private ingestOrigin: string | null,
     private readonly request: typeof fetch = fetch,
   ) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -121,6 +121,8 @@ export class Recordings {
     }
     this.deviceId = readFileSync(identity, 'utf8')
   }
+
+  setIngestOrigin(origin: string | null): void { this.ingestOrigin = origin }
 
   private path(id: string, name: string): string { return join(this.root, id, name) }
 

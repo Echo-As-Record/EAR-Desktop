@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { EarBridge } from '../shared/ear.js'
+import type { EarBridge, NetworkSettings } from '../shared/ear.js'
 import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
@@ -22,7 +22,15 @@ const ear: EarBridge = {
   saveControl: (scope, id, change) => ipcRenderer.invoke('cloud:save', scope, id, change),
   runtime: initialize => ipcRenderer.invoke('ear:runtime', initialize),
   configured: () => ipcRenderer.invoke('ear:configured'),
-  connect: token => ipcRenderer.invoke('ear:connect', token),
+  networkSettings: () => ipcRenderer.invoke('ear:network-settings'),
+  saveNetworkSettings: settings => ipcRenderer.invoke('ear:save-network-settings', settings),
+  onNetworkChanged: listener => {
+    const channel = 'ear:network-changed'
+    const notify = (_event: Electron.IpcRendererEvent, settings: NetworkSettings) => listener(settings)
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+  connect: (token, expectedOrigin) => ipcRenderer.invoke('ear:connect', token, expectedOrigin),
   disconnect: () => ipcRenderer.invoke('ear:disconnect'),
   onSessionExpired: listener => {
     const channel = 'ear:session-expired'
@@ -43,7 +51,7 @@ contextBridge.exposeInMainWorld('ear', ear)
 
 const modules: ModuleBridge = {
   views: () => ipcRenderer.invoke('modules:views'),
-  adminConnect: token => ipcRenderer.invoke('modules:admin-connect', token),
+  adminConnect: (token, expectedOrigin) => ipcRenderer.invoke('modules:admin-connect', token, expectedOrigin),
   adminDisconnect: () => ipcRenderer.invoke('modules:admin-disconnect'),
   onAdminExpired: listener => {
     const channel = 'modules:admin-expired'

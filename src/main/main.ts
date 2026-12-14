@@ -20,6 +20,7 @@ import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { EarLinkService, earLinkCommand, earLinkRelayAdmin, relaySettingsArgs } from './earlink.js'
 import { ModuleView } from './module-view.js'
+import { NetworkSettingsStore } from './network-settings.js'
 import { previewApps } from '../shared/preview-apps.js'
 
 // Keep one writer for recording metadata and upload attempts per profile.
@@ -59,6 +60,16 @@ function readCloudOrigin(key: string): string | null {
 
 const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
+let networkStore: NetworkSettingsStore | undefined
+
+function networkSettingsStore(): NetworkSettingsStore {
+  return networkStore ??= new NetworkSettingsStore(join(app.getPath('userData'), 'network-settings.json'), cloudOrigin)
+}
+
+function effectiveIngestOrigin(activeOrigin: string | null): string | null {
+  return activeOrigin !== null && activeOrigin === cloudOrigin ? ingestOrigin : null
+}
+
 let recordings: Recordings | undefined
 let earLink: EarLinkService | undefined
 let meetings: Meetings | undefined
@@ -157,7 +168,10 @@ function earLinkRelayArgs(root: string): { active: string[]; preferred?: string[
 
 function recordingStore(event: IpcMainInvokeEvent): Recordings {
   sessionFor(event)
-  return recordings ??= new Recordings(join(app.getPath('userData'), 'recordings'), ingestOrigin)
+  return recordings ??= new Recordings(
+    join(app.getPath('userData'), 'recordings'),
+    effectiveIngestOrigin(networkSettingsStore().current().activeOrigin),
+  )
 }
 
 function windowSession(event: IpcMainInvokeEvent) {
@@ -204,14 +218,55 @@ ipcMain.handle('mcp:copy', (event, client: unknown) => {
 ipcMain.handle('mcp:check', event => sessionFor(event).checkMcp(mcpPath()))
 
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
-ipcMain.handle(channels.connect, async (event, token: unknown) => {
+ipcMain.handle(channels.networkSettings, event => {
+  windowSession(event)
+  return networkSettingsStore().current()
+})
+ipcMain.handle(channels.saveNetworkSettings, (event, input: unknown) => {
+  windowSession(event)
+  const store = networkSettingsStore()
+  const previous = store.current()
+  const result = store.save(input)
+  if (!result.ok) return result
+
+  const next = result.value
+  if (next.mode === previous.mode && next.sshUrl === previous.sshUrl &&
+      next.domainUrl === previous.domainUrl && next.corrupted === previous.corrupted) return result
+
+  const originChanged = next.activeOrigin !== previous.activeOrigin
+  if (originChanged) {
+    const nextOrigin = next.activeOrigin
+    recordings?.setIngestOrigin(effectiveIngestOrigin(nextOrigin))
+    for (const [id, entry] of sessions) {
+      stopTransfers(id)
+      entry.view.setOrigin(nextOrigin)
+      entry.business.setOrigin(nextOrigin)
+      entry.admin.setOrigin(nextOrigin)
+    }
+  }
+
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
+    const contents = window.webContents
+    if (contents.isDestroyed() || !sessions.has(contents.id)) continue
+    contents.send(channels.networkChanged, next)
+  }
+  return result
+})
+ipcMain.handle(channels.connect, async (event, token: unknown, expectedOrigin: unknown) => {
   const { business, admin, view } = windowSession(event)
+  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin) {
+    return { ok: false, error: business.origin ? 'conflict' : 'unconfigured' }
+  }
   view.clear()
   admin.disconnect()
   const id = event.sender.id
   stopTransfers(id)
-  const result = await business.connect(token, 'account')
-  if (result.ok && business.account === result.value.subject && !event.sender.isDestroyed()) {
+  const connection = business.connect(token, 'account')
+  const expectedGen = business.generation
+  const result = await connection
+  if (result.ok && business.generation === expectedGen &&
+      business.account === result.value.subject && !event.sender.isDestroyed()) {
     const command = earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged)
     if (command) {
       try {
@@ -266,8 +321,11 @@ ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
-ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown) => {
+ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown, expectedOrigin: unknown) => {
   const { admin } = windowSession(event)
+  if (typeof expectedOrigin !== 'string' || !admin.origin || admin.origin !== expectedOrigin) {
+    return { ok: false, error: admin.origin ? 'conflict' : 'unconfigured' }
+  }
   return admin.connect(token, 'admin')
 })
 ipcMain.handle(moduleChannels.adminDisconnect, event => {
@@ -517,11 +575,12 @@ function openWindow(): void {
     contents.once('destroyed', () => previewViews.delete(contentsId))
   } else {
     const contentsId = contents.id
-    const view = new ModuleView(window, cloudOrigin)
-    const admin = new EarSession(cloudOrigin, fetch, () => {
+    const origin = networkSettingsStore().current().activeOrigin
+    const view = new ModuleView(window, origin)
+    const admin = new EarSession(origin, fetch, () => {
       if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
     })
-    const business = new EarSession(cloudOrigin, fetch, () => {
+    const business = new EarSession(origin, fetch, () => {
       stopTransfers(contentsId)
       view.clear()
       admin.disconnect()

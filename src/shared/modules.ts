@@ -54,7 +54,7 @@ export const moduleChannels = {
 
 export interface ModuleBridge {
   views(): Promise<Result<CloudModule[]>>
-  adminConnect(token: string): Promise<Result<Identity>>
+  adminConnect(token: string, expectedOrigin: string): Promise<Result<Identity>>
   adminDisconnect(): Promise<void>
   onAdminExpired(listener: () => void): () => void
   settings(): Promise<Result<ModuleRevision[]>>

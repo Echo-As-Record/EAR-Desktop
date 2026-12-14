@@ -24,7 +24,7 @@
     "preview:win-https": "node scripts/windows-https-preview.mjs",
     "package:win": "node scripts/package-windows.mjs",
     "verify:win-package": "node scripts/verify-windows-package.mjs",
-    "test": "node --test scripts/mcp.test.mjs scripts/cloud-features.test.mjs scripts/cloud-sync.test.mjs scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs scripts/package-windows.test.mjs",
+    "test": "node --test scripts/mcp.test.mjs scripts/cloud-features.test.mjs scripts/cloud-sync.test.mjs scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs scripts/package-windows.test.mjs scripts/network-settings.test.mjs",
     "test:https": "node scripts/windows-https-preview.mjs --check",
     "test:win-recording": "node --test scripts/windows-recording.test.mjs"
   },

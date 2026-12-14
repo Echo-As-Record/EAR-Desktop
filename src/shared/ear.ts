@@ -2,6 +2,26 @@ import type { McpBridge } from './mcp.js'
 import type { CloudBridge } from './cloud.js'
 import type { RecordingNoteProgress } from './recording-note.js'
 
+export type NetworkMode = 'earlink' | 'ssh' | 'domain'
+
+export interface NetworkSettings {
+  revision: number
+  mode: NetworkMode
+  sshUrl: string
+  domainUrl: string
+  activeOrigin: string | null
+  defaultMode: NetworkMode
+  bakedOrigin: string | null
+  corrupted?: boolean
+}
+
+export interface NetworkUpdate {
+  mode: NetworkMode
+  sshUrl?: string
+  domainUrl?: string
+  reset?: boolean
+}
+
 export type RecordKind = 'transcript_segment' | 'artifact'
 
 export interface DayRange {
@@ -71,6 +91,9 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 export const channels = {
   runtime: 'ear:runtime',
   configured: 'ear:configured',
+  networkSettings: 'ear:network-settings',
+  saveNetworkSettings: 'ear:save-network-settings',
+  networkChanged: 'ear:network-changed',
   uploadProgress: 'ear:upload-progress',
   readAutomaticNote: 'ear:read-automatic-note',
   noteCitation: 'ear:note-citation',
@@ -86,11 +109,14 @@ export const channels = {
 export interface EarBridge extends CloudBridge, McpBridge {
   runtime(initialize: boolean): Promise<Result<RuntimeState>>
   configured(): Promise<boolean>
+  networkSettings(): Promise<NetworkSettings>
+  saveNetworkSettings(settings: NetworkUpdate): Promise<Result<NetworkSettings>>
+  onNetworkChanged(listener: (settings: NetworkSettings) => void): () => void
   uploadProgress(id: string): Promise<Result<UploadProgress>>
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
   noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
-  connect(token: string): Promise<Result<Identity>>
+  connect(token: string, expectedOrigin: string): Promise<Result<Identity>>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void
   records(kind: RecordKind, cursor: string | null, day: DayRange): Promise<Result<EarPage>>
