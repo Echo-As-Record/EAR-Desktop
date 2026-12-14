@@ -1,3 +1,5 @@
+import type { McpBridge } from './mcp.js'
+import type { CloudBridge } from './cloud.js'
 import type { RecordingNoteProgress } from './recording-note.js'
 
 export type RecordKind = 'transcript_segment' | 'artifact'
@@ -16,6 +18,8 @@ export interface WeekCoverage {
   timeline: CoverageTrack
   activity: CoverageTrack
 }
+
+export type RuntimeState = 'unavailable' | 'standby' | 'uninitialized' | 'pending' | 'ready' | 'blocked' | 'unsupported'
 
 export interface Identity {
   subject: string
@@ -65,6 +69,7 @@ export type Failure = 'invalid_token' | 'unconfigured' | 'unauthorized' | 'forbi
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
 export const channels = {
+  runtime: 'ear:runtime',
   configured: 'ear:configured',
   uploadProgress: 'ear:upload-progress',
   readAutomaticNote: 'ear:read-automatic-note',
@@ -78,7 +83,8 @@ export const channels = {
   transcript: 'ear:transcript',
 } as const
 
-export interface EarBridge {
+export interface EarBridge extends CloudBridge, McpBridge {
+  runtime(initialize: boolean): Promise<Result<RuntimeState>>
   configured(): Promise<boolean>
   uploadProgress(id: string): Promise<Result<UploadProgress>>
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>

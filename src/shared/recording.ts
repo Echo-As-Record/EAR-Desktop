@@ -1,6 +1,9 @@
 export const sampleRate = 16_000
 export const maxSamples = sampleRate * 30 * 60
 export const recordingChannels = {
+  cloudStatus: 'recording:cloud-status',
+  cloudPair: 'recording:cloud-pair',
+  cloudSend: 'recording:cloud-send',
   list: 'recording:list',
   importM4a: 'recording:import-m4a',
   start: 'recording:start',
@@ -28,7 +31,20 @@ export interface RecordingList {
   items: LocalRecording[]
 }
 
+export type TransferState = 'queued' | 'retry' | 'blocked' | 'accepted' | 'dispatched' | 'rejected'
+export interface CloudState {
+  unreadable?: boolean
+  paired: boolean
+  pairing: boolean
+  revoked: boolean
+  sending?: string
+  tasks: { id: string; state: TransferState; receipt?: string }[]
+}
+
 export interface RecordingBridge {
+  cloudStatus(): Promise<CloudState | null>
+  cloudPair(): Promise<void>
+  cloudSend(id: string): Promise<void>
   list(): Promise<RecordingList>
   importM4a(): Promise<boolean>
   start(): Promise<void>

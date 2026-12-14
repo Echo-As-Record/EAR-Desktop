@@ -1,6 +1,6 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import workletUrl from './recording-worklet.js?url&no-inline'
-import { maxSamples, sampleRate, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
+import { maxSamples, sampleRate, type CloudState, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
 import { CaptureBack } from './capture-overview.js'
 import { Icon } from './icon.js'
 import { RecordingNote } from './recording-note.js'
@@ -132,8 +132,9 @@ export interface MicrophoneStatus {
 }
 export interface MicrophoneControl { toggle(): void }
 
-export function RecordingPanel({ visible, observe, control, onStatus, onOverview, uploadToken, onUploadToken, subject }: {
+export function RecordingPanel({ onOriginal, visible, observe, control, onStatus, onOverview, uploadToken, onUploadToken, subject }: {
   visible: boolean
+  onOriginal: (id: string) => void
   observe: boolean
   control: Ref<MicrophoneControl>
   onStatus: (status: MicrophoneStatus) => void
@@ -142,6 +143,45 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
   onUploadToken: (token: string) => void
   subject: string | null
 }) {
+  const [cloud, setCloud] = useState<CloudState | null | undefined>()
+  const [cloudError, setCloudError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const generation = useRef(0)
+  useEffect(() => {
+    const current = ++generation.current
+    setCloud(undefined)
+    setCloudError('')
+    setBusy(false)
+    if (!visible || !subject || offlinePreview) return
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      const state = await window.earRecording.cloudStatus().catch(() => null)
+      if (current !== generation.current) return
+      setCloud(state)
+      timer = setTimeout(refresh, 2000)
+    }
+    void refresh()
+    return () => { generation.current++; clearTimeout(timer) }
+  }, [subject, visible])
+
+  async function transfer(id?: string) {
+    const current = generation.current
+    setBusy(true)
+    setCloudError('')
+    try {
+      if (id) await window.earRecording.cloudSend(id)
+      else await window.earRecording.cloudPair()
+      const state = await window.earRecording.cloudStatus()
+      if (current === generation.current) setCloud(state)
+    } catch (error) {
+      if (current === generation.current) setCloudError(detail(error, '无法连接 EarLink，请检查网络和本机录音后重试。'))
+    } finally {
+      if (current === generation.current) setBusy(false)
+    }
+  }
+  const tasks = new Map(cloud?.tasks.map(task => [task.id, task]))
+  const labels = { queued: '等待发送', retry: '连接中断，将自动重试', blocked: '发送受阻，请核对文件与权限',
+    accepted: '云端已收件', dispatched: '云端已分发', rejected: '云端已拒收' }
   const [followed, setFollowed] = useState<string | null>(null)
   useEffect(() => { setFollowed(null) }, [subject])
   const [list, setList] = useState<RecordingList | null>(null)
@@ -300,17 +340,34 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
         {!offlinePreview && <button type="button" disabled={importing} onClick={() => void importM4a()}>
           {importing ? '正在导入…' : '导入 M4A'}
         </button>}
+        {!offlinePreview && <section className="cloud-transfer">
+          <strong>EarLink · 云端传输</strong>
+          {!subject ? <p>登录账号后即可配对并发送本机录音。</p>
+            : cloud?.unreadable ? <p role="alert">本机云端队列读取失败，已暂停上传。请检查存储并重新登录。</p>
+            : cloud === null ? <p>无法打开传输队列，请检查 EarLink 安装和本机存储。</p>
+            : cloud && <>
+              <p>{cloud.revoked ? '设备授权失效，传输已暂停。' : cloud.paired
+                ? '已配对。仅发送你选择的录音，断线后自动补传。收件后仍需等待云端处理。'
+                : '将这台电脑配对到当前账号。配对不会自动发送录音。'}</p>
+              <button disabled={busy || cloud.pairing || !!cloud.sending} onClick={() => void transfer()}>
+                {cloud.pairing ? '正在配对…' : cloud.paired ? '更新配对' : '配对这台电脑'}
+              </button>
+            </>}
+          {cloudError && <p role="alert" className="error">{cloudError}</p>}
+        </section>}
         {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
           : list.uploadConfigured ? <div className="recording-auth">
-          <label htmlFor="upload-token">上传令牌</label>
+          <strong>旧版 HTTPS</strong><label htmlFor="upload-token">上传令牌</label>
           <input id="upload-token" type="password" value={uploadToken} autoComplete="off" spellCheck={false}
             onChange={event => onUploadToken(event.target.value)} />
           <details><summary>本机设备 ID</summary><code>{list.deviceId}</code></details>
-        </div> : <p className="muted recording-message">尚未配置上传服务，录音会保存在本机。</p>}
+        </div> : null}
         <h3 className="recent-recordings">最近录音</h3>
         {list.items.length === 0 && <p className="muted recording-message">暂无本机录音。</p>}
         {list.items.length > 0 && <ul className="recording-list">
-          {list.items.map(item => <li key={item.id}>
+          {list.items.map(item => {
+            const task = tasks.get(item.id)
+            return <li key={item.id}>
             <div>
               {item.filename && <div className="recording-filename">{item.filename}</div>}
               {item.timeSource === 'embedded' && '封装时间：'}
@@ -328,15 +385,23 @@ export function RecordingPanel({ visible, observe, control, onStatus, onOverview
               </details>}
               {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed !== item.id &&
                 <button type="button" onClick={() => setFollowed(item.id)}>查看处理进度</button>}
-              {item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
-                disabled={uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
+              {task && <span role="status">{cloud?.sending === item.id ? '正在发送…' : labels[task.state]}</span>}
+              {task?.receipt && task.state !== 'rejected' &&
+                <button onClick={() => onOriginal(task.receipt!)}>查看原件与进度</button>}
+              {task?.receipt && <details><summary>云端收件回执</summary><code>{task.receipt}</code></details>}
+              {item.state === 'saved' && cloud?.paired && (!task || task.state === 'blocked') &&
+                <button className="primary" disabled={busy || !!uploading} onClick={() => void transfer(item.id)}>
+                  {task ? '重新发送' : '发送到云端'}
+                </button>}
+              {!cloud?.unreadable && !task && item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
+                disabled={busy || (!!subject && cloud === undefined && !offlinePreview) || uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
               </button>}
             </div>
             {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed === item.id &&
               <RecordingNote key={JSON.stringify([subject, item.recordId])} receipt={item.recordId}
                 visible={visible} close={() => setFollowed(null)} />}
-          </li>)}
+          </li>})}
         </ul>}
       </>}
     </div>

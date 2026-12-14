@@ -13,6 +13,8 @@ import { Meetings } from './meetings.js'
 import { MeetingMonitor } from './meeting-monitor.js'
 import { probeMeeting, requestMeetingProbePermission } from './meeting-probe.js'
 import { MeetingPrompt } from './meeting-prompt.js'
+import { configuration as mcpConfiguration, executablePath as mcpExecutable } from './mcp.js'
+import { CloudSync, cloudHelper } from './cloud-sync.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
@@ -25,6 +27,14 @@ if (!app.requestSingleInstanceLock()) app.exit(0)
 
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
+const transfers = new Map<number, CloudSync>()
+const failedQueues = new Set<number>()
+function stopTransfers(id: number) {
+  failedQueues.delete(id)
+  transfers.get(id)?.close()
+  transfers.delete(id)
+}
+
 const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
 const previewViews = new Map<number, ModuleView>()
 const initialPreview = previewApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
@@ -181,10 +191,65 @@ function relayApprovalId(event: IpcMainInvokeEvent): string {
   return endpointId
 }
 
+function mcpPath() {
+  return mcpExecutable(process.resourcesPath, app.getAppPath(), app.isPackaged)
+}
+ipcMain.handle('mcp:config', event => mcpConfiguration(mcpPath(), sessionFor(event).origin))
+ipcMain.handle('mcp:copy', (event, client: unknown) => {
+  const config = mcpConfiguration(mcpPath(), sessionFor(event).origin)
+  if (!config || (client !== 'codex' && client !== 'claude')) return false
+  clipboard.writeText(config[client])
+  return true
+})
+ipcMain.handle('mcp:check', event => sessionFor(event).checkMcp(mcpPath()))
+
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
-ipcMain.handle(channels.connect, (event, token: unknown) => sessionFor(event).connect(token))
+ipcMain.handle(channels.connect, async (event, token: unknown) => {
+  const { business, admin, view } = windowSession(event)
+  view.clear()
+  admin.disconnect()
+  const id = event.sender.id
+  stopTransfers(id)
+  const result = await business.connect(token, 'account')
+  if (result.ok && business.account === result.value.subject && !event.sender.isDestroyed()) {
+    const command = earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged)
+    if (command) {
+      try {
+        transfers.set(id, new CloudSync(join(app.getPath('userData'), 'cloud-sync'), business,
+          recordingStore(event), cloudHelper(command)))
+      } catch { failedQueues.add(id) }
+    }
+  }
+  return result
+})
+ipcMain.handle('cloud:originals', (event, filter, before) => sessionFor(event).originals(filter, before))
+ipcMain.handle('cloud:original', (event, id) => sessionFor(event).original(id))
+ipcMain.handle('cloud:progress', (event, id) => sessionFor(event).progress(id))
+ipcMain.handle('cloud:lines', (event, id, part, cursor) => sessionFor(event).lines(id, part, cursor))
+ipcMain.handle('cloud:audio', (event, id) => sessionFor(event).audio(id))
+ipcMain.handle('cloud:controls', (event, scope) => sessionFor(event).controls(scope))
+ipcMain.handle('cloud:control', (event, scope, id) => sessionFor(event).control(scope, id))
+ipcMain.handle('cloud:save', (event, scope, id, change) => sessionFor(event).saveControl(scope, id, change))
+ipcMain.handle('cloud:export', (event, id) => sessionFor(event).exportOriginal(id, async item => {
+  const extension = item.mediaType === 'audio/mp4' ? '.m4a' : item.mediaType === 'audio/wav' ? '.wav'
+    : item.kind === 'recording_context' ? '.jsonl.gz' : '.bin'
+  const choice = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender)!, {
+    title: '另存云端原件（请选择新文件）', defaultPath: item.id + extension,
+  })
+  return choice.canceled ? undefined : choice.filePath
+}))
+ipcMain.handle('cloud:delete', (event, id) => sessionFor(event).deleteOriginal(id, async item => {
+  const choice = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender)!, {
+    type: 'warning', buttons: ['取消', '删除云端原件'], cancelId: 0, defaultId: 0,
+    message: '永久删除这份云端原件？',
+    detail: [item.captured, item.source, item.id, '已发布的记录和本机文件将保留。重复上传同一份材料无法恢复原件。'].join('\n'),
+  })
+  return choice.response === 1
+}))
+ipcMain.handle(channels.runtime, (event, initialize: unknown) => sessionFor(event).runtime(initialize === true))
 ipcMain.handle(channels.disconnect, event => {
   const { business, admin, view } = windowSession(event)
+  stopTransfers(event.sender.id)
   view.clear()
   business.disconnect()
   admin.disconnect()
@@ -209,10 +274,14 @@ ipcMain.handle(moduleChannels.adminDisconnect, event => {
   const { admin } = windowSession(event)
   admin.disconnect()
 })
-ipcMain.handle(moduleChannels.settings, event => windowSession(event).admin.settings())
-ipcMain.handle(moduleChannels.detail, (event, id: unknown) => windowSession(event).admin.moduleSetting(id))
+function managementFor(event: IpcMainInvokeEvent) {
+  const { business, admin } = windowSession(event)
+  return business.isAdmin ? business : admin
+}
+ipcMain.handle(moduleChannels.settings, event => managementFor(event).settings())
+ipcMain.handle(moduleChannels.detail, (event, id: unknown) => managementFor(event).moduleSetting(id))
 ipcMain.handle(moduleChannels.save, (event, id: unknown, revision: unknown, values: unknown) =>
-  windowSession(event).admin.saveSetting(id, revision, values))
+  managementFor(event).saveSetting(id, revision, values))
 ipcMain.handle(moduleChannels.showView, (event, id: unknown, bounds: unknown) => {
   if (offlinePreview) {
     const view = moduleViewFor(event)
@@ -224,11 +293,27 @@ ipcMain.handle(moduleChannels.showView, (event, id: unknown, bounds: unknown) =>
   const { business, view } = windowSession(event)
   if (typeof id !== 'string') return false
   const path = business.moduleView(id)
-  return path ? view.show(path, bounds) : false
+  return path ? view.show(path, bounds, business.viewAuthorization()) : false
 })
 ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => moduleViewFor(event).resize(bounds))
 ipcMain.handle(moduleChannels.closeView, event => moduleViewFor(event).close())
 
+function transferFor(event: IpcMainInvokeEvent) {
+  sessionFor(event)
+  const transfer = transfers.get(event.sender.id)
+  if (!transfer) throw new Error('请先登录并确认 EarLink 已安装。')
+  return transfer
+}
+ipcMain.handle(recordingChannels.cloudStatus, event => {
+  sessionFor(event)
+  if (failedQueues.has(event.sender.id)) return { unreadable: true, paired: false, pairing: false, revoked: false, tasks: [] }
+  return transfers.get(event.sender.id)?.status() ?? null
+})
+ipcMain.handle(recordingChannels.cloudPair, event => transferFor(event).pair())
+ipcMain.handle(recordingChannels.cloudSend, (event, id: unknown) => {
+  if (typeof id !== 'string') throw new Error('录音编号无效。')
+  return transferFor(event).enqueue(id)
+})
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 let selectingRecording = false
 ipcMain.handle(recordingChannels.importM4a, async event => {
@@ -252,7 +337,14 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
 ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
-ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => recordingStore(event).upload(id, token))
+ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => {
+  const store = recordingStore(event)
+  if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端队列，已暂停上传。')
+  if (typeof id === 'string' && transfers.get(event.sender.id)?.has(id)) {
+    throw new Error('这段录音已加入云端传输队列。')
+  }
+  return store.upload(id, token)
+})
 
 ipcMain.handle(meetingChannels.list, event => {
   sessionFor(event)
@@ -430,15 +522,30 @@ function openWindow(): void {
       if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
     })
     const business = new EarSession(cloudOrigin, fetch, () => {
+      stopTransfers(contentsId)
       view.clear()
       admin.disconnect()
       if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
     })
     sessions.set(contentsId, { business, admin, view })
-    window.on('close', () => view.clear())
+    function clearWindowAccount() {
+      stopTransfers(contentsId)
+      business.disconnect()
+      admin.disconnect()
+      view.clear()
+    }
+    window.on('close', clearWindowAccount)
+    // A new document starts with an empty React session. Revoke the old
+    // document's capabilities before it can hand them to the new renderer.
+    contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+      if (!isMainFrame || isSameDocument) return
+      clearWindowAccount()
+      void recordings?.finish(contentsId).catch(() => {})
+    })
     contents.on('did-start-loading', () => { meetingPrompt?.close(window) })
     contents.on('did-finish-load', () => { meetingMonitor?.start() })
     contents.once('destroyed', () => {
+      stopTransfers(contentsId)
       business.disconnect()
       admin.disconnect()
       sessions.delete(contentsId)
@@ -451,6 +558,8 @@ function openWindow(): void {
       void desktopActivity?.stop().catch(() => {})
     })
     contents.on('render-process-gone', () => {
+      clearWindowAccount()
+      void recordings?.finish(contentsId).catch(() => {})
       meetingSelections.delete(contentsId)
       automaticMeetingGrants.delete(contentsId)
       meetingPrompt?.close(window)

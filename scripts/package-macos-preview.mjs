@@ -33,6 +33,10 @@ try {
   const helpers = join(app, 'Contents', 'Helpers')
   mkdirSync(helpers, { recursive: true })
   renameSync(join(source, 'dist/main/ear-meeting-probe'), join(helpers, 'ear-meeting-probe'))
+  const mcp = join(root, 'release', 'mcp', 'darwin-arm64', 'ear-mcp')
+  if (existsSync(join(mcp, 'ear-mcp'))) {
+    cpSync(mcp, join(resources, 'mcp'), { recursive: true, verbatimSymlinks: true })
+  }
   const earLink = join(root, 'release', 'earlink', 'darwin-arm64', 'earlink-desktop')
   if (existsSync(join(earLink, 'earlink-desktop'))) {
     cpSync(earLink, join(resources, 'earlink'), { recursive: true, verbatimSymlinks: true })

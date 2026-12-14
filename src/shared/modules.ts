@@ -1,6 +1,6 @@
 import type { Identity, Result } from './ear.js'
 
-export type ModuleCategory = 'infrastructure' | 'collection' | 'preprocessing' | 'extraction' | 'application'
+export type ModuleCategory = 'core' | 'infrastructure' | 'collection' | 'preprocessing' | 'extraction' | 'client_support' | 'application'
 
 export interface CloudModule {
   id: string

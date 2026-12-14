@@ -646,3 +646,6 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 .recording-filename, .recording-controls code { overflow-wrap: anywhere; }
 
 .recording-progress { flex: 1 0 100%; min-width: 0; }
+
+.cloud-transfer { margin-block: 1rem; padding: .9rem; border: 1px solid var(--line); border-radius: 8px; font-size: .86rem; }
+.cloud-transfer p { margin: .4rem 0 .7rem; line-height: 1.5; }

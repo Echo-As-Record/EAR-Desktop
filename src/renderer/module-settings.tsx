@@ -5,7 +5,7 @@ import { desktopRecording } from './desktop-recording.js'
 import { catalogMessage, categoryIcons, categoryLabels, ModuleIcon, moduleRequest } from './applications.js'
 import { Icon } from './icon.js'
 
-export function useModuleAdmin(allowed: boolean) {
+export function useModuleAdmin(allowed: boolean, account: Identity | null) {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [settings, setSettings] = useState<Result<ModuleRevision[]> | null>(null)
   const generation = useRef(0)
@@ -44,7 +44,12 @@ export function useModuleAdmin(allowed: boolean) {
     reset()
   }
 
-  return { identity, settings, connect, disconnect, refresh, reset,
+  const shared = account?.role === 'admin'
+  useEffect(() => {
+    reset()
+  }, [account, reset])
+
+  return { identity: shared ? account : identity, shared, settings, connect, disconnect, refresh, reset,
     update: (update: ModuleRevision) => setSettings(previous => previous?.ok
       ? { ok: true, value: previous.value.map(item => item.module_id === update.module_id ? update : item) }
       : previous) }
@@ -225,16 +230,34 @@ export function ModuleSettingsPanel({ admin, modules, preview, configured, uploa
   }
 
   return <section className="module-management" aria-labelledby="module-settings-heading">
-    <h3 id="module-settings-heading">模块设置</h3>
-    <div className="module-settings-auth">
+    <h3 id="module-settings-heading">本机采集与兼容设置</h3>
+    <div className="module-setting-row">
+      <div className="module-setting-header">
+        <ModuleIcon icon={desktopRecording.icon} />
+        <div><strong>{desktopRecording.name}</strong><p>{desktopRecording.description}</p></div>
+        <button type="button" onClick={onCapture}><Icon name="arrow-right" />打开采集</button>
+      </div>
+      <div className="module-editor">
+        <p className="muted">麦克风使用系统默认输入。</p>
+        {uploadAvailable && <label className="module-field">
+          <span><strong>旧版 HTTPS 上传令牌</strong><small>仅用于兼容上传，EarLink 无需填写。</small></span>
+          <input type="password" value={uploadToken} autoComplete="off" spellCheck={false}
+            onChange={event => onUploadToken(event.target.value)} />
+        </label>}
+      </div>
+    </div>
+    <details className="module-settings-auth" open={preview || undefined} onToggle={event => {
+      if (event.currentTarget.open && admin.shared && !admin.settings) void admin.refresh()
+    }}>
+      <summary>旧版模块配置</summary>
       <strong>{preview ? '离线预览 · 示例配置' : admin.identity ? `管理会话 · ${admin.identity.subject}` : '云端模块管理'}</strong>
       {preview ? <p>示例修改在关闭预览后清空。</p> : admin.identity ? <>
         <div className="module-actions">
           <button type="button" onClick={() => { setSelected(null); void admin.refresh() }} disabled={!admin.settings}>刷新配置</button>
-          <button type="button" onClick={() => {
+          {!admin.shared && <button type="button" onClick={() => {
             setSelected(null)
             void admin.disconnect().catch(() => setError('无法退出管理会话，请重试。'))
-          }}>退出管理</button>
+          }}>退出管理</button>}
         </div>
         {!admin.settings && <p role="status">正在读取配置目录…</p>}
         {admin.settings && !admin.settings.ok && <p className="error" role="alert">模块配置。{catalogMessage(admin.settings.error)}</p>}
@@ -249,35 +272,20 @@ export function ModuleSettingsPanel({ admin, modules, preview, configured, uploa
         <p>管理会话与读取总结的账号独立。</p>
       </form> : <p>{configured === null ? '正在读取云端连接配置…' : '此版本尚未配置 EAR 云端。'}</p>}
       {error && <p className="error" role="alert">{error}</p>}
-    </div>
-    {Object.entries(categoryLabels).map(([key, name]) => {
-      const category = key as CloudModule['category']
-      const group = modules.filter(item => item.category === category)
-      if (preview && category === sampleModule.category) group.push(sampleModule)
-      if (!group.length && category !== 'collection') return null
-      return <section className="module-setting-group" key={category}>
-        <h4>{name}</h4>
-        {category === 'collection' && <div className="module-setting-row">
-          <div className="module-setting-header">
-            <ModuleIcon icon={desktopRecording.icon} />
-            <div><strong>{desktopRecording.name}</strong><p>{desktopRecording.description}</p></div>
-            <button type="button" onClick={onCapture}><Icon name="arrow-right" />打开采集</button>
-          </div>
-          <div className="module-editor">
-            <p className="muted">麦克风使用系统默认输入。</p>
-            {uploadAvailable && <label className="module-field">
-              <span><strong>上传令牌</strong><small>与采集页面共用，保留到窗口关闭。</small></span>
-              <input type="password" value={uploadToken} autoComplete="off" spellCheck={false}
-                onChange={event => onUploadToken(event.target.value)} />
-            </label>}
-          </div>
-        </div>}
-        {group.map(item => moduleRow(item, categoryIcons[category]))}
-      </section>
-    })}
-    {unclassified.length > 0 && <section className="module-setting-group">
-      <h4>其他可配置模块</h4>
-      {unclassified.map(id => moduleRow({ id, name: id, description: '', enabled: null }, 'gear'))}
-    </section>}
+      {Object.entries(categoryLabels).map(([key, name]) => {
+        const category = key as CloudModule['category']
+        const group = modules.filter(item => item.category === category)
+        if (preview && category === sampleModule.category) group.push(sampleModule)
+        if (!group.length) return null
+        return <section className="module-setting-group" key={category}>
+          <h4>{name}</h4>
+          {group.map(item => moduleRow(item, categoryIcons[category]))}
+        </section>
+      })}
+      {unclassified.length > 0 && <section className="module-setting-group">
+        <h4>其他可配置模块</h4>
+        {unclassified.map(id => moduleRow({ id, name: id, description: '', enabled: null }, 'gear'))}
+      </section>}
+    </details>
   </section>
 }
