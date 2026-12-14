@@ -5,7 +5,7 @@ export class ModuleResponseError extends Error {}
 export const moduleId = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z][a-z0-9_]{0,54}$/.test(value)
 
-const categories = new Set(['infrastructure', 'collection', 'preprocessing', 'extraction', 'application'])
+const categories = new Set(['core', 'infrastructure', 'collection', 'preprocessing', 'extraction', 'client_support', 'application'])
 const fieldTypes = new Set(['boolean', 'integer', 'number', 'string', 'credential_ref'])
 
 function object(value: unknown): Record<string, unknown> {

@@ -6,17 +6,21 @@ import { previewApps } from '../shared/preview-apps.js'
 import { Icon } from './icon.js'
 
 export const categoryLabels: Record<ModuleCategory, string> = {
+  core: '基础服务',
   infrastructure: '基础设施',
   collection: '采集渠道',
   preprocessing: '预处理模块',
+  client_support: '客户端辅助服务',
   extraction: '活动提取',
   application: '应用',
 }
 
 export const categoryIcons: Record<ModuleCategory, string> = {
+  core: 'server',
   infrastructure: 'server',
   collection: 'mic',
   preprocessing: 'filter',
+  client_support: 'devices',
   extraction: 'symbol-event',
   application: 'extensions',
 }

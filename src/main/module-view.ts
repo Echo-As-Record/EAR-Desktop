@@ -1,30 +1,33 @@
 import { BrowserWindow, WebContentsView, session } from 'electron'
+import { randomBytes } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import type { ViewBounds } from '../shared/modules.js'
 
 export class ModuleView {
   private current: WebContentsView | null = null
+  private partition?: Electron.Session
 
   constructor(private readonly window: BrowserWindow, private readonly origin: string | null) {}
 
-  async show(path: string, bounds: unknown): Promise<boolean> {
+  async show(path: string, bounds: unknown, authorize?: () => string | null): Promise<boolean> {
     if (!this.origin) return false
     const target = new URL(path, this.origin)
     const allowed = (url: string) => URL.parse(url)?.origin === this.origin
     if (!allowed(target.href)) return false
-    return this.open(target, bounds, allowed)
+    const hosted = target.pathname === '/results/' && target.searchParams.get('view') === 'module'
+    return this.open(target, bounds, allowed, hosted ? authorize : undefined)
   }
 
   showPreview(file: string, bounds: unknown): Promise<boolean> {
     return this.open(pathToFileURL(file), bounds, () => false)
   }
 
-  private async open(target: URL, bounds: unknown, allowed: (url: string) => boolean): Promise<boolean> {
+  private async open(target: URL, bounds: unknown, allowed: (url: string) => boolean, authorize?: () => string | null): Promise<boolean> {
     this.close()
     const rectangle = this.rectangle(bounds)
     if (!rectangle) return false
 
-    const isolated = session.fromPartition(`ear-module-${this.window.id}`, { cache: false })
+    const isolated = this.partition ??= session.fromPartition('ear-module-' + randomBytes(16).toString('hex'), { cache: false })
     isolated.setPermissionCheckHandler(() => false)
     isolated.setPermissionRequestHandler((_contents, _permission, resolve) => resolve(false))
     const view = new WebContentsView({
@@ -32,6 +35,28 @@ export class ModuleView {
     })
     this.current = view
     const { webContents } = view
+    // Only the registered results shell sees this short-lived alias. Resolve it
+    // at the network boundary, never in the page, preload, URL or storage.
+    const alias = authorize ? randomBytes(32).toString('base64url') : null
+    if (alias && authorize) {
+      isolated.webRequest.onBeforeSendHeaders((details, done) => {
+        const headers = details.requestHeaders
+        const key = Object.keys(headers).find(name => name.toLowerCase() === 'authorization')
+        if (!key || headers[key] !== 'Bearer ' + alias) return done({})
+        const url = new URL(details.url)
+        const page = URL.parse(webContents.getURL())
+        const authorization = authorize()
+        if (!authorization || this.current !== view || details.webContentsId !== webContents.id ||
+            details.frame !== webContents.mainFrame || page?.origin !== target.origin || page.pathname !== '/results/' ||
+            url.origin !== target.origin || !url.pathname.startsWith('/v1/')) return done({ cancel: true })
+        headers[key] = authorization
+        done({ requestHeaders: headers })
+      })
+      isolated.webRequest.onHeadersReceived((details, done) => {
+        done({ cancel: details.statusCode >= 300 && details.statusCode < 400 &&
+          details.statusCode !== 304 && new URL(details.url).pathname.startsWith('/v1/') })
+      })
+    }
     webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     webContents.on('will-navigate', (event, url) => { if (!allowed(url)) event.preventDefault() })
     webContents.on('will-redirect', (event, url) => { if (!allowed(url)) event.preventDefault() })
@@ -45,6 +70,26 @@ export class ModuleView {
     try {
       await webContents.loadURL(target.href)
       if (this.current !== view || this.window.isDestroyed()) return false
+      if (alias && authorize?.() && new URL(webContents.getURL()).origin === target.origin) {
+        await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
+          if (location.pathname !== '/results/') return
+          const form = document.querySelector('#connect-form')
+          const input = form?.querySelector('#token')
+          if (!input) return
+          const submit = () => {
+            if (form.hidden) return
+            observer.disconnect()
+            if (input.value || document.activeElement === input) return
+            input.value = ${JSON.stringify(alias)}
+            form.requestSubmit()
+          }
+          const observer = new MutationObserver(submit)
+          observer.observe(form, { attributes: true, attributeFilter: ['hidden'] })
+          setTimeout(() => observer.disconnect(), 15000)
+          submit()
+        })()` }])
+        if (this.current !== view || !authorize()) return false
+      }
       this.window.contentView.addChildView(view)
       return true
     } catch {
@@ -65,13 +110,17 @@ export class ModuleView {
     const view = this.current
     if (!view) return
     this.current = null
+    this.partition?.webRequest.onBeforeSendHeaders(null)
+    this.partition?.webRequest.onHeadersReceived(null)
     if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view)
     if (!view.webContents.isDestroyed()) view.webContents.close({ waitForBeforeUnload: false })
   }
 
   clear(): void {
     this.close()
-    void session.fromPartition(`ear-module-${this.window.id}`, { cache: false }).clearStorageData().catch(() => {})
+    const previous = this.partition
+    this.partition = undefined
+    void previous?.clearStorageData().catch(() => {})
   }
 
   private rectangle(bounds: unknown): ViewBounds | null {

@@ -1,9 +1,12 @@
+import { McpSettings } from './mcp-settings.js'
+import { Originals } from './originals.js'
+import { CloudControls } from './cloud-controls.js'
 import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -36,10 +39,10 @@ declare global {
 const timeline = offlinePreview ? createPreviewTimeline() : window.ear
 
 const message: Record<Failure, string> = {
-  invalid_token: '请输入 43 位普通用户令牌。',
+  invalid_token: '请输入 43 位账号令牌。',
   unconfigured: '此版本尚未配置 EAR 云端，请联系部署方。',
   unauthorized: '令牌无效或已失效，请检查后重新连接。',
-  forbidden: '此连接需要普通用户令牌，并且账号必须有权读取相应数据。',
+  forbidden: '此连接需要账号令牌，并且账号必须有权读取相应数据。',
   not_found: 'EAR 未返回这条记录或接口。',
   connection: '无法连接 EAR。请检查网络，或联系部署方确认服务和 HTTPS 证书。',
   redirect: '服务器返回了重定向，请联系部署方检查 EAR API 配置。',
@@ -264,7 +267,7 @@ function Timeline() {
   </div>
 }
 
-type Page = 'summary' | 'capture' | 'applications' | 'settings' | AppId
+type Page = 'originals' | 'summary' | 'capture' | 'applications' | 'settings' | AppId
 type CaptureView = CaptureSource | 'overview'
 
 function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
@@ -312,13 +315,6 @@ function Settings({ configured, identity }: {
         <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : '录音保存在本机'}</dd></div>
       </dl>
     </section>
-    <section className="settings-group" aria-labelledby="mcp-settings">
-      <h3 id="mcp-settings">MCP</h3>
-      <dl className="settings-list">
-        <div><dt>Codex</dt><dd>桌面端配置暂未提供</dd></div>
-        <div><dt>Claude Code</dt><dd>桌面端配置暂未提供</dd></div>
-      </dl>
-    </section>
   </div>
 }
 
@@ -332,6 +328,11 @@ function App() {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [receipt, setReceipt] = useState<string | null>(null)
+  function openOriginal(id: string | null) {
+    setReceipt(id)
+    setPage('originals')
+  }
   const [page, setPage] = useState<Page>(() => {
     if (!offlinePreview) return 'summary'
     const view = new URLSearchParams(window.location.search).get('app')
@@ -342,10 +343,33 @@ function App() {
     phase: 'idle', available: null, uploadAvailable: false, problem: null,
   })
   const [uploadToken, setUploadToken] = useState('')
+  const [runtime, setRuntime] = useState<RuntimeState | 'checking' | 'error'>('checking')
+  const [runtimeRequest, setRuntimeRequest] = useState(0)
+  const initializing = useRef(false)
+  useEffect(() => {
+    if (!identity || offlinePreview) { initializing.current = false; return }
+    let live = true
+    let timer: number | undefined
+    async function check() {
+      const start = initializing.current
+      initializing.current = false
+      const result = await read(window.ear.runtime(start))
+      if (!live) return
+      setRuntime(result.ok ? result.value : 'error')
+      if (result.ok && result.value === 'pending') timer = window.setTimeout(check, 3000)
+    }
+    void check()
+    return () => { live = false; window.clearTimeout(timer) }
+  }, [identity, runtimeRequest])
+  function checkRuntime(start: boolean) {
+    initializing.current = start
+    setRuntime('checking')
+    setRuntimeRequest(n => n + 1)
+  }
   const microphoneControl = useRef<MicrophoneControl>(null)
   const [captureSource, setCaptureSource] = useState<CaptureView>('overview')
   const [captureExpanded, setCaptureExpanded] = useState(true)
-  const [settingsSection, setSettingsSection] = useState<'general' | 'connections'>('general')
+  const [settingsSection, setSettingsSection] = useState<'general' | 'connections' | 'mcp'>('general')
   const [selectedRecording, setSelectedRecording] = useState<string | null>(null)
   const [phoneFilter, setPhoneFilter] = useState('')
   const [receiverBusy, setReceiverBusy] = useState(false)
@@ -353,6 +377,7 @@ function App() {
   const receiverApplying = useRef(false)
   const sourceList = useRef<HTMLDivElement>(null)
   const viewingPhone = page === 'capture' && captureSource === 'earlink'
+  const viewingMcp = page === 'settings' && settingsSection === 'mcp'
   const viewingConnections = page === 'settings' && settingsSection === 'connections'
   const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || viewingConnections)
   const { items, error: phoneLoadError, arrival, dismissArrival } = usePhoneRecordings()
@@ -379,7 +404,7 @@ function App() {
   const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
   const [catalogRevision, refreshCatalog] = useState(0)
-  const admin = useModuleAdmin(!offlinePreview)
+  const admin = useModuleAdmin(!offlinePreview, identity)
   const resetAdmin = admin.reset
 
   useEffect(() => {
@@ -390,17 +415,20 @@ function App() {
     }
     let current = true
     setCatalog(null)
+    if (identity && runtime !== 'ready' && runtime !== 'unsupported') return
     void moduleRequest(window.earModules.views()).then(result => {
       if (current) setCatalog(result)
     })
     return () => { current = false }
-  }, [configured, identity, catalogRevision])
+  }, [configured, identity, catalogRevision, runtime])
 
   useEffect(() => {
     if (offlinePreview) return
     return window.ear.onSessionExpired(() => {
       setToken('')
       setIdentity(null)
+      setReceipt(null)
+      setUploadToken('')
       setError('unauthorized')
       setPage('summary')
       setConnecting(false)
@@ -415,6 +443,7 @@ function App() {
     const result = await read(window.ear.connect(token))
     if (result.ok) {
       setToken('')
+      setRuntime('checking')
       setIdentity(result.value)
     } else {
       setError(result.error)
@@ -424,7 +453,9 @@ function App() {
 
   async function disconnect() {
     setConnecting(true)
+    setUploadToken('')
     setIdentity(null)
+    setReceipt(null)
     setPage('summary')
     admin.reset()
     try {
@@ -530,6 +561,10 @@ function App() {
             </button>,
           )}
         </div>
+        {identity && !offlinePreview && <button type="button" className="sidebar-item"
+          aria-current={page === 'originals' ? 'page' : undefined} onClick={() => openOriginal(null)}>
+          <Icon name="cloud" />云端原件
+        </button>}
         <button type="button" className="sidebar-item" aria-current={workbench ? 'page' : undefined}
           onClick={() => setPage('applications')}><Icon name="extensions" />应用工作台</button>
         <div className="sidebar-modules">
@@ -549,6 +584,8 @@ function App() {
           onClick={openSettings}><Icon name="settings-gear" />设置</button>
         {page === 'settings' && <button type="button" className="sidebar-item source-item settings-source"
           aria-current={viewingConnections ? 'page' : undefined} onClick={openConnections}><Icon name="link" />连接</button>}
+        {page === 'settings' && <button type="button" className="sidebar-item source-item settings-source"
+          aria-current={viewingMcp ? 'page' : undefined} onClick={() => setSettingsSection('mcp')}><Icon name="plug" />MCP</button>}
         {microphone.phase === 'recording' && !captureExpanded && <button type="button" className="sidebar-item" onClick={() => openCapture('microphone')}>
           <Icon name="record-small" />录音中
         </button>}
@@ -562,12 +599,17 @@ function App() {
     <div className="app-main">
       {identity && error && <p className="settings-error error" role="alert">{message[error]}</p>}
       <div className="app-page summary-page" hidden={page !== 'summary'}>
-        {(offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
+        {identity && !offlinePreview && runtime !== 'ready' && runtime !== 'unsupported' ? <section className="connection">
+          <h2>个人空间</h2>
+          <p role="status">{{ unavailable: '个人空间暂不可访问，请稍后重新检查或联系管理员。', standby: '个人环境正在准备，尚未开通，请稍后重新检查。', checking: '正在检查个人空间…', pending: '正在初始化，完成后自动进入总结。', blocked: '初始化受阻，请联系实例管理员。', uninitialized: '首次使用前，请初始化你的个人数据环境。', error: '暂时无法获取个人空间状态。' }[runtime]}</p>
+          {runtime === 'uninitialized' && <button className="primary" onClick={() => checkRuntime(true)}>初始化个人空间</button>}
+          {runtime !== 'checking' && <button onClick={() => checkRuntime(false)}>重新检查</button>}
+        </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
           <h2>登录 EAR</h2>
           {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
           {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
           {configured && <form onSubmit={event => void connect(event)}>
-            <label htmlFor="token">普通用户令牌</label>
+            <label htmlFor="token">账号令牌</label>
             <input id="token" type="password" required autoComplete="off" spellCheck={false}
               value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
             <p className="muted">关闭窗口后需要重新输入令牌。</p>
@@ -576,9 +618,12 @@ function App() {
           </form>}
         </section>}
       </div>
+      {identity && !offlinePreview && page === 'originals' && <div className="app-page">
+        <Originals key={identity.subject + '/' + receipt} receipt={receipt} />
+      </div>}
       <div className="app-page capture-page" hidden={page !== 'capture'}>
-        <RecordingPanel visible={page === 'capture' && visibleCapture === 'microphone'}
-          observe={page === 'capture' || page === 'settings' && !viewingConnections}
+        <RecordingPanel onOriginal={openOriginal} visible={page === 'capture' && visibleCapture === 'microphone'}
+          observe={page === 'capture' || page === 'settings' && settingsSection === 'general'}
           control={microphoneControl} onStatus={setMicrophone} onOverview={openOverview}
           subject={identity?.subject ?? null} uploadToken={uploadToken} onUploadToken={setUploadToken} />
         {visibleCapture === 'overview' && <CaptureOverview sources={sources} statuses={statuses} onOpen={openCapture}
@@ -608,7 +653,7 @@ function App() {
           }}
           onRefresh={() => {
             refreshCatalog(current => current + 1)
-            if (admin.identity) void admin.refresh()
+            if (admin.identity && !admin.shared) void admin.refresh()
           }} onSettings={openSettings} />
       </div>}
       {selectedPreview && <ApplicationPreview key={selectedPreview.id} app={selectedPreview}
@@ -618,10 +663,16 @@ function App() {
       </div>}
       <div className="app-page" hidden={page !== 'settings'}>
         {viewingConnections && <EarLinkConnections status={linkStatus} onStatus={setLinkStatus} />}
-        <div hidden={viewingConnections}>
+        {viewingMcp && <div className="settings-page">
+          <h2 className="page-title">MCP</h2>
+          <McpSettings key={identity?.subject ?? 'signed-out'} configured={configured} signedIn={!!identity} preview={offlinePreview} />
+        </div>}
+        <div hidden={viewingConnections || viewingMcp}>
           <div className="settings-page module-settings-page">
             <h2 className="page-title">设置</h2>
-            <ModuleSettingsPanel admin={admin} modules={modules} preview={offlinePreview} configured={configured}
+            {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
+              <CloudControls key={identity.subject} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
+            <ModuleSettingsPanel key={identity?.subject ?? 'signed-out'} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
               uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
               onCapture={() => openCapture('microphone')} />
           </div>

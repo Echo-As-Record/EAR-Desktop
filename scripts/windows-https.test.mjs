@@ -37,7 +37,17 @@ test('Windows EAR session reads HTTPS coverage, notes and paginated evidence', a
   session.disconnect()
   assert.equal((await session.records('artifact', null, range(0))).error, 'disconnected')
   assert.equal(value(await session.connect('t'.repeat(43))).subject, 'desktop-fixture-2')
+  assert.ok(value(await session.views()).length)
+  assert.equal(session.account, 'desktop-fixture-2')
   assert.deepEqual(value(await session.records('artifact', null, range(0))).items, [])
+})
+
+test('Administrator stays connected when personal data access is denied', async () => {
+  const session = new EarSession(process.env.EAR_DESKTOP_API_URL)
+  assert.equal(value(await session.connect(syntheticAdminToken, 'account')).role, 'admin')
+  assert.ok(value(await session.views()).length)
+  assert.equal((await session.records('artifact', null, range(0))).error, 'forbidden')
+  assert.ok(session.isAdmin)
 })
 
 test('Desktop discovers hosted modules and saves settings in a separate admin session', async () => {

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import electron from 'electron'
@@ -30,11 +30,27 @@ try {
     EAR_DESKTOP_INGEST_URL: '',
     NODE_EXTRA_CA_CERTS: cert,
   }
-  execFileSync(process.execPath, [process.env.npm_execpath, 'run', 'build'], { env, stdio: 'inherit' })
   const check = process.argv.includes('--check')
+  const test = join(scratch, 'scripts', 'windows-https.test.mjs')
+  // Keep both the build and the synthetic address outside the regular app.
+  await writeFile(join(scratch, 'package.json'), JSON.stringify({
+    name: 'ear-https-preview', type: 'module', main: 'dist/main/main.js',
+  }))
+  execFileSync(process.execPath, [join(import.meta.dirname, '../node_modules/typescript/bin/tsc'),
+    '-p', 'tsconfig.main.json', '--outDir', join(scratch, 'dist')], { env, stdio: 'inherit' })
+  if (check) {
+    await mkdir(join(scratch, 'scripts'))
+    for (const file of ['windows-https.test.mjs', 'synthetic-api.mjs']) {
+      await copyFile(join(import.meta.dirname, file), join(scratch, 'scripts', file))
+    }
+  } else {
+    execFileSync(process.execPath, [join(import.meta.dirname, '../node_modules/vite/bin/vite.js'),
+      'build', '--outDir', join(scratch, 'dist', 'renderer')], { env, stdio: 'inherit' })
+    await writeFile(join(scratch, 'dist/main/ear-cloud.json'), JSON.stringify({ origin: env.EAR_DESKTOP_API_URL }))
+  }
   const executable = check ? process.execPath : electron
-  const args = check ? ['--test', 'scripts/windows-https.test.mjs']
-    : ['.', '--user-data-dir=' + join(scratch, 'profile')]
+  const args = check ? ['--test', test]
+    : [scratch, '--user-data-dir=' + join(scratch, 'profile')]
   const child = spawn(executable, args, {
     env, stdio: 'inherit',
   })

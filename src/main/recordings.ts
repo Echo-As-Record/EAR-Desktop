@@ -236,6 +236,13 @@ export class Recordings {
     try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
   }
 
+  cloudSource(id: string) {
+    if (this.uploading.has(id)) throw new Error('这段录音正在上传。')
+    const row = this.read(id)
+    if (row.state !== 'saved') throw new Error('只能发送已保存在本机的录音。')
+    return { row, path: this.path(id, audioName) }
+  }
+
   async upload(id: unknown, token: unknown): Promise<void> {
     if (!this.ingestOrigin) throw new Error('尚未配置录音接收服务。')
     if (typeof id !== 'string' || typeof token !== 'string' || !/^[!-~]{1,1024}$/.test(token.trim())) {

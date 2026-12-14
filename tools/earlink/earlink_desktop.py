@@ -254,6 +254,10 @@ class DesktopEndpoint:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--cloud"]:
+        import cloud_sender
+        cloud_sender.main()
+        return
     parser = argparse.ArgumentParser(description="EAR Desktop EarLink helper")
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--name", default="EAR Desktop")

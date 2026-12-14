@@ -54,3 +54,7 @@ python -B -m unittest discover -s tools/earlink -v
 state_dir="$(mktemp -d)"
 python -B tools/earlink/earlink_desktop.py --state-dir "$state_dir" --bind 127.0.0.1:0 --allow-file-key
 ```
+
+## 云端发送
+
+主进程以 `--cloud` 启动一次性子进程，通过标准输入传入 identity、pair 或 send 请求，标准输出只返回一次 JSON。账号令牌留在主进程。使用系统钥匙串保存独立的设备密钥，禁止将邀请和密钥写入日志。协议及重试规则见[云端接口](../../docs/integration.md)。

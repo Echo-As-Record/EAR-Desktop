@@ -41,12 +41,12 @@ export async function assertHiddenWindow(app, page) {
     { visible: false, focused: false })
 }
 
-export async function launchHiddenApp({ appRoot, profile, env }) {
+export async function launchHiddenApp({ appRoot, profile, env, offline = false }) {
   const { _electron } = require(process.env.EAR_NOTE_TEST_PLAYWRIGHT || 'playwright')
   const executablePath = process.env.EAR_NOTE_TEST_ELECTRON || require('electron')
   const childEnv = { ...env, NO_PROXY: '127.0.0.1,localhost' }
   delete childEnv.ELECTRON_RUN_AS_NODE
-  const app = await _electron.launch({ executablePath, args: [appRoot, '--user-data-dir=' + profile], env: childEnv, timeout: 15_000 })
+  const app = await _electron.launch({ executablePath, args: [appRoot, '--user-data-dir=' + profile, ...(offline ? ['--ear-offline-preview'] : [])], env: childEnv, timeout: 15_000 })
   try {
     await assertHiddenWindow(app, await app.firstWindow({ timeout: 8_000 }))
     return app

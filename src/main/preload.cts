@@ -7,6 +7,20 @@ import type { MeetingBridge } from '../shared/meeting.js'
 import type { ModuleBridge } from '../shared/modules.js'
 
 const ear: EarBridge = {
+  mcpConfig: () => ipcRenderer.invoke('mcp:config'),
+  copyMcp: client => ipcRenderer.invoke('mcp:copy', client),
+  checkMcp: () => ipcRenderer.invoke('mcp:check'),
+  originals: (filter, before) => ipcRenderer.invoke('cloud:originals', filter, before),
+  original: id => ipcRenderer.invoke('cloud:original', id),
+  progress: id => ipcRenderer.invoke('cloud:progress', id),
+  lines: (id, part, cursor) => ipcRenderer.invoke('cloud:lines', id, part, cursor),
+  audio: id => ipcRenderer.invoke('cloud:audio', id),
+  exportOriginal: id => ipcRenderer.invoke('cloud:export', id),
+  deleteOriginal: id => ipcRenderer.invoke('cloud:delete', id),
+  controls: scope => ipcRenderer.invoke('cloud:controls', scope),
+  control: (scope, id) => ipcRenderer.invoke('cloud:control', scope, id),
+  saveControl: (scope, id, change) => ipcRenderer.invoke('cloud:save', scope, id, change),
+  runtime: initialize => ipcRenderer.invoke('ear:runtime', initialize),
   configured: () => ipcRenderer.invoke('ear:configured'),
   connect: token => ipcRenderer.invoke('ear:connect', token),
   disconnect: () => ipcRenderer.invoke('ear:disconnect'),
@@ -47,6 +61,9 @@ const modules: ModuleBridge = {
 contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
+  cloudStatus: () => ipcRenderer.invoke('recording:cloud-status'),
+  cloudPair: () => ipcRenderer.invoke('recording:cloud-pair'),
+  cloudSend: id => ipcRenderer.invoke('recording:cloud-send', id),
   list: () => ipcRenderer.invoke('recording:list'),
   importM4a: () => ipcRenderer.invoke('recording:import-m4a'),
   start: () => ipcRenderer.invoke('recording:start'),

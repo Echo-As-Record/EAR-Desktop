@@ -1,0 +1,11 @@
+body { margin: 0; background: #f2f2f7; color: #1c1c1e; font: 16px/1.55 system-ui, sans-serif; }
+main { margin: 1rem 1.5rem; }
+small { display: block; margin: .4rem 0; color: #626269; }
+article { margin: .75rem 0; border: 1px solid #e5e5ea; border-radius: .85rem; padding: 1rem; background: white; }
+p { white-space: pre-line; margin: .6rem 0; }
+button, select { font: inherit; background: white; color: inherit; border: 1px solid #ddd; border-radius: .5rem; margin-right: .5rem; padding: .25rem .8rem; }
+button[aria-pressed=true] { color: white; background: #0067d6; border-color: #0067d6; }
+summary { color: #0067d6; }
+label, button, summary { cursor: pointer; }
+input { width: 1rem; height: 1rem; margin: 0 .55rem 0 0; accent-color: #0067d6; }
+input:checked + strong { color: #626269; text-decoration: line-through; }

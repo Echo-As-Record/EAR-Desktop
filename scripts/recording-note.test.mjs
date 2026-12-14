@@ -205,7 +205,7 @@ test('citation checks current membership, both source bindings, versions, and or
     if (url.pathname === '/v1/me') return Response.json({ subject: 'fixture', role: 'user' })
     assert.equal(options.headers.Authorization, 'Bearer ' + syntheticUserToken)
     assert.equal(options.method, 'GET')
-    assert.equal(url.search, '')
+    assert.equal(url.search, url.pathname.startsWith('/v1/records/transcript_segment/') ? '?version=1' : '')
     calls.push(url.pathname)
     const row = rows.get(url.pathname)
     return typeof row === 'number' ? Response.json({}, { status: row }) : Response.json(row)
@@ -279,6 +279,7 @@ async function fixture(t) {
   const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
     const url = new URL(req.url, 'https://127.0.0.1')
     const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+    if (url.pathname === '/v1/session') return send(200, { test_no_auth: false })
     requests.push([req.method, url.pathname])
     if (req.method === 'GET' && url.pathname === '/v1/me') {
       return req.headers.authorization === 'Bearer ' + syntheticUserToken
@@ -340,6 +341,7 @@ test('Electron: both citation entries reject stale or foreign data and never ren
     const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
       const url = new URL(req.url, 'https://127.0.0.1')
       const send = (status, body) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+      if (url.pathname === '/v1/session') return send(200, { test_no_auth: false })
       const acct = req.headers.authorization === 'Bearer ' + syntheticUserToken ? 'first'
         : req.headers.authorization === 'Bearer ' + otherToken ? 'second' : 'none'
       history.push([req.method, url.pathname, acct])
@@ -384,7 +386,7 @@ test('Electron: both citation entries reject stale or foreign data and never ren
       const absent = async value => assert.equal(await page.getByText(value, { exact: true }).count(), 0, value)
       const has = value => page.getByText(value, { exact: true }).waitFor()
       const login = async token => {
-        await page.getByLabel('普通用户令牌').fill(token)
+        await page.getByLabel('账号令牌').fill(token)
         await button('使用令牌登录').click()
         await button('分析笔记').waitFor()
       }
@@ -591,7 +593,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       page.setDefaultTimeout(10_000)
       const errors = []
       page.on('pageerror', err => errors.push(err.message))
-      await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
+      await page.getByLabel('账号令牌').fill(syntheticUserToken)
       await page.getByRole('button', { name: '使用令牌登录' }).click()
       await openMicrophone(page)
       await page.getByRole('button', { name: '导入 M4A' }).click()
@@ -814,7 +816,7 @@ test('desktop follows a receipt through read retries, then reads its automatic n
       count = gets()
       await page.getByRole('button', { name: '查看处理进度' }).click()
       await page.clock.runFor(1)
-      await page.getByLabel('普通用户令牌').waitFor()
+      await page.getByLabel('账号令牌').waitFor()
       assert.equal(gets(), count + 1)
       await page.clock.runFor(120_000)
       assert.equal(gets(), count + 1)
@@ -842,6 +844,7 @@ test('Electron: a committed upload with a lost receipt stays pending after resta
       const path = new URL(req.url, 'https://127.0.0.1').pathname
       // Isolate the fault to the POST socket, independent of GET socket reuse.
       const send = body => res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify(body))
+      if (path === '/v1/session') return send({ test_no_auth: false })
       if (req.method === 'GET' && path === '/v1/me') {
         if (req.headers.authorization === 'Bearer ' + syntheticUserToken) return send({ subject: 'synthetic', role: 'user' })
         return res.writeHead(401).end()
@@ -888,7 +891,7 @@ test('Electron: a committed upload with a lost receipt stays pending after resta
         page.on('pageerror', error => errors.push(error.message))
         const window = await app.browserWindow(page)
         await assertHiddenWindow(app, page)
-        await page.getByLabel('普通用户令牌').fill(syntheticUserToken)
+        await page.getByLabel('账号令牌').fill(syntheticUserToken)
         await page.getByRole('button', { name: '使用令牌登录' }).click()
         await openMicrophone(page)
         await page.getByText(row.filename, { exact: true }).waitFor()
@@ -932,4 +935,217 @@ test('Electron: a committed upload with a lost receipt stays pending after resta
     assert.deepEqual(errors, [])
     console.log('lost-receipt evidence:', JSON.stringify({ ...counts(), pids, state: 'upload-unconfirmed',
       visible: false, focused: false, uploadButtonsAfterRestart: 0, ipcRetry: 'refused', audioUnchanged: true }))
+  })
+
+test('Electron: managed initialization and hosted application reuse the signed-in account',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 30_000 }, async t => {
+    let initialized = false, reused = false
+    const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, (req, res) => {
+      const url = new URL(req.url, 'https://127.0.0.1')
+      const json = body => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(body))
+      if (url.pathname === '/v1/session') {
+        if (req.headers.authorization && !initialized) return res.writeHead(503).end(JSON.stringify({ code: 'personal_lane_unavailable' }))
+        return json({ multiuser: true, managed_accounts: true, managed_account_runtime: true })
+      }
+      if (url.pathname === '/results/') {
+        return res.writeHead(200, { 'Content-Type': 'text/html' }).end(`
+          <form hidden id="connect-form"><input id="token"></form>
+          <script>
+            const form = document.querySelector('form')
+            form.onsubmit = event => {
+              event.preventDefault()
+              const value = document.querySelector('input').value
+              fetch('/v1/check?alias=' + (value !== '${syntheticUserToken}' && value.length === 43),
+                { headers: { Authorization: 'Bearer ' + value } })
+            }
+            setTimeout(() => { form.hidden = false }, 100)
+          </script>`)
+      }
+      if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return res.writeHead(401).end()
+      if (url.pathname === '/v1/check') reused = url.searchParams.get('alias') === 'true'
+      if (url.pathname === '/v1/me') return json({ subject: 'fixture', role: 'user' })
+      if (url.pathname === '/v1/settings/account-runtime') {
+        if (req.method === 'POST') initialized = true
+        return json({ state: initialized ? 'ready' : 'uninitialized' })
+      }
+      if (url.pathname === '/v1/web-views') return json({ modules: initialized ? [
+        { id: 'sample', category: 'application', frontend: { label: 'Sample', view_id: 'sample', assets: ['sample.js'] } },
+      ] : [] })
+      return json({ items: [], next_cursor: null })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const origin = 'https://127.0.0.1:' + server.address().port
+    const appRoot = join(scratch, 'managed-app'), profile = join(scratch, 'managed-profile')
+    await stageHiddenApp({ dist, appRoot, origin })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
+    try {
+      await app.evaluate(({ app }, origin) => {
+        app.on('certificate-error', (event, _contents, url, _error, _cert, callback) => {
+          if (new URL(url).origin === origin) { event.preventDefault(); callback(true) }
+        })
+      }, origin)
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(6000)
+      await page.getByLabel('账号令牌').fill(syntheticUserToken)
+      await page.getByRole('button', { name: '使用令牌登录' }).click()
+      await page.getByRole('button', { name: '初始化个人空间' }).click()
+      await page.getByRole('button', { name: '分析笔记' }).waitFor()
+      assert.ok(initialized)
+      const opened = await page.evaluate(async () => {
+        await window.earModules.views()
+        return window.earModules.showView('sample', { x: 5, y: 5, width: 400, height: 300 })
+      })
+      assert.ok(opened)
+      for (let i = 0; i < 60 && !reused; i++) await new Promise(resolve => setTimeout(resolve, 50))
+      assert.ok(reused)
+    } finally { await app.close() }
+  })
+
+test('Electron: originals display independent processors and policy refresh removes a disabled application',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 30_000 }, async t => {
+    const original = { id: receipt, source: 'desktop:fixture', kind: 'recording_audio', version: 1,
+      media_type: 'audio/mp4', captured_at: interval.start, ended_at: interval.end, size: 100, state: 'dispatched' }
+    const task = { state: 'succeeded', attempts: 1, error: null }
+    let enabled = true, writes = 0, deleted = false
+    const row = () => ({ id: 'activity_notes', name: '合成笔记', category: 'application', enabled, revision: writes + 1,
+      description: '合成测试', ready: true, readiness: 'view_available', effective_enabled: enabled, has_fields: true })
+    const server = createServer({ cert: await readFile(cert), key: await readFile(key) }, async (req, res) => {
+      const url = new URL(req.url, 'https://127.0.0.1')
+      const json = data => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
+      if (url.pathname === '/v1/session') return json({ test_no_auth: false })
+      if (req.headers.authorization !== 'Bearer ' + syntheticUserToken) return res.writeHead(401).end()
+      if (url.pathname === '/v1/me') return json({ subject: 'fixture', role: 'user' })
+      if (url.pathname === '/v1/materials') return json({ items: deleted ? [] : [original], next_before: null })
+      if (url.pathname === '/v1/materials/' + receipt) {
+        if (req.method === 'DELETE') {
+          if (req.headers.origin !== origin) return res.writeHead(403).end()
+          deleted = true
+          return res.writeHead(204).end()
+        }
+        return json(original)
+      }
+      if (url.pathname === '/v1/materials/' + receipt + '/content') {
+        return res.writeHead(200, { 'Content-Length': original.size, 'Content-Type': original.media_type }).end(Buffer.alloc(original.size, 42))
+      }
+      if (url.pathname === '/v1/materials/' + receipt + '/processing') return json({ id: receipt, state: 'dispatched',
+        job: { ...task, id: target, processors: [{ ...task, phase: 'speech' }, { ...task, state: 'failed', phase: 'ambient' }] } })
+      if (url.pathname === '/v1/materials/' + receipt + '/records') return json({
+        transcript: { items: [{ ...interval, id: target, text: '合成录音正文' }], next_cursor: null } })
+      if (url.pathname === '/v1/web-views') return json({ modules: enabled ? [
+        { id: 'activity_notes', category: 'application', frontend: { label: '合成应用入口', view_id: 'sample', assets: ['sample.js'] } },
+      ] : [] })
+      if (url.pathname === '/v1/settings/module-controls') return json({ scope: 'account', modules: [
+        row(), { ...row(), id: 'activity', name: '活动提取', category: 'extraction', switch_owner: 'activity_notes' },
+      ] })
+      if (url.pathname === '/v1/settings/module-controls/activity_notes') {
+        if (req.method === 'PUT') {
+          let body = ''
+          for await (const chunk of req) body += chunk
+          const data = JSON.parse(body)
+          if (data.expected_revision !== 1 || data.enabled !== false) return res.writeHead(409).end()
+          enabled = false
+          writes++
+        }
+        return json({ ...row(), scope: 'account', fields: {
+          count: { type: 'integer', default: 1, label: '测试数量', description: '', apply: 'live' },
+        }, values: { count: 1 }, apply_status: 'provided_on_claim', restart_required: false, effective_revision: null })
+      }
+      return json({ items: [], next_cursor: null })
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const origin = 'https://127.0.0.1:' + server.address().port
+    const appRoot = join(scratch, 'cloud-app'), profile = join(scratch, 'cloud-profile')
+    await stageHiddenApp({ dist, appRoot, origin })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(6000)
+      const button = name => page.getByRole('button', { name, exact: true })
+      await page.getByLabel('账号令牌').fill(syntheticUserToken)
+      await button('使用令牌登录').click()
+      await button('云端原件').click()
+      await page.getByText('desktop:fixture').click()
+      await page.locator('.cloud-progress p').filter({ hasText: /环境音.*失败/ }).waitFor()
+      await button('查看转写').click()
+      await page.getByText('合成录音正文').waitFor()
+      const output = join(scratch, 'original-test.m4a')
+      await app.evaluate(({ dialog }, filePath) => {
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+        dialog.showMessageBox = async () => ({ response: 1 })
+      }, output)
+      await button('导出原件').click()
+      await page.getByText('已导出原件。').waitFor()
+      assert.deepEqual(await readFile(output), Buffer.alloc(original.size, 42))
+      await button('删除云端原件').click()
+      await page.getByText('没有符合条件的云端原件。').waitFor()
+      assert.ok(deleted)
+      await button('设置').click()
+      await page.getByText('跟随「合成笔记」').waitFor()
+      assert.equal(await page.getByRole('switch', { name: '活动提取' }).count(), 0)
+      await page.locator('.cloud-row').filter({ hasText: '合成测试' }).first().getByText('参数', { exact: true }).click()
+      const input = page.getByLabel('测试数量')
+      await input.fill('3')
+      const toggle = page.getByRole('switch', { name: '合成笔记' })
+      await page.evaluate(() => {
+        window.confirm = message => { window.lastConfirmation = message; return false }
+      })
+      await toggle.click()
+      assert.match(await page.evaluate(() => window.lastConfirmation), /参数尚未保存/)
+      assert.equal(await input.inputValue(), '3')
+      assert.equal(writes, 0)
+      await page.evaluate(() => { window.confirm = () => true })
+      await toggle.click()
+      await page.getByText('模块策略已保存。').waitFor()
+      assert.equal(writes, 1)
+      await page.getByText('合成应用入口', { exact: true }).first().waitFor({ state: 'hidden' })
+      await button('MCP').click()
+      await page.getByText(/未找到 ear-mcp/).waitFor()
+      const mcpDir = join(appRoot, 'release', 'mcp', process.platform + '-' + process.arch, 'ear-mcp')
+      await mkdir(mcpDir, { recursive: true })
+      // Only exercise configuration display. No subprocess is started by opening this panel.
+      await writeFile(join(mcpDir, process.platform === 'win32' ? 'ear-mcp.exe' : 'ear-mcp'), '')
+      await button('重新检测').click()
+      const template = page.locator('.mcp-card pre')
+      await template.waitFor()
+      assert.ok((await template.innerText()).includes('[mcp_servers.ear]'))
+      await button('Claude Code').click()
+      const json = JSON.parse(await template.innerText())
+      assert.equal(json.mcpServers.ear.env.EAR_API_URL, origin)
+      assert.ok(!JSON.stringify(json).includes(syntheticUserToken))
+      await page.reload()
+      await page.getByLabel('账号令牌').waitFor()
+      const afterReload = await page.evaluate(() => window.ear.runtime(false))
+      assert.deepEqual(afterReload, { ok: false, error: 'disconnected' })
+    } finally { await app.close() }
+  })
+
+test('Electron: all three offline applications render without an adjacent server checkout',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 30_000 }, async () => {
+    const appRoot = join(scratch, 'offline-app'), profile = join(scratch, 'offline-profile')
+    await stageHiddenApp({ dist, appRoot, origin: null })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv(), offline: true })
+    try {
+      const page = await app.firstWindow()
+      let clicked = false
+      for (const [id, title] of [['todo', '发出访谈提纲'], ['weekly_report', '桌面端联调'], ['person_memory', '访谈提纲'], ['todo', '发出访谈提纲']]) {
+        assert.ok(await page.evaluate(id => window.earModules.showView(id, { x: 5, y: 5, width: 400, height: 300 }), id))
+        const result = await app.evaluate(async ({ BrowserWindow }) => {
+          const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1)
+          return view.webContents.executeJavaScript('({text: document.body.innerText, local: !!document.querySelector("script[src*=local]")})')
+        })
+        assert.ok(result.text.trim())
+        if (result.local) assert.ok(result.text.includes(title), id)
+        if (id === 'todo' && result.local) {
+          const checked = await app.evaluate(async ({ BrowserWindow }, revisit) => {
+            const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1)
+            if (!revisit) await view.webContents.executeJavaScript('document.querySelector("input").click()')
+            return view.webContents.executeJavaScript('document.querySelector("input").checked')
+          }, clicked)
+          assert.ok(checked)
+          clicked = true
+        }
+      }
+    } finally { await app.close() }
   })

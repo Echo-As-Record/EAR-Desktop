@@ -78,8 +78,9 @@ export function createSyntheticApi(tls, beforeRequest) {
       .writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(data))
     const auth = req.headers.authorization
     const admin = auth === 'Bearer ' + syntheticAdminToken
+    const secondAccount = auth === 'Bearer ' + 't'.repeat(43)
     if (req.method === 'GET' && url.pathname === '/v1/web-views') {
-      if (auth) return send(400, { code: 'unexpected_authorization' })
+      if (auth && auth !== 'Bearer ' + syntheticUserToken && !admin && !secondAccount) return send(401, {})
       return send(200, { modules: installedViews })
     }
     if (req.method === 'GET' && url.pathname === '/v1/session') return send(200, { test_no_auth: false })
@@ -120,7 +121,7 @@ export function createSyntheticApi(tls, beforeRequest) {
       return res.writeHead(302, { Location: '/redirected' }).end()
     }
     if (auth === 'Bearer ' + 'f'.repeat(43)) return send(403, { code: 'forbidden' })
-    const secondAccount = auth === 'Bearer ' + 't'.repeat(43)
+    if (admin) return send(403, { code: 'forbidden' })
     if (!secondAccount && auth !== 'Bearer ' + syntheticUserToken) {
       return send(401, { code: 'unauthorized' })
     }
