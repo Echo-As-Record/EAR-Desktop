@@ -230,6 +230,9 @@ async function packageWindows() {
       connectionOrigin, requireApiUrl: options.requireApiUrl,
     })
     const baseConfig = readJson(join(root, 'electron-builder.win.json'))
+    if (!baseConfig.electronDist && !isNonEmptyFile(join(root, 'node_modules', 'electron', 'dist', 'electron.exe'))) {
+      run(process.execPath, [join(root, 'node_modules', 'electron', 'install.js')])
+    }
     const electronDist = baseConfig.electronDist ? undefined : stageInstalledElectronDist(root, tempDir)
     const stageOut = join(tempDir, 'out')
     const config = buildWindowsConfig({
