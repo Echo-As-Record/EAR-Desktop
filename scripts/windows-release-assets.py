@@ -1,0 +1,288 @@
+import argparse
+import base64
+from datetime import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+NUMBER = r"(?:0|[1-9][0-9]*)"
+CORE = rf"{NUMBER}\.{NUMBER}\.{NUMBER}"
+DEV = rf"{CORE}-dev\.{NUMBER}(?:\.{NUMBER})?"
+INSTALLER = re.compile(rf"EAR-Desktop-Setup-({DEV})-x64\.exe")
+VERSIONED_ASSET = re.compile(rf"(EAR-Desktop-Setup-({DEV})-x64\.exe)(?:\.blockmap|\.sha256)?")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def digest(path, algorithm):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, algorithm)
+
+
+def metadata_lines(path):
+    require(path.stat().st_size <= 16 * 1024, f"Update metadata is too large: {path}")
+    lines = path.read_bytes().decode("utf-8").replace("\r\n", "\n").split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def validate_metadata(path, version, installer, size, sha512):
+    lines = metadata_lines(path)
+    fields = {}
+    i = 0
+    while i < len(lines):
+        field = re.fullmatch(r"(version|files|path|sha512|releaseDate):(?: (.+))?", lines[i])
+        require(field is not None and field[1] not in fields, "Unexpected or duplicate update metadata field")
+        key, value = field.groups()
+        fields[key] = value
+        i += 1
+        if key == "files":
+            require(value is None and lines[i:i + 3] == [
+                f"  - url: {installer}",
+                f"    sha512: {sha512}",
+                f"    size: {size}",
+            ], "Expected exactly one matching update file record")
+            i += 3
+
+    require(set(fields) == {"version", "files", "path", "sha512", "releaseDate"}, "Missing update metadata fields")
+    require(fields["version"] == version, "Update metadata version differs")
+    require(fields["path"] == installer, "Update metadata installer path differs")
+    require(fields["sha512"] == sha512, "Update metadata SHA-512 differs")
+    date = re.fullmatch(
+        r"""(["']?)([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z)\1""",
+        fields["releaseDate"] or "",
+    )
+    require(date is not None, "Invalid update releaseDate")
+    try:
+        datetime.fromisoformat(date[2])
+    except ValueError:
+        raise SystemExit("Invalid update releaseDate") from None
+
+
+def validate_artifact(directory, channel):
+    manifest = json.loads((directory / "build-manifest.json").read_text(encoding="utf-8"))
+    version = manifest["version"]
+    require(isinstance(version, str), "Invalid manifest version")
+    if channel == "dev":
+        require(re.fullmatch(DEV, version), "Invalid dev release version")
+        run_number = re.escape(os.environ["GITHUB_RUN_NUMBER"])
+        require(re.fullmatch(rf"{CORE}-dev\.{run_number}\.{NUMBER}", version),
+                "Manifest version differs from the workflow run number")
+    else:
+        tag = os.environ["GITHUB_REF_NAME"]
+        require(re.fullmatch(rf"v{CORE}", tag) and version == tag[1:], "Manifest version differs from stable tag")
+
+    installer = f"EAR-Desktop-Setup-{version}-x64.exe"
+    checksum = installer + ".sha256"
+    blockmap = installer + ".blockmap"
+    metadata = channel + ".yml"
+    require(
+        (manifest["platform"], manifest["arch"], manifest["installer"],
+         manifest["channel"], manifest["updateMetadata"], manifest["blockmap"])
+        == ("win32", "x64", installer, channel, metadata, blockmap),
+        "Unexpected manifest platform, channel, or asset names",
+    )
+    for pattern, name in (
+        ("EAR-Desktop-Setup-*.exe", installer),
+        ("*.sha256", checksum),
+        ("*.blockmap", blockmap),
+    ):
+        require({p.name for p in directory.glob(pattern)} == {name}, f"Expected exactly one {name}")
+    for name in (installer, checksum, blockmap, metadata):
+        path = directory / name
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0, f"Missing or empty {name}")
+
+    installer_path = directory / installer
+    sha256 = digest(installer_path, "sha256").hexdigest()
+    sha512 = base64.b64encode(digest(installer_path, "sha512").digest()).decode("ascii")
+    hashes = manifest["hashes"]
+    require(manifest["sha256"] == hashes["installerSha256"] == sha256, "Manifest installer SHA-256 differs")
+    require(hashes["installerSha512"] == sha512, "Manifest installer SHA-512 differs")
+    require((directory / checksum).read_bytes() == f"{sha256}  {installer}\n".encode(), "Installer checksum file differs")
+    require(digest(directory / blockmap, "sha256").hexdigest() == hashes["blockmapSha256"], "Blockmap checksum differs")
+    validate_metadata(directory / metadata, version, installer, installer_path.stat().st_size, sha512)
+
+    commits = manifest["commits"]
+    require(commits["desktop"] == os.environ["GITHUB_SHA"], "Manifest desktop commit differs from workflow commit")
+    if channel == "latest":
+        for component in ("earlink", "mcp"):
+            require(manifest["components"][component] is True, f"Official installer must include {component}")
+        origin = manifest["cloud"]["origin"]
+        require(isinstance(origin, str) and origin.startswith("https://"), "Official installer requires an HTTPS API origin")
+        for component in ("earBackend", "earlink"):
+            commit = commits[component]
+            require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit), f"Invalid manifest commit: {component}")
+
+
+def version_tuple(version):
+    core, run = version.split("-dev.")
+    major, minor, patch = map(int, core.split("."))
+    parts = list(map(int, run.split(".")))
+    attempt_rank = (0, 0) if len(parts) == 1 else (1, parts[1])
+    return (major, minor, patch, parts[0], *attempt_rank)
+
+
+def gh(*args):
+    return subprocess.check_output(["gh", *args], text=True).strip()
+
+
+def lookup_release(repo):
+    result = subprocess.run(
+        ["gh", "api", "--include", f"repos/{repo}/releases/tags/dev-latest"],
+        capture_output=True, text=True,
+    )
+    parts = re.split(r"\r?\n\r?\n", result.stdout, maxsplit=1)
+    headers = parts[0] if parts else ""
+    body = parts[1] if len(parts) > 1 else ""
+    status = re.match(r"HTTP/\S+ ([0-9]{3})(?:\s|$)", headers)
+    if status and status[1] == "404":
+        return None
+    require(result.returncode == 0 and status and status[1] == "200",
+            f"Unexpected dev-latest lookup result: {result.stderr.strip()}")
+    return json.loads(body)
+
+
+def release_assets(repo, release_id):
+    return json.loads(gh(
+        "api", "--paginate", "--slurp",
+        f"repos/{repo}/releases/{release_id}/assets?per_page=100",
+        "--jq", "[.[][]]",
+    ))
+
+
+def publish_dev(directory):
+    repo = os.environ["GITHUB_REPOSITORY"]
+    commit = os.environ["GITHUB_SHA"]
+    manifest = json.loads((directory / "build-manifest.json").read_text(encoding="utf-8"))
+    version, installer, sha256 = (manifest[k] for k in ("version", "installer", "sha256"))
+    candidate = version_tuple(version)
+    tag = "dev-latest"
+
+    def branch_is_current():
+        return gh("api", f"repos/{repo}/git/ref/heads/dev", "--jq", ".object.sha") == commit
+
+    if not branch_is_current():
+        print("Skipping rolling release: this commit is no longer the dev branch tip.")
+        return
+
+    release = lookup_release(repo)
+    if release is None:
+        gh("release", "create", tag, "--repo", repo, "--prerelease", "--latest=false",
+           "--target", commit, "--title", "EAR Desktop Dev Rolling Build",
+           "--notes", "Rolling Windows x64 builds from the dev branch.")
+        release = lookup_release(repo)
+    require(release and release["prerelease"] and not release["draft"], "dev-latest must be a published prerelease")
+
+    assets = {asset["name"]: asset for asset in release_assets(repo, release["id"])}
+    existing_sets = {}
+    for asset_name in assets:
+        match = VERSIONED_ASSET.fullmatch(asset_name)
+        if match:
+            existing_sets.setdefault(match[1], set()).add(asset_name)
+    highest_asset_version = None
+    for installer_name, names in existing_sets.items():
+        if {installer_name, installer_name + ".blockmap", installer_name + ".sha256"} <= names:
+            v = INSTALLER.fullmatch(installer_name)[1]
+            if highest_asset_version is None or version_tuple(v) > version_tuple(highest_asset_version):
+                highest_asset_version = v
+
+    def download(name, destination):
+        gh("release", "download", tag, "--repo", repo, "--pattern", name, "--output", str(destination))
+
+    with TemporaryDirectory(prefix="ear-dev-release-") as temp:
+        temp = Path(temp)
+        floor_version = highest_asset_version
+        if "dev.yml" in assets:
+            remote_metadata = temp / "dev.yml"
+            download("dev.yml", remote_metadata)
+            versions = [
+                line.removeprefix("version: ")
+                for line in metadata_lines(remote_metadata) if line.startswith("version: ")
+            ]
+            require(len(versions) == 1 and re.fullmatch(DEV, versions[0]), "Invalid published dev.yml version")
+            if floor_version is None or version_tuple(versions[0]) > version_tuple(floor_version):
+                floor_version = versions[0]
+        if floor_version is not None:
+            remote = version_tuple(floor_version)
+            if remote > candidate:
+                print(f"Skipping rolling release: {floor_version} is newer than {version}.")
+                return
+            if remote == candidate:
+                remote_installer = f"EAR-Desktop-Setup-{floor_version}-x64.exe"
+                remote_checksum = remote_installer + ".sha256"
+                require(remote_checksum in assets, "Published dev build has no checksum")
+                download(remote_checksum, temp / remote_checksum)
+                if (temp / remote_checksum).read_bytes() != f"{sha256}  {remote_installer}\n".encode():
+                    print(f"Skipping rolling release: {floor_version} is already published with different bytes.")
+                    return
+
+        versioned = [installer, installer + ".blockmap", installer + ".sha256"]
+        missing = []
+        for name in versioned:
+            local = directory / name
+            if name not in assets:
+                missing.append(str(local))
+                continue
+            expected = "sha256:" + digest(local, "sha256").hexdigest()
+            remote_digest = assets[name].get("digest")
+            if not remote_digest:
+                download(name, temp / ("existing-" + name))
+                remote_digest = "sha256:" + digest(temp / ("existing-" + name), "sha256").hexdigest()
+            require(remote_digest == expected, f"Refusing to replace immutable release asset: {name}")
+
+    if not branch_is_current():
+        print("Skipping rolling release: dev advanced during release validation.")
+        return
+    if missing:
+        gh("release", "upload", tag, *missing, "--repo", repo)
+    if not branch_is_current():
+        print("Skipping feed update: dev advanced during asset upload.")
+        return
+
+    gh("release", "upload", tag, str(directory / "build-manifest.json"), "--repo", repo, "--clobber")
+    gh("release", "upload", tag, str(directory / "dev.yml"), "--repo", repo, "--clobber")
+
+    sets = {}
+    for asset in release_assets(repo, release["id"]):
+        name = asset["name"]
+        match = VERSIONED_ASSET.fullmatch(name)
+        if match:
+            sets.setdefault(match[1], set()).add(name)
+
+    complete = [
+        name for name, names in sets.items()
+        if {name, name + ".blockmap", name + ".sha256"} <= names
+    ]
+    complete.sort(key=lambda name: version_tuple(INSTALLER.fullmatch(name)[1]), reverse=True)
+    keep = {installer, *[name for name in complete if name != installer][:2]}
+    for name, names in sorted(sets.items()):
+        if name not in keep:
+            for asset in sorted(names):
+                gh("release", "delete-asset", tag, asset, "--repo", repo, "--yes")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("validate", "publish-dev"))
+    parser.add_argument("channel", choices=("dev", "latest"))
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    if args.command == "validate":
+        validate_artifact(args.directory, args.channel)
+    else:
+        require(args.channel == "dev", "publish-dev requires the dev channel")
+        validate_artifact(args.directory, args.channel)
+        publish_dev(args.directory)
+
+
+if __name__ == "__main__":
+    main()

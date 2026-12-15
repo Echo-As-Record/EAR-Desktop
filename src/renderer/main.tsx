@@ -1,5 +1,6 @@
 import { McpSettings } from './mcp-settings.js'
 import { NetworkSettingsPanel } from './network-settings.js'
+import { UpdateSettingsPanel } from './update-settings.js'
 import { Originals } from './originals.js'
 import { CloudControls } from './cloud-controls.js'
 import { SpeakerLabel } from './speaker-label.js'
@@ -326,6 +327,7 @@ function Settings({ configured, identity, network }: {
         <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : '录音保存在本机'}</dd></div>
       </dl>
     </section>
+    <UpdateSettingsPanel offline={offlinePreview} />
   </div>
 }
 

@@ -6,8 +6,9 @@ import { test } from 'node:test'
 import { connectionOrigin } from '../dist/main/ear-api.js'
 import { isWindowsQualifiedPath, resolveWindowsEncoder } from '../dist/main/recording-encoder.js'
 import {
-  buildWindowsConfig, parsePackageArgs, readAsarJson, resolveOptionalFfmpeg,
-  resolveOptionalPyInstallerDir, stageInstalledElectronDist, validateBakedCloudConfig,
+  buildWindowsConfig, DEV_FEED_URL, parsePackageArgs, readAsarJson, resolveOptionalFfmpeg,
+  resolveOptionalPyInstallerDir, STABLE_FEED_URL, stageInstalledElectronDist,
+  validateBakedCloudConfig, validateUpdateMetadataYaml,
 } from './package-windows.mjs'
 import { parseVerifyArgs, uuidV5 } from './verify-windows-package.mjs'
 
@@ -243,20 +244,104 @@ test('resolveOptionalFfmpeg collects only sorted sibling notice files for a Wind
 test('buildWindowsConfig lists present helpers in fixed order', () => {
   const base = { appId: 'org.example.ear', extraResources: [] }
   const resource = (from, to) => ({ from, to, filter: ['**/*'] })
+  const publish = [{
+    provider: 'generic',
+    url: STABLE_FEED_URL,
+    channel: 'latest',
+    useMultipleRangeRequest: false,
+  }]
   assert.deepEqual(buildWindowsConfig(base, { ffmpeg: 'f', mcp: 'm', earlink: 'e' }), {
     ...base,
+    publish,
     extraResources: [resource('e', 'earlink'), resource('m', 'mcp'), resource('f', 'ffmpeg')],
   })
   assert.deepEqual(buildWindowsConfig(base, { ffmpeg: 'f', earlink: undefined }, 'C:\\staged-electron'), {
     electronDist: 'C:\\staged-electron',
     ...base,
+    publish,
     extraResources: [resource('f', 'ffmpeg')],
   })
   assert.deepEqual(buildWindowsConfig({ ...base, electronDist: 'C:\\custom' }, {}, 'C:\\staged-electron'), {
-    ...base, electronDist: 'C:\\custom',
+    ...base, electronDist: 'C:\\custom', publish,
   })
-  assert.deepEqual(buildWindowsConfig(base, {}), base)
+  assert.deepEqual(buildWindowsConfig(base, {}), { ...base, publish })
+  assert.deepEqual(buildWindowsConfig(base, {}, undefined, '0.1.0'), {
+    ...base,
+    extraMetadata: { version: '0.1.0' },
+    publish,
+  })
+  assert.deepEqual(buildWindowsConfig(base, {}, undefined, '0.1.1-dev.5.1'), {
+    ...base,
+    extraMetadata: { version: '0.1.1-dev.5.1' },
+    publish: [{
+      provider: 'generic',
+      url: DEV_FEED_URL,
+      channel: 'dev',
+      useMultipleRangeRequest: false,
+    }],
+  })
 })
+
+test('parsePackageArgs and parseVerifyArgs enforce canonical release versions', () => {
+  for (const version of ['0.1.0', '0.1.1-dev.5', '0.1.1-dev.5.1']) {
+    assert.equal(parsePackageArgs(['--build-version', version]).buildVersion, version)
+    assert.deepEqual(parseVerifyArgs(['--expect-version', version], connectionOrigin), { version })
+  }
+  for (const args of [[], ['01.1.0'], ['0.1.0-alpha.1']]) {
+    assert.throws(() => parsePackageArgs(['--build-version', ...args]), /needs a valid release version/)
+    assert.throws(() => parseVerifyArgs(['--expect-version', ...args], connectionOrigin), /needs a valid release version/)
+  }
+  assert.throws(
+    () => parsePackageArgs(['--build-version', '0.1.0', '--build-version', '0.1.1']),
+    /may only be specified once/,
+  )
+  assert.throws(
+    () => parsePackageArgs(['--official', '--build-version', '0.1.1-dev.5.1']),
+    /--official cannot be combined with a dev build version/,
+  )
+  assert.throws(
+    () => parseVerifyArgs(['--expect-version', '0.1.0', '--expect-version', '0.1.1'], connectionOrigin),
+    /Repeated or conflicting expectation/,
+  )
+})
+
+for (const [filename, version] of [['latest.yml', '0.1.0'], ['dev.yml', '0.1.1-dev.5.1']]) {
+  const installer = `EAR-Desktop-Setup-${version}-x64.exe`
+  const size = 1234
+  const sha512 = Buffer.alloc(64, 1).toString('base64')
+  const expected = { version, installer, size, sha512 }
+  const fileRecord = `  - url: ${installer}\n    sha512: ${sha512}\n    size: ${size}`
+  const yaml = [
+    `version: ${version}`,
+    'files:',
+    fileRecord,
+    `path: ${installer}`,
+    `sha512: ${sha512}`,
+    "releaseDate: '2026-01-01T00:00:00.000Z'",
+    '',
+  ].join('\n')
+
+  test(`validateUpdateMetadataYaml accepts valid ${filename} and rejects tampered records`, () => {
+    assert.doesNotThrow(() => validateUpdateMetadataYaml(yaml, expected))
+    const wrongHash = Buffer.alloc(64, 2).toString('base64')
+    for (const [label, invalid, error] of [
+      ['extra file', yaml.replace(fileRecord, `${fileRecord}\n${fileRecord}`),
+        /Unexpected or duplicate update metadata field/],
+      ['absolute URL', yaml.replace(`url: ${installer}`, `url: https://evil.example/${installer}`),
+        /Expected exactly one matching update file record/],
+      ['traversal', yaml.replace(`url: ${installer}`, `url: ../${installer}`),
+        /Expected exactly one matching update file record/],
+      ['wrong file SHA-512', yaml.replace(`    sha512: ${sha512}`, `    sha512: ${wrongHash}`),
+        /Expected exactly one matching update file record/],
+      ['wrong top-level SHA-512', yaml.replace(`\nsha512: ${sha512}`, `\nsha512: ${wrongHash}`),
+        /Update metadata SHA-512 differs/],
+      ['wrong size', yaml.replace(`size: ${size}`, `size: ${size + 1}`),
+        /Expected exactly one matching update file record/],
+    ]) {
+      assert.throws(() => validateUpdateMetadataYaml(invalid, expected), error, label)
+    }
+  })
+}
 
 test('stageInstalledElectronDist verifies version and removes default_app.asar', () => {
   withTempDir(directory => {

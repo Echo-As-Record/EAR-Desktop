@@ -275,6 +275,12 @@ jobs:
           $ingest = ('' + $env:EAR_DESKTOP_INGEST_URL).Trim()
           $packageArgs = @('--require-mcp')
           $verifyArgs = @('--test-install', '--expect-mcp')
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/dev') {
+            $buildVersion = node --input-type=module -e 'import { readJson, releaseVersionPattern } from "./scripts/package-windows.mjs"; const { version } = readJson("package.json"); if (typeof version !== "string" || !releaseVersionPattern.test(version)) throw new Error("Invalid package version"); const [major, minor, patch] = version.split("-")[0].split("."); console.log(`${major}.${minor}.${BigInt(patch) + 1n}-dev.${process.env.GITHUB_RUN_NUMBER}.${process.env.GITHUB_RUN_ATTEMPT}`)'
+            if ($LASTEXITCODE -ne 0 -or -not $buildVersion) { throw 'Could not compute dev build version.' }
+            $packageArgs += @('--build-version', $buildVersion)
+            $verifyArgs += @('--expect-version', $buildVersion)
+          }
           if ($api) {
             $packageArgs += '--require-api-url'
             $verifyArgs += @('--expect-api-url', $api)
@@ -301,6 +307,34 @@ jobs:
             desktop/release/windows/EAR-Desktop-Setup-*.exe
             desktop/release/windows/*.sha256
             desktop/release/windows/build-manifest.json
+            desktop/release/windows/*.blockmap
+            desktop/release/windows/*.yml
+
+  publish-dev-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [windows-continuous]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency:
+      group: desktop-dev-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ear-desktop-windows-x64
+          path: release-assets
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: release-source
+      - name: Validate dev artifact
+        run: python3 release-source/scripts/windows-release-assets.py validate dev release-assets
+      - name: Check freshness and publish rolling dev release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-source/scripts/windows-release-assets.py publish-dev dev release-assets
 
   windows-official:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -507,6 +541,8 @@ jobs:
             desktop/release/windows/EAR-Desktop-Setup-*.exe
             desktop/release/windows/*.sha256
             desktop/release/windows/build-manifest.json
+            desktop/release/windows/*.blockmap
+            desktop/release/windows/latest.yml
 
   publish-draft-release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -522,54 +558,19 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ear-desktop-windows-x64-official
+          path: release-assets
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: release-source
       - name: Validate official artifact
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import hashlib
-          import json
-          import os
-          import re
-          from pathlib import Path
-
-          def require(condition, message):
-              if not condition:
-                  raise SystemExit(message)
-
-          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
-          require(re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z.+-]*", version), "Invalid tag version")
-          expected_name = f"EAR-Desktop-Setup-{version}-x64.exe"
-          installer = Path(expected_name)
-          checksum = Path(f"{expected_name}.sha256")
-          require(list(Path.cwd().glob("EAR-Desktop-Setup-*.exe")) == [installer.resolve()],
-                  "Expected exactly one installer with the tag version")
-          require(list(Path.cwd().glob("*.sha256")) == [checksum.resolve()],
-                  "Expected exactly one matching checksum file")
-          with installer.open("rb") as stream:
-              actual_sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
-          require(checksum.read_bytes() == f"{actual_sha256}  {expected_name}\n".encode(),
-                  "Installer checksum file differs")
-
-          manifest = json.loads(Path("build-manifest.json").read_text(encoding="utf-8"))
-          require(manifest["version"] == version, "Manifest version differs from tag")
-          require(manifest["installer"] == expected_name, "Manifest installer name differs")
-          require(manifest["sha256"] == actual_sha256, "Manifest SHA-256 differs")
-          require(manifest["hashes"]["installerSha256"] == actual_sha256, "Manifest installer hash differs")
-          require(manifest["components"]["earlink"] is True, "Official installer must include EarLink")
-          require(manifest["components"]["mcp"] is True, "Official installer must include MCP")
-          origin = manifest["cloud"]["origin"]
-          require(isinstance(origin, str) and origin.startswith("https://"), "Official installer requires an HTTPS API origin")
-          commits = manifest["commits"]
-          require(commits["desktop"] == os.environ["GITHUB_SHA"], "Manifest desktop commit differs from workflow commit")
-          for component in ("earBackend", "earlink"):
-              commit = commits[component]
-              require(isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit),
-                      f"Invalid manifest commit: {component}")
-          PY
+        run: python3 release-source/scripts/windows-release-assets.py validate latest release-assets
       - name: Verify tag target and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
+        working-directory: release-assets
         run: |
           repo="repos/$GITHUB_REPOSITORY"
           tag_object=$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
@@ -596,4 +597,5 @@ jobs:
 
           installer="EAR-Desktop-Setup-${GITHUB_REF_NAME#v}-x64.exe"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "EAR Desktop $GITHUB_REF_NAME" "$installer" "$installer.sha256" build-manifest.json
+            --title "EAR Desktop $GITHUB_REF_NAME" \
+            "$installer" "$installer.sha256" "$installer.blockmap" latest.yml build-manifest.json

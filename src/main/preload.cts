@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { EarBridge, NetworkSettings } from '../shared/ear.js'
+import type { UpdaterBridge, UpdateStatus } from '../shared/updater.js'
 import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
@@ -48,6 +49,21 @@ const ear: EarBridge = {
 }
 
 contextBridge.exposeInMainWorld('ear', ear)
+
+const earUpdater: UpdaterBridge = {
+  status: () => ipcRenderer.invoke('updater:status'),
+  setChannel: channel => ipcRenderer.invoke('updater:set-channel', channel),
+  check: () => ipcRenderer.invoke('updater:check'),
+  download: (expectedVersion, expectedChannel) => ipcRenderer.invoke('updater:download', expectedVersion, expectedChannel),
+  install: (expectedVersion, expectedChannel) => ipcRenderer.invoke('updater:install', expectedVersion, expectedChannel),
+  onChanged: listener => {
+    const channel = 'updater:changed'
+    const notify = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => listener(status)
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+}
+contextBridge.exposeInMainWorld('earUpdater', earUpdater)
 
 const modules: ModuleBridge = {
   views: () => ipcRenderer.invoke('modules:views'),

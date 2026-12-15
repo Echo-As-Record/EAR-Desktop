@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   closeSync, copyFileSync, cpSync, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, writeFileSync,
+  openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
@@ -15,6 +15,9 @@ export const componentExecutables = Object.freeze({ earlink: 'earlink-desktop.ex
 export const installerFilename = version => 'EAR-Desktop-Setup-' + version + '-x64.exe'
 export const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 export const ffmpegNoticePattern = /^(?:LICENSE|COPYING|NOTICE)(?:[._-][A-Za-z0-9._-]+)?$/i
+export const STABLE_FEED_URL = 'https://github.com/Echo-As-Record/EAR-Desktop/releases/latest/download'
+export const DEV_FEED_URL = 'https://github.com/Echo-As-Record/EAR-Desktop/releases/download/dev-latest'
+export const releaseVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-dev\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)?$/
 
 export function readAsarJson(asarPath, relativePosixPath) {
   const segments = relativePosixPath.split('/')
@@ -57,7 +60,12 @@ export function parsePackageArgs(args) {
   }
   for (let i = 0; i < args.length; i++) {
     const flag = args[i]
-    if (flag === '--ffmpeg') {
+    if (flag === '--build-version') {
+      const value = args[++i]
+      if (!value || !releaseVersionPattern.test(value)) throw new Error('--build-version needs a valid release version.')
+      if (options.buildVersion !== undefined) throw new Error('--build-version may only be specified once.')
+      options.buildVersion = value
+    } else if (flag === '--ffmpeg') {
       const value = args[++i]
       if (!value?.trim() || value.startsWith('--')) throw new Error('--ffmpeg needs a path.')
       if (options.ffmpeg !== undefined) throw new Error('--ffmpeg may only be specified once.')
@@ -67,6 +75,9 @@ export function parsePackageArgs(args) {
     } else {
       throw new Error('Unknown packaging flag: ' + flag)
     }
+  }
+  if (options.official && options.buildVersion?.includes('-dev.')) {
+    throw new Error('--official cannot be combined with a dev build version.')
   }
   if (options.official) options.requireEarlink = options.requireMcp = options.requireApiUrl = true
   if (options.skipBuild && options.requireApiUrl) throw new Error('--skip-build cannot be used with --official or --require-api-url.')
@@ -120,12 +131,17 @@ export function resolveOptionalFfmpeg({ projectDir = root, ffmpeg, env = process
   return { source, notices }
 }
 
-export function buildWindowsConfig(baseConfig, sources, electronDist) {
+export function buildWindowsConfig(baseConfig, sources, electronDist, buildVersion) {
+  const isDev = typeof buildVersion === 'string' && buildVersion.includes('-dev.')
+  const channel = isDev ? 'dev' : 'latest'
+  const feedUrl = isDev ? DEV_FEED_URL : STABLE_FEED_URL
   const extraResources = Object.keys(componentExecutables).filter(name => sources[name])
     .map(name => ({ from: sources[name], to: name, filter: ['**/*'] }))
   return {
     ...(electronDist && !baseConfig.electronDist ? { electronDist } : {}),
     ...baseConfig,
+    ...(buildVersion ? { extraMetadata: { ...baseConfig.extraMetadata, version: buildVersion } } : {}),
+    publish: [{ provider: 'generic', url: feedUrl, channel, useMultipleRangeRequest: false }],
     extraResources,
   }
 }
@@ -171,10 +187,65 @@ export function validateBakedCloudConfig(config, { connectionOrigin, requireApiU
   return { origin, ingestOrigin }
 }
 
-export async function sha256File(path) {
-  const hash = createHash('sha256')
+async function hashFile(path, algorithm, encoding) {
+  const hash = createHash(algorithm)
   for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
+  return hash.digest(encoding)
+}
+
+export const sha256File = path => hashFile(path, 'sha256', 'hex')
+export const sha512Base64File = path => hashFile(path, 'sha512', 'base64')
+
+export function validateUpdateMetadataYaml(yamlText, { version, installer, size, sha512 }) {
+  assert.ok(typeof version === 'string' && releaseVersionPattern.test(version), 'Invalid update version')
+  assert.equal(installer, installerFilename(version), 'Invalid update installer filename')
+  assert.ok(Number.isSafeInteger(size) && size > 0, 'Invalid update installer size')
+  assert.match(sha512, /^[A-Za-z0-9+/]{86}==$/, 'Invalid update SHA-512')
+  assert.ok(yamlText.length <= 16 * 1024, 'Update metadata is too large')
+
+  const lines = yamlText.replace(/\r\n/g, '\n').split('\n')
+  if (lines.at(-1) === '') lines.pop()
+  const fields = new Map()
+  for (let i = 0; i < lines.length; i++) {
+    const match = /^(version|files|path|sha512|releaseDate):(?: (.+))?$/.exec(lines[i])
+    assert.ok(match && !fields.has(match[1]), 'Unexpected or duplicate update metadata field')
+    const [, key, value] = match
+    fields.set(key, value)
+    if (key === 'files') {
+      assert.equal(value, undefined, 'Expected a block-style update files list')
+      assert.deepEqual(lines.slice(i + 1, i + 4), [
+        `  - url: ${installer}`,
+        `    sha512: ${sha512}`,
+        `    size: ${size}`,
+      ], 'Expected exactly one matching update file record')
+      i += 3
+    }
+  }
+  assert.equal(fields.size, 5, 'Missing update metadata fields')
+  assert.equal(fields.get('version'), version, 'Update metadata version differs')
+  assert.equal(fields.get('path'), installer, 'Update metadata installer path differs')
+  assert.equal(fields.get('sha512'), sha512, 'Update metadata SHA-512 differs')
+  const date = /^(["']?)(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)\1$/.exec(fields.get('releaseDate') ?? '')
+  const timestamp = date ? Date.parse(date[2]) : NaN
+  assert.ok(Number.isFinite(timestamp) && new Date(timestamp).toISOString() === date[2], 'Invalid update releaseDate')
+}
+
+export function validateAppUpdateConfigYaml(yamlText, { channel }) {
+  assert.ok(channel === 'dev' || channel === 'latest', 'Invalid update channel')
+  assert.ok(yamlText.length <= 4 * 1024, 'app-update.yml is too large')
+  const expectedUrl = channel === 'dev' ? DEV_FEED_URL : STABLE_FEED_URL
+  const lines = yamlText.replace(/\r\n/g, '\n').split('\n').filter(Boolean)
+  const fields = new Map()
+  for (const line of lines) {
+    const match = /^([A-Za-z][A-Za-z0-9]*): (.+)$/.exec(line)
+    assert.ok(match && !fields.has(match[1]), 'Unexpected or duplicate app-update.yml field: ' + line)
+    fields.set(match[1], match[2])
+  }
+  assert.equal(fields.get('provider'), 'generic', 'Unexpected app-update.yml provider')
+  assert.equal(fields.get('url'), expectedUrl, 'Unexpected app-update.yml feed URL')
+  assert.equal(fields.get('channel'), channel, 'Unexpected app-update.yml channel')
+  assert.equal(fields.get('useMultipleRangeRequest'), 'false', 'Expected app-update.yml useMultipleRangeRequest: false')
+  assert.match(fields.get('updaterCacheDirName') ?? '', /^[a-z0-9._-]+-updater$/i, 'Invalid app-update.yml cache directory')
 }
 
 function desktopCommit() {
@@ -205,6 +276,11 @@ async function packageWindows() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Package on Windows x64 with x64 Node.js.')
   const options = parsePackageArgs(process.argv.slice(2))
   const { version } = readJson(join(root, 'package.json'))
+  const effectiveVersion = options.buildVersion ?? version
+  assert.ok(typeof effectiveVersion === 'string' && releaseVersionPattern.test(effectiveVersion), 'Invalid Windows release version')
+  const isDev = effectiveVersion.includes('-dev.')
+  assert.ok(!options.official || !isDev, 'Official packaging requires a stable version')
+  const channel = isDev ? 'dev' : 'latest'
   const sources = {
     earlink: resolveOptionalPyInstallerDir(join(root, 'release', 'earlink', 'win32-x64', 'earlink-desktop'), componentExecutables.earlink, options.requireEarlink),
     mcp: resolveOptionalPyInstallerDir(join(root, 'release', 'mcp', 'win32-x64', 'ear-mcp'), componentExecutables.mcp, options.requireMcp),
@@ -237,7 +313,7 @@ async function packageWindows() {
     const stageOut = join(tempDir, 'out')
     const config = buildWindowsConfig({
       ...baseConfig, directories: { ...baseConfig.directories, output: stageOut },
-    }, sources, electronDist)
+    }, sources, electronDist, effectiveVersion)
     const tempConfigPath = join(tempDir, 'electron-builder.json')
     writeFileSync(tempConfigPath, JSON.stringify(config))
     const builderEnv = (process.env.CSC_LINK || process.env.WIN_CSC_LINK || process.env.CSC_NAME || process.env.WIN_CSC_NAME)
@@ -246,12 +322,29 @@ async function packageWindows() {
     run(process.execPath, [join(root, 'node_modules', 'electron-builder', 'cli.js'), '--projectDir', root,
       '--config', tempConfigPath, '--win', 'nsis', '--x64', '--publish', 'never'], builderEnv)
 
-    const installer = installerFilename(version)
+    const installer = installerFilename(effectiveVersion)
     const stagedInstaller = join(stageOut, installer)
     if (!isNonEmptyFile(stagedInstaller)) throw new Error('Installer is missing or empty: ' + installer)
-    assert.deepEqual(readAsarJson(join(stageOut, 'win-unpacked', 'resources', 'app.asar'), 'dist/main/ear-cloud.json'),
+    const resources = join(stageOut, 'win-unpacked', 'resources')
+    const asarPath = join(resources, 'app.asar')
+    assert.equal(readAsarJson(asarPath, 'package.json').version, effectiveVersion, 'Packaged app version differs')
+    const appUpdateYml = join(resources, 'app-update.yml')
+    assert.ok(isNonEmptyFile(appUpdateYml), 'Missing packaged app-update.yml')
+    validateAppUpdateConfigYaml(readFileSync(appUpdateYml, 'utf8'), { channel })
+    assert.deepEqual(readAsarJson(asarPath, 'dist/main/ear-cloud.json'),
       cloud, 'Packaged cloud config differs from baked cloud config')
+    const blockmap = installer + '.blockmap'
+    const updateMetadata = channel + '.yml'
+    const blockmapPath = join(stageOut, blockmap)
+    const ymlPath = join(stageOut, updateMetadata)
+    assert.ok(isNonEmptyFile(blockmapPath), 'Missing or empty installer blockmap')
+    assert.ok(isNonEmptyFile(ymlPath), 'Missing or empty update metadata')
     const sha256 = await sha256File(stagedInstaller)
+    const sha512 = await sha512Base64File(stagedInstaller)
+    const blockmapSha256 = await sha256File(blockmapPath)
+    validateUpdateMetadataYaml(readFileSync(ymlPath, 'utf8'), {
+      version: effectiveVersion, installer, size: statSync(stagedInstaller).size, sha512,
+    })
     const ffmpegSha256 = ffmpeg ? await sha256File(ffmpeg.source) : null
     const commits = {
       desktop: desktopCommit(), earBackend: process.env.EAR_BACKEND_COMMIT?.trim() || null,
@@ -265,8 +358,11 @@ async function packageWindows() {
       }
     }
     const components = Object.fromEntries(Object.keys(componentExecutables).map(name => [name, Boolean(sources[name])]))
-    const manifest = { version, platform: 'win32', arch: 'x64', installer, sha256, cloud, components, commits,
-      hashes: { installerSha256: sha256, ffmpegSha256 } }
+    const manifest = {
+      version: effectiveVersion, platform: 'win32', arch: 'x64', installer, sha256,
+      channel, updateMetadata, blockmap, cloud, components, commits,
+      hashes: { installerSha256: sha256, installerSha512: sha512, blockmapSha256, ffmpegSha256 },
+    }
 
     checkWindowsOutputDir()
     rmSync(windowsOutputDir, { recursive: true, force: true })

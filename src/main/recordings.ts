@@ -103,7 +103,12 @@ function wavHeader(bytes: number): Buffer {
 export class Recordings {
   private active: { owner: number; recording: LocalRecording; bytes: number } | null = null
   private readonly uploading = new Set<string>()
+  private finishingCount = 0
   private readonly encode = recordingEncoder()
+
+  isBusy(): boolean {
+    return this.active !== null || this.finishingCount > 0 || this.uploading.size > 0
+  }
   readonly available = this.encode !== undefined
   readonly deviceId: string
 
@@ -216,26 +221,31 @@ export class Recordings {
   async finish(owner: number): Promise<void> {
     const active = this.active
     if (active?.owner !== owner) return
+    this.finishingCount++
     this.active = null
-    const row = active.recording
-    const input = this.path(row.id, 'capture.wav.part')
-    const bytes = statSync(input).size - 44
-    if (bytes < 32 || bytes % 2 !== 0) throw new Error('这段录音没有足够的音频。')
-    const fd = openSync(input, 'r+')
     try {
-      const header = wavHeader(bytes)
-      if (writeSync(fd, header, 0, header.length, 0) !== header.length) throw new Error('无法写入录音文件。')
-    } finally { closeSync(fd) }
+      const row = active.recording
+      const input = this.path(row.id, 'capture.wav.part')
+      const bytes = statSync(input).size - 44
+      if (bytes < 32 || bytes % 2 !== 0) throw new Error('这段录音没有足够的音频。')
+      const fd = openSync(input, 'r+')
+      try {
+        const header = wavHeader(bytes)
+        if (writeSync(fd, header, 0, header.length, 0) !== header.length) throw new Error('无法写入录音文件。')
+      } finally { closeSync(fd) }
 
-    const staging = this.path(row.id, 'encoding.m4a')
-    try {
-      if (!this.encode) throw new Error('Audio encoder unavailable')
-      await this.encode(input, staging)
-    } catch { throw new Error('无法编码 M4A，原始音频仍保存在本机。') }
-    renameSync(staging, this.path(row.id, audioName))
-    this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
-    // Once the M4A and its state exist, a cleanup failure must not report a failed save.
-    try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
+      const staging = this.path(row.id, 'encoding.m4a')
+      try {
+        if (!this.encode) throw new Error('Audio encoder unavailable')
+        await this.encode(input, staging)
+      } catch { throw new Error('无法编码 M4A，原始音频仍保存在本机。') }
+      renameSync(staging, this.path(row.id, audioName))
+      this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
+      // Once the M4A and its state exist, a cleanup failure must not report a failed save.
+      try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
+    } finally {
+      this.finishingCount--
+    }
   }
 
   cloudSource(id: string) {

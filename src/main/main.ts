@@ -8,6 +8,8 @@ import { desktopActivityChannels } from '../shared/desktop-activity.js'
 import { confirmedMeetingCaptureEvent, meetingChannels, type MeetingPromptChoice } from '../shared/meeting.js'
 import { moduleChannels } from '../shared/modules.js'
 import { recordingChannels } from '../shared/recording.js'
+import { updaterChannels } from '../shared/updater.js'
+import { AppUpdateService } from './app-updater.js'
 import { DesktopActivity } from './desktop-activity.js'
 import { Meetings } from './meetings.js'
 import { MeetingMonitor } from './meeting-monitor.js'
@@ -76,6 +78,18 @@ let meetings: Meetings | undefined
 let meetingMonitor: MeetingMonitor | undefined
 let meetingPrompt: MeetingPrompt | undefined
 let desktopActivity: DesktopActivity | undefined
+let appUpdates: AppUpdateService | undefined
+let installingUpdate = false
+
+function assertNotInstallingUpdate(): void {
+  if (installingUpdate) throw new Error('正在安装更新，暂时无法开始录制或上传。')
+}
+
+function updatesFor(event: IpcMainInvokeEvent): AppUpdateService {
+  sessionFor(event)
+  if (!appUpdates) throw new Error('软件更新不可用。')
+  return appUpdates
+}
 
 function monitorFor(event: IpcMainInvokeEvent): MeetingMonitor {
   sessionFor(event)
@@ -320,6 +334,14 @@ ipcMain.handle(channels.noteCitation, (event, artifact: unknown, version: unknow
 ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
+ipcMain.handle(updaterChannels.status, event => updatesFor(event).status())
+ipcMain.handle(updaterChannels.setChannel, (event, channel: unknown) => updatesFor(event).setChannel(channel))
+ipcMain.handle(updaterChannels.check, event => updatesFor(event).check())
+ipcMain.handle(updaterChannels.download, (event, expectedVersion: unknown, expectedChannel: unknown) =>
+  updatesFor(event).download(expectedVersion, expectedChannel))
+ipcMain.handle(updaterChannels.install, (event, expectedVersion: unknown, expectedChannel: unknown) =>
+  updatesFor(event).install(expectedVersion, expectedChannel))
+
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
 ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown, expectedOrigin: unknown) => {
   const { admin } = windowSession(event)
@@ -367,15 +389,21 @@ ipcMain.handle(recordingChannels.cloudStatus, event => {
   if (failedQueues.has(event.sender.id)) return { unreadable: true, paired: false, pairing: false, revoked: false, tasks: [] }
   return transfers.get(event.sender.id)?.status() ?? null
 })
-ipcMain.handle(recordingChannels.cloudPair, event => transferFor(event).pair())
+ipcMain.handle(recordingChannels.cloudPair, event => {
+  const transfer = transferFor(event)
+  assertNotInstallingUpdate()
+  return transfer.pair()
+})
 ipcMain.handle(recordingChannels.cloudSend, (event, id: unknown) => {
   if (typeof id !== 'string') throw new Error('录音编号无效。')
+  assertNotInstallingUpdate()
   return transferFor(event).enqueue(id)
 })
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 let selectingRecording = false
 ipcMain.handle(recordingChannels.importM4a, async event => {
   const store = recordingStore(event)
+  assertNotInstallingUpdate()
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window || selectingRecording) return false
   selectingRecording = true
@@ -385,6 +413,7 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
       filters: [{ name: 'M4A', extensions: ['m4a'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1 || window.isDestroyed()) return false
+    assertNotInstallingUpdate()
     await store.importM4a(selected.filePaths[0])
     return true
   } catch (error) {
@@ -392,11 +421,16 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
     throw new Error('无法导入这段录音。')
   } finally { selectingRecording = false }
 })
-ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
+ipcMain.handle(recordingChannels.start, event => {
+  const store = recordingStore(event)
+  assertNotInstallingUpdate()
+  return store.start(event.sender.id)
+})
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
 ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => {
   const store = recordingStore(event)
+  assertNotInstallingUpdate()
   if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端队列，已暂停上传。')
   if (typeof id === 'string' && transfers.get(event.sender.id)?.has(id)) {
     throw new Error('这段录音已加入云端传输队列。')
@@ -425,6 +459,7 @@ ipcMain.handle(meetingChannels.select, async (event, id: unknown, systemAudio: u
 })
 ipcMain.handle(meetingChannels.start, (event, systemAudio: unknown, microphone: unknown) => {
   const store = meetingStore(event)
+  assertNotInstallingUpdate()
   automaticMeetingGrants.delete(event.sender.id)
   return store.start(event.sender.id, systemAudio, microphone)
 })
@@ -639,6 +674,35 @@ function openWindow(): void {
 void app.whenReady().then(() => {
   nativeTheme.themeSource = 'light'
   if (!offlinePreview) {
+    appUpdates = new AppUpdateService({
+      settingsFile: join(app.getPath('userData'), 'updater-settings.json'),
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      canInstall: () => {
+        if (recordings?.isBusy()) return '请等待本机录音、编码或上传完成后再安装更新。'
+        if (meetings?.isBusy()) return '请先结束会议录制再安装更新。'
+        for (const transfer of transfers.values()) {
+          const status = transfer.status()
+          if (status.pairing || Boolean(status.sending)) {
+            return '请等待 EarLink 配对或上传完成后再安装更新。'
+          }
+        }
+        return null
+      },
+      onCommitInstall: () => {
+        installingUpdate = true
+        for (const id of [...transfers.keys()]) stopTransfers(id)
+      },
+      onChange: status => {
+        if (status.phase === 'error') installingUpdate = false
+        for (const window of BrowserWindow.getAllWindows()) {
+          const contents = window.webContents
+          if (!contents.isDestroyed() && sessions.has(contents.id)) {
+            contents.send(updaterChannels.changed, status)
+          }
+        }
+      },
+    })
     if (meetingAvailable) {
       meetingPrompt = new MeetingPrompt(respondToMeetingPrompt)
       meetingMonitor = new MeetingMonitor(join(app.getPath('userData'), 'local-captures', 'meeting-settings.json'), probeMeeting,

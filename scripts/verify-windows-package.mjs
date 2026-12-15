@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import {
   componentExecutables, ffmpegNoticePattern, installerFilename, isNonEmptyFile, readAsarJson, readJson,
-  sha256File, validateBakedCloudConfig, windowsOutputDir,
+  releaseVersionPattern, sha256File, sha512Base64File, validateAppUpdateConfigYaml, validateBakedCloudConfig,
+  validateUpdateMetadataYaml, windowsOutputDir,
 } from './package-windows.mjs'
 
 export function uuidV5(name, namespace) {
@@ -26,6 +27,7 @@ export function uuidV5(name, namespace) {
 export function parseVerifyArgs(args, connectionOrigin) {
   const expected = {}
   const flags = new Map([
+    ['--expect-version', ['version']],
     ['--expect-api-url', ['origin']], ['--expect-unconfigured', ['origin', null]],
     ['--expect-ingest-url', ['ingestOrigin']], ['--expect-no-ingest-url', ['ingestOrigin', null]],
     ...Object.keys(componentExecutables).flatMap(name => [
@@ -37,6 +39,12 @@ export function parseVerifyArgs(args, connectionOrigin) {
     assert.ok(flags.has(flag), 'Unknown verification flag: ' + flag)
     const [key, value] = flags.get(flag)
     assert.ok(!Object.hasOwn(expected, key), 'Repeated or conflicting expectation: ' + flag)
+    if (key === 'version') {
+      const version = args[++i]?.trim()
+      assert.ok(version && releaseVersionPattern.test(version), flag + ' needs a valid release version.')
+      expected.version = version
+      continue
+    }
     expected[key] = value === undefined ? connectionOrigin(args[++i]?.trim()) : value
     assert.ok(value !== undefined || expected[key], flag + ' needs an HTTPS origin.')
   }
@@ -47,6 +55,10 @@ async function verifyLayout(directory, manifest, connectionOrigin) {
   const resources = join(directory, 'resources')
   const asar = join(resources, 'app.asar')
   assert.ok(isNonEmptyFile(asar), 'Missing app.asar in ' + directory)
+  assert.equal(readAsarJson(asar, 'package.json').version, manifest.version, 'Packaged app version differs from manifest')
+  const appUpdateYml = join(resources, 'app-update.yml')
+  assert.ok(isNonEmptyFile(appUpdateYml), 'Missing app-update.yml in ' + resources)
+  validateAppUpdateConfigYaml(readFileSync(appUpdateYml, 'utf8'), { channel: manifest.channel })
   assert.equal(lstatSync(join(resources, 'default_app.asar'), { throwIfNoEntry: false }), undefined,
     'Unexpected default_app.asar in ' + resources)
   const cloud = readAsarJson(asar, 'dist/main/ear-cloud.json')
@@ -265,7 +277,9 @@ async function verifyWindowsPackage() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Verify the package on Windows x64 with x64 Node.js.')
   const { connectionOrigin } = await import('../dist/main/ear-api.js')
   const expected = parseVerifyArgs(process.argv.slice(2), connectionOrigin)
-  const { version } = readJson(new URL('../package.json', import.meta.url))
+  const packageJson = readJson(new URL('../package.json', import.meta.url))
+  const version = expected.version ?? packageJson.version
+  assert.ok(typeof version === 'string' && releaseVersionPattern.test(version), 'Invalid expected release version')
   const installer = installerFilename(version)
   const installerPath = join(windowsOutputDir, installer)
   assert.ok(isNonEmptyFile(installerPath), 'Missing or empty installer: ' + installer)
@@ -275,6 +289,21 @@ async function verifyWindowsPackage() {
   assert.deepEqual([manifest.version, manifest.platform, manifest.arch, manifest.installer, manifest.sha256],
     [version, 'win32', 'x64', installer, sha256], 'Installer metadata differs from manifest')
   assert.equal(manifest.hashes?.installerSha256, sha256, 'Installer checksum differs from manifest hashes')
+  const channel = version.includes('-dev.') ? 'dev' : 'latest'
+  const updateMetadata = channel + '.yml'
+  const blockmap = installer + '.blockmap'
+  assert.deepEqual([manifest.channel, manifest.updateMetadata, manifest.blockmap],
+    [channel, updateMetadata, blockmap], 'Unexpected update metadata filenames or channel')
+  const blockmapPath = join(windowsOutputDir, blockmap)
+  const ymlPath = join(windowsOutputDir, updateMetadata)
+  assert.ok(isNonEmptyFile(blockmapPath), 'Missing or empty installer blockmap')
+  assert.ok(isNonEmptyFile(ymlPath), 'Missing or empty update metadata')
+  assert.equal(await sha256File(blockmapPath), manifest.hashes.blockmapSha256, 'Blockmap checksum differs from manifest')
+  const sha512 = await sha512Base64File(installerPath)
+  assert.equal(sha512, manifest.hashes.installerSha512, 'Installer SHA-512 differs from manifest')
+  validateUpdateMetadataYaml(readFileSync(ymlPath, 'utf8'), {
+    version, installer, size: statSync(installerPath).size, sha512,
+  })
   for (const field of ['desktop', 'earBackend', 'earlink']) {
     const commit = manifest.commits?.[field]
     assert.ok(commit === null || (typeof commit === 'string' && commit.trim() === commit && commit), 'Invalid manifest commit: ' + field)
