@@ -293,8 +293,10 @@ export class EarSession {
       }
       if (version !== null) throw new EarError('invalid_response')
       const token = link.searchParams.get('token')
+      const v1Origin = link.searchParams.get('origin')
+      const validV1Origin = validServerOrigin(v1Origin) || (isLoopbackActive && v1Origin !== null && connectionOrigin(v1Origin) !== null)
       if (link.protocol !== 'ear-device-pair:' || link.host || link.pathname || link.hash ||
-          link.searchParams.size !== 2 || !validServerOrigin(link.searchParams.get('origin')) ||
+          link.searchParams.size !== 2 || !validV1Origin ||
           !token || !/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw new EarError('invalid_response')
       const reply = object(await this.get({ origin: active.origin, token: '' }, '/v1/devices/redeem',
         signal, { token, endpoint_id: endpoint, name: 'EAR Desktop' }, 'POST', 200))

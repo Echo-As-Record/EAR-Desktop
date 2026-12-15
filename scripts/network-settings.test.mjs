@@ -344,12 +344,14 @@ test('earlink_cloud mode derives activeOrigin dynamically from setTunnelOrigin w
   assert.equal(reloaded.current().activeOrigin, null)
 })
 
-test('pairDesktop over dynamic loopback tunnel accepts upstream loopback origin in link', async () => {
+test('pairDesktop over dynamic loopback tunnel accepts upstream loopback or HTTPS origin in link', async () => {
   const dynamicTunnelOrigin = 'http://127.0.0.1:54321'
-  const v1 = pairLink({ origin: sshOrigin, token: redemptionToken })
-  const { session: s1, calls: c1 } = await pairingSession(dynamicTunnelOrigin, v1)
-  assert.deepEqual(await s1.pairDesktop(endpoint), ok({ invite, deviceId }))
-  assertPairingCalls(c1, dynamicTunnelOrigin, true)
+  for (const upstream of [sshOrigin, domainOrigin]) {
+    const v1 = pairLink({ origin: upstream, token: redemptionToken })
+    const { session: s1, calls: c1 } = await pairingSession(dynamicTunnelOrigin, v1)
+    assert.deepEqual(await s1.pairDesktop(endpoint), ok({ invite, deviceId }))
+    assertPairingCalls(c1, dynamicTunnelOrigin, true)
+  }
 
   const v2 = v2Link({ origin: sshOrigin })
   const { session: s2, calls: c2 } = await pairingSession(dynamicTunnelOrigin, v2)
