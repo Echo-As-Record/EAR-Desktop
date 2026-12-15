@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { EarSession } from '../dist/main/ear-api.js'
+import {
+  formatElapsedSeconds,
+  isPendingWork,
+  summarizeOriginalProgress,
+  workStateLabel,
+} from '../dist/shared/cloud-progress.js'
 
 const origin = 'https://example.invalid'
 const token = 'x'.repeat(43)
@@ -155,4 +161,160 @@ test('global parameter writes check the definition, apply mode and version befor
   assert.equal(writes, 0)
   assert.equal((await save()).value.revision, 5)
   assert.equal(writes, 1)
+})
+
+test('summarizeOriginalProgress tracks stage weights, tones, active polling and archive-only items', () => {
+  const handoff = summarizeOriginalProgress({ state: 'accepted', job: null })
+  assert.equal(handoff.visible, true)
+  assert.equal(handoff.active, true)
+  assert.equal(handoff.shouldPoll, true)
+  assert.equal(handoff.tone, 'active')
+  assert.equal(handoff.percent, 12)
+  assert.equal(handoff.headline, '等待交接至预处理队列')
+  assert.equal(handoff.stages.length, 0)
+
+  const archived = summarizeOriginalProgress({ state: 'dispatched', job: null })
+  assert.equal(archived.visible, false)
+  assert.equal(archived.active, false)
+  assert.equal(archived.shouldPoll, false)
+  assert.match(archived.headline, /仅作为原件归档/)
+
+  const haltedAnchor = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'failed',
+      attempts: 1,
+      error: 'anchor failed',
+      processors: [
+        { phase: 'speech', state: 'queued', attempts: 0, error: null },
+        { phase: 'ambient', state: 'queued', attempts: 0, error: null },
+      ],
+    },
+  })
+  assert.equal(haltedAnchor.active, false)
+  assert.equal(haltedAnchor.shouldPoll, false)
+  assert.equal(haltedAnchor.tone, 'error')
+  assert.equal(haltedAnchor.percent, 0)
+  assert.equal(haltedAnchor.headline, '处理未全部完成（存在失败阶段）')
+  assert.equal(haltedAnchor.stages[1].tone, 'idle')
+  assert.equal(haltedAnchor.stages[1].pending, false)
+
+  const siblingRunningWithFailure = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'failed', attempts: 1, error: 'asr error' },
+        { phase: 'ambient', state: 'processing', attempts: 1, error: null },
+      ],
+    },
+  })
+  assert.equal(siblingRunningWithFailure.active, true)
+  assert.equal(siblingRunningWithFailure.shouldPoll, true)
+  assert.equal(siblingRunningWithFailure.tone, 'error')
+  assert.equal(siblingRunningWithFailure.headline, '正在处理：环境音（部分阶段失败）')
+
+  const acceptedWithCompletedJob = summarizeOriginalProgress({
+    state: 'accepted',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [],
+    },
+  })
+  assert.equal(acceptedWithCompletedJob.active, false)
+  assert.equal(acceptedWithCompletedJob.shouldPoll, true)
+  assert.equal(acceptedWithCompletedJob.percent, 100)
+
+  const running = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'processing', attempts: 1, error: null },
+        { phase: 'ambient', state: 'queued', attempts: 0, error: null },
+      ],
+    },
+  })
+  assert.equal(running.visible, true)
+  assert.equal(running.active, true)
+  assert.equal(running.tone, 'active')
+  assert.equal(running.completed, 1)
+  assert.equal(running.total, 3)
+  assert.equal(running.percent, 53)
+  assert.equal(running.headline, '正在处理：语音转写')
+  assert.deepEqual(running.stages.map(stage => [stage.label, stage.stateLabel, stage.tone]), [
+    ['录音引用', '已完成', 'success'],
+    ['语音转写', '处理中', 'active'],
+    ['环境音', '排队中', 'idle'],
+  ])
+
+  const allQueued = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'queued',
+      attempts: 0,
+      error: null,
+      processors: [{ phase: 'speech', state: 'queued', attempts: 0, error: null }],
+    },
+  })
+  assert.equal(allQueued.active, true)
+  assert.equal(allQueued.percent, 8)
+  assert.equal(allQueued.stages[0].tone, 'active')
+  assert.equal(allQueued.stages[1].tone, 'idle')
+
+  const partialFailure = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'succeeded', attempts: 1, error: null },
+        { phase: 'ambient', state: 'failed', attempts: 2, error: 'ambient crash' },
+      ],
+    },
+  })
+  assert.equal(partialFailure.active, false)
+  assert.equal(partialFailure.tone, 'error')
+  assert.equal(partialFailure.completed, 2)
+  assert.equal(partialFailure.percent, 67)
+  assert.equal(partialFailure.stages[2].error, 'ambient crash')
+
+  const done = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'succeeded', attempts: 1, error: null },
+        { phase: 'ambient', state: 'succeeded', attempts: 1, error: null },
+      ],
+    },
+  })
+  assert.equal(done.active, false)
+  assert.equal(done.tone, 'success')
+  assert.equal(done.percent, 100)
+  assert.equal(done.headline, '全部处理已完成')
+
+  assert.equal(workStateLabel('committing'), '正在保存')
+  assert.equal(workStateLabel('unexpected'), '未知状态')
+  assert.equal(isPendingWork({ state: 'committing' }), true)
+  assert.equal(isPendingWork({ state: 'blocked' }), false)
+  assert.equal(formatElapsedSeconds(0), '0:00')
+  assert.equal(formatElapsedSeconds(65.9), '1:05')
+  assert.equal(formatElapsedSeconds(3661), '1:01:01')
 })

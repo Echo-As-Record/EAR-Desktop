@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Lines, Original, OriginalFilter, OriginalPage, Part, Progress, Work } from '../shared/cloud.js'
+import type { Lines, Original, OriginalFilter, OriginalPage, Part, Progress } from '../shared/cloud.js'
+import { formatElapsedSeconds, summarizeOriginalProgress } from '../shared/cloud-progress.js'
+import type { StageView } from '../shared/cloud-progress.js'
 import type { Failure, Result } from '../shared/ear.js'
 import { Icon } from './icon.js'
 import './cloud.css'
@@ -19,10 +21,6 @@ export function message(error: Failure) {
 const stamp = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 const clock = (value: string) => new Date(value).toLocaleTimeString('zh-CN', { hour12: false })
 const kinds: Record<string, string> = { recording_audio: '录音', recording_context: '录音上下文' }
-const states: Record<string, string> = {
-  queued: '排队中', processing: '处理中', committing: '正在保存', succeeded: '已完成', failed: '失败', blocked: '待核验',
-}
-const pending = (task: Work) => ['queued', 'processing', 'committing'].includes(task.state)
 const status = (state: Original['state']) => state === 'accepted' ? '已收件' : '已分发'
 function title(item: Original) {
   return (Object.hasOwn(kinds, item.kind) ? kinds[item.kind] : item.kind) + ' · ' + stamp(item.captured)
@@ -59,16 +57,47 @@ function Results({ id, part }: { id: string; part: Part }) {
   </div>
 }
 
-function Task({ label, task }: { label: string; task: Work }) {
-  return <p><strong>{label}</strong>　{Object.hasOwn(states, task.state) ? states[task.state] : '未知状态'}
-    {task.attempts > 0 && ' · 已尝试 ' + task.attempts + ' 次'}{task.error && ' · ' + task.error}</p>
+function Task({ stage }: { stage: StageView }) {
+  return <p className="cloud-stage-row">
+    <span className="cloud-stage-dot" data-tone={stage.tone} aria-hidden="true" />
+    <strong>{stage.label}</strong>{' '}
+    <span className="cloud-stage-badge" data-tone={stage.tone}>{stage.stateLabel}</span>
+    {stage.attempts > 0 && <span className="cloud-stage-meta">{' '}· 已尝试 {stage.attempts} 次</span>}
+    {stage.error && <span className="cloud-stage-error">{' '}· {stage.error}</span>}
+  </p>
+}
+
+function useElapsedSeconds(id: string, active: boolean) {
+  const [seconds, setSeconds] = useState(0)
+  const accumulated = useRef(0)
+  useEffect(() => {
+    accumulated.current = 0
+    setSeconds(0)
+  }, [id])
+  useEffect(() => {
+    if (!active) return
+    const started = performance.now()
+    const timer = window.setInterval(() => {
+      setSeconds(Math.floor((accumulated.current + performance.now() - started) / 1000))
+    }, 1000)
+    return () => {
+      window.clearInterval(timer)
+      accumulated.current += performance.now() - started
+    }
+  }, [id, active])
+  return seconds
 }
 
 function Processing({ id, onState }: { id: string; onState: (state: Original['state']) => void }) {
-  const [progress, setProgress] = useState<Progress>()
+  const [snapshot, setSnapshot] = useState<{ id: string; progress: Progress }>()
+  const latest = useRef<{ id: string; progress: Progress } | undefined>(undefined)
   const [part, setPart] = useState<Part>()
   const [error, setError] = useState('')
   const [refresh, reload] = useState(0)
+  const progress = snapshot?.id === id ? snapshot.progress : undefined
+  const summary = progress ? summarizeOriginalProgress(progress) : undefined
+  const elapsed = useElapsedSeconds(id, summary?.active ?? false)
+  useEffect(() => { setPart(undefined) }, [id])
   useEffect(() => {
     let live = true
     let timer: number | undefined
@@ -76,14 +105,23 @@ function Processing({ id, onState }: { id: string; onState: (state: Original['st
       const result = await request(window.ear.progress(id))
       if (!live) return
       if (!result.ok) {
-        setProgress(undefined)
-        return setError(message(result.error))
+        setError(message(result.error))
+        if (latest.current?.id !== id) {
+          latest.current = undefined
+          setSnapshot(undefined)
+          return
+        }
+        if (result.error === 'connection' && summarizeOriginalProgress(latest.current.progress).shouldPoll) {
+          timer = window.setTimeout(check, 5000)
+        }
+        return
       }
       setError('')
-      setProgress(result.value)
-      const { job, state } = result.value
-      onState(state)
-      if ((!job && state === 'accepted') || (job && (pending(job) || job.processors.some(pending)))) {
+      const next = { id, progress: result.value }
+      latest.current = next
+      setSnapshot(next)
+      onState(result.value.state)
+      if (summarizeOriginalProgress(result.value).shouldPoll) {
         timer = window.setTimeout(check, 5000)
       }
     }
@@ -92,21 +130,36 @@ function Processing({ id, onState }: { id: string; onState: (state: Original['st
   }, [id, refresh, onState])
   const job = progress?.job
   return <section className="cloud-progress">
-    <div className="cloud-actions"><strong>处理进度</strong>
-      <button onClick={() => reload(n => n + 1)}>更新进度</button></div>
+    <div className="cloud-actions">
+      <strong>处理进度</strong>
+      {summary?.shouldPoll && <span className="cloud-progress-poll">每 5 秒自动刷新</span>}
+      <button onClick={() => reload(n => n + 1)}>更新进度</button>
+    </div>
     {error && <p role="alert">{error}</p>}
-    {progress && <p>{status(progress.state)}{!job && (progress.state === 'accepted' ? ' · 等待交接'
-      : progress.state === 'dispatched' ? ' · 暂无关联任务（上传时未开启「录音预处理」，仅作为原件归档）' : ' · 暂无关联任务')}</p>}
-    {job && <>
-      <Task label="录音引用" task={job} />
-      {job.processors.map(task => <Task key={task.phase} label={task.phase === 'speech' ? '语音转写' : '环境音'} task={task} />)}
-      {job.state === 'succeeded' && <>
-        <div className="cloud-actions">{(['transcript','ambient'] as const).map(key =>
-          <button key={key} aria-pressed={key === part} onClick={() => setPart(key === part ? undefined : key)}>
-            {key === 'transcript' ? '查看转写' : '查看环境音'}
-          </button>)}</div>
-        {part && <Results key={part + refresh + job.processors.map(task => task.phase + task.state).join()} id={id} part={part} />}
-      </>}
+    {progress && !summary?.visible && <p>{summary?.headline}</p>}
+    {progress && summary?.visible && <div className="cloud-progress-meter">
+      <div className="cloud-progress-meta">
+        <span className="cloud-progress-headline" data-tone={summary.tone}>
+          {status(progress.state)} · {summary.headline}
+        </span>
+        <span className="cloud-progress-figure">
+          {summary.detail}{summary.active && elapsed > 0 ? ` · 已跟踪 ${formatElapsedSeconds(elapsed)}` : ''}
+        </span>
+      </div>
+      <progress className="sr-only" max={100} value={summary.percent} aria-label="原件处理总进度" />
+      <div className="cloud-progress-track" data-tone={summary.tone} data-active={summary.active ? 'true' : 'false'} aria-hidden="true">
+        <div className="cloud-progress-fill" style={{ width: `${summary.percent}%` }} />
+      </div>
+    </div>}
+    {summary && summary.stages.length > 0 && <div className="cloud-stage-list">
+      {summary.stages.map(stage => <Task key={stage.key} stage={stage} />)}
+    </div>}
+    {job && job.state === 'succeeded' && <>
+      <div className="cloud-actions">{(['transcript','ambient'] as const).map(key =>
+        <button key={key} aria-pressed={key === part} onClick={() => setPart(key === part ? undefined : key)}>
+          {key === 'transcript' ? '查看转写' : '查看环境音'}
+        </button>)}</div>
+      {part && <Results key={id + part + refresh + job.processors.map(task => task.phase + task.state).join()} id={id} part={part} />}
     </>}
   </section>
 }
