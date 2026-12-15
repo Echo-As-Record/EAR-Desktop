@@ -64,6 +64,8 @@ npm run preview:offline
 
 两种插件的数据保存在应用数据目录的 `local-captures`，分别为 `meetings` 和 `desktop-activity`，可离线回看。
 
+在 Apple Silicon Mac（`darwin-arm64`）上运行 `npm run package:mac` 可在 `release/macos` 生成 `EAR-Desktop-<version>-arm64.dmg` 与 `EAR-Desktop-<version>-arm64-mac.zip`，并用 `npm run verify:mac-package` 校验签名、架构切片、符号链接与辅助组件。未配置 Apple Developer ID 证书时安装包采用自签名（ad-hoc），首次打开若遇到 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 `xattr -cr "/Applications/EAR Desktop.app"`。
+
 ## Windows 录音与安装包
 
 「采集」也支持从系统文件选择框导入本机 M4A。导入后需手动选择「发送到云端」。收到回执后可点「查看原件与进度」。导入无需麦克风或 FFmpeg。

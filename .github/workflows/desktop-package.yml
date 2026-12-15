@@ -1,4 +1,4 @@
-name: Windows desktop packaging
+name: Desktop packaging
 
 on:
   pull_request:
@@ -11,6 +11,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'electron-builder.win.json'
+      - 'electron-builder.mac.json'
       - 'scripts/**'
       - 'tools/**'
       - '.github/workflows/desktop-package.yml'
@@ -76,46 +77,146 @@ jobs:
       - run: npm run package:win -- --require-mcp --require-api-url
       - run: node scripts/verify-windows-package.mjs --expect-api-url https://ear.example.org --expect-no-ingest-url --expect-mcp --expect-no-earlink --expect-no-ffmpeg --test-install
 
-  windows-continuous:
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
-    runs-on: windows-2025
-    timeout-minutes: 45
-    concurrency:
-      group: desktop-continuous-win-${{ github.ref }}
-      cancel-in-progress: true
+  macos-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
     defaults:
       run:
-        shell: pwsh
+        shell: bash
         working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: 32b4c5399efc9830b7911d58089d67531f5e17e6
+      EAR_DESKTOP_API_URL: https://ear.example.org
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
           path: desktop
-      - name: Resolve backend revision
-        id: backend
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: 32b4c5399efc9830b7911d58089d67531f5e17e6
+          persist-credentials: false
+          path: Echo-As-Record
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify native arm64
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(node -p process.arch)" == arm64 ]]
+          [[ "$(python3 -c 'import platform; print(platform.machine())')" == arm64 ]]
+      - run: python3 -m pip install --disable-pip-version-check uv==0.11.23
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - run: npm run package:mac -- --require-mcp --require-api-url
+      - run: node scripts/verify-macos-package.mjs --expect-api-url https://ear.example.org --expect-no-ingest-url --expect-mcp --expect-no-earlink
+
+  prepare-continuous:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      backend_commit: ${{ steps.meta.outputs.backend_commit }}
+      build_version: ${{ steps.meta.outputs.build_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - name: Resolve backend ref
+        id: ref
         env:
           DISPATCH_BACKEND_REF: ${{ inputs.ear_backend_ref }}
           REPO_BACKEND_COMMIT: ${{ vars.EAR_BACKEND_COMMIT }}
         run: |
-          $ref = ('' + $env:DISPATCH_BACKEND_REF).Trim()
-          if (-not $ref) { $ref = ('' + $env:REPO_BACKEND_COMMIT).Trim() }
-          if (-not $ref) { $ref = '32b4c5399efc9830b7911d58089d67531f5e17e6' }
-          if ($ref -match '[\x00-\x1f\x7f]') { throw 'Backend ref must not contain control characters.' }
-          "ref=$ref" >> $env:GITHUB_OUTPUT
+          python3 - <<'PY'
+          import os
+          import re
+
+          ref = (
+              os.environ["DISPATCH_BACKEND_REF"].strip()
+              or os.environ["REPO_BACKEND_COMMIT"].strip()
+              or "32b4c5399efc9830b7911d58089d67531f5e17e6"
+          )
+          if re.search(r"[\x00-\x1f\x7f]", ref):
+              raise SystemExit("Backend ref must not contain control characters.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"ref={ref}", file=output)
+          PY
       - uses: actions/checkout@v6
         with:
           repository: Echo-As-Record/Echo-As-Record
-          ref: ${{ steps.backend.outputs.ref }}
+          ref: ${{ steps.ref.outputs.ref }}
           persist-credentials: false
           path: Echo-As-Record
-      - name: Record backend revision
+      - name: Compute shared build metadata
+        id: meta
+        run: |
+          commit=$(git -C Echo-As-Record rev-parse HEAD)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'Could not read EAR backend commit.' >&2; exit 1; }
+          printf 'backend_commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev ]]; then
+            build_version=$(python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          version = json.loads(Path("desktop/package.json").read_text(encoding="utf-8"))["version"]
+          if not isinstance(version, str) or not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-dev\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)?", version):
+              raise SystemExit("Invalid package.json version")
+          major, minor, patch = version.split("-")[0].split(".")
+          print(f"{major}.{minor}.{int(patch) + 1}-dev.{os.environ['GITHUB_RUN_NUMBER']}.{os.environ['GITHUB_RUN_ATTEMPT']}")
+          PY
+            )
+            printf 'build_version=%s\n' "$build_version" >> "$GITHUB_OUTPUT"
+          else
+            printf 'build_version=\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  windows-continuous:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
+    needs: [prepare-continuous]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    concurrency:
+      group: desktop-continuous-win-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: ${{ needs.prepare-continuous.outputs.backend_commit }}
+      PREPARED_BUILD_VERSION: ${{ needs.prepare-continuous.outputs.build_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: ${{ needs.prepare-continuous.outputs.backend_commit }}
+          persist-credentials: false
+          path: Echo-As-Record
+      - name: Verify backend revision
         run: |
           $commit = git -C ../Echo-As-Record rev-parse HEAD
-          if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') {
-            throw 'Could not read EAR backend commit.'
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:EAR_BACKEND_COMMIT) {
+            throw 'Could not verify prepared EAR backend commit.'
           }
-          "EAR_BACKEND_COMMIT=$commit" >> $env:GITHUB_ENV
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -126,7 +227,7 @@ jobs:
           python-version: '3.12'
       - name: Fetch pinned EarLink on protected main/dev branch builds when secret is configured
         id: earlink
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
         env:
           EARLINK_READ_TOKEN: ${{ secrets.EARLINK_READ_TOKEN }}
           EARLINK_PIN_PATTERN: '^earlink-pc @ git\+https://github\.com/Echo-As-Record/EarLink\.git@([0-9a-f]{40})#subdirectory=examples/pc$'
@@ -275,9 +376,8 @@ jobs:
           $ingest = ('' + $env:EAR_DESKTOP_INGEST_URL).Trim()
           $packageArgs = @('--require-mcp')
           $verifyArgs = @('--test-install', '--expect-mcp')
-          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/dev') {
-            $buildVersion = node --input-type=module -e 'import { readJson, releaseVersionPattern } from "./scripts/package-windows.mjs"; const { version } = readJson("package.json"); if (typeof version !== "string" || !releaseVersionPattern.test(version)) throw new Error("Invalid package version"); const [major, minor, patch] = version.split("-")[0].split("."); console.log(`${major}.${minor}.${BigInt(patch) + 1n}-dev.${process.env.GITHUB_RUN_NUMBER}.${process.env.GITHUB_RUN_ATTEMPT}`)'
-            if ($LASTEXITCODE -ne 0 -or -not $buildVersion) { throw 'Could not compute dev build version.' }
+          $buildVersion = ('' + $env:PREPARED_BUILD_VERSION).Trim()
+          if ($buildVersion) {
             $packageArgs += @('--build-version', $buildVersion)
             $verifyArgs += @('--expect-version', $buildVersion)
           }
@@ -308,33 +408,157 @@ jobs:
             desktop/release/windows/*.sha256
             desktop/release/windows/build-manifest.json
             desktop/release/windows/*.blockmap
-            desktop/release/windows/*.yml
+            desktop/release/windows/dev.yml
+            desktop/release/windows/latest.yml
+
+  macos-continuous:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
+    needs: [prepare-continuous]
+    runs-on: macos-15
+    timeout-minutes: 45
+    concurrency:
+      group: desktop-continuous-mac-${{ github.ref }}
+      cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: ${{ needs.prepare-continuous.outputs.backend_commit }}
+      PREPARED_BUILD_VERSION: ${{ needs.prepare-continuous.outputs.build_version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: ${{ needs.prepare-continuous.outputs.backend_commit }}
+          persist-credentials: false
+          path: Echo-As-Record
+      - name: Verify backend revision
+        run: |
+          commit=$(git -C ../Echo-As-Record rev-parse HEAD)
+          [[ "$commit" == "$EAR_BACKEND_COMMIT" ]] || { echo 'Could not verify prepared EAR backend commit.' >&2; exit 1; }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify native arm64
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(node -p process.arch)" == arm64 ]]
+          [[ "$(python3 -c 'import platform; print(platform.machine())')" == arm64 ]]
+      - run: python3 -m pip install --disable-pip-version-check uv==0.11.23
+      - name: Fetch pinned EarLink on protected main/dev branch builds when secret is configured
+        id: earlink
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        env:
+          EARLINK_READ_TOKEN: ${{ secrets.EARLINK_READ_TOKEN }}
+        run: bash scripts/build-pinned-earlink-macos.sh fetch
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - name: Build pinned EarLink without credentials
+        if: steps.earlink.outputs.included == 'true'
+        run: bash scripts/build-pinned-earlink-macos.sh build
+      - name: Package and verify macOS artifacts
+        env:
+          DISPATCH_API_URL: ${{ inputs.api_url }}
+          DISPATCH_INGEST_URL: ${{ inputs.ingest_url }}
+          EAR_DESKTOP_API_URL: ${{ vars.EAR_DESKTOP_API_URL }}
+          EAR_DESKTOP_INGEST_URL: ${{ vars.EAR_DESKTOP_INGEST_URL }}
+          INCLUDE_EARLINK: ${{ steps.earlink.outputs.included }}
+        run: |
+          trim() {
+            local value=$1
+            value="${value#"${value%%[![:space:]]*}"}"
+            printf '%s' "${value%"${value##*[![:space:]]}"}"
+          }
+
+          api=$(trim "$DISPATCH_API_URL")
+          ingest=$(trim "$DISPATCH_INGEST_URL")
+          if [[ -z "$api" ]]; then api=$(trim "$EAR_DESKTOP_API_URL"); fi
+          if [[ -z "$ingest" ]]; then ingest=$(trim "$EAR_DESKTOP_INGEST_URL"); fi
+          export EAR_DESKTOP_API_URL="$api" EAR_DESKTOP_INGEST_URL="$ingest"
+
+          package_args=(--require-mcp)
+          verify_args=(--expect-mcp)
+          build_version=$(trim "$PREPARED_BUILD_VERSION")
+          if [[ -n "$build_version" ]]; then
+            package_args+=(--build-version "$build_version")
+            verify_args+=(--expect-version "$build_version" --expect-channel dev)
+          fi
+          if [[ -n "$api" ]]; then
+            package_args+=(--require-api-url)
+            verify_args+=(--expect-api-url "$api")
+          else
+            verify_args+=(--expect-no-api-url)
+          fi
+          if [[ -n "$ingest" ]]; then
+            verify_args+=(--expect-ingest-url "$ingest")
+          else
+            verify_args+=(--expect-no-ingest-url)
+          fi
+          if [[ "$INCLUDE_EARLINK" == true ]]; then
+            package_args+=(--require-earlink)
+            verify_args+=(--expect-earlink)
+          else
+            verify_args+=(--expect-no-earlink)
+          fi
+          node scripts/package-macos.mjs "${package_args[@]}"
+          node scripts/verify-macos-package.mjs "${verify_args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ear-desktop-macos-arm64
+          if-no-files-found: error
+          path: |
+            desktop/release/macos/EAR-Desktop-*-arm64.dmg
+            desktop/release/macos/EAR-Desktop-*-arm64-mac.zip
+            desktop/release/macos/*.sha256
+            desktop/release/macos/build-manifest-darwin-arm64.json
 
   publish-dev-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [windows-continuous]
+    needs: [prepare-continuous, windows-continuous, macos-continuous]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     concurrency:
       group: desktop-dev-release
       cancel-in-progress: false
+    env:
+      EXPECTED_BUILD_VERSION: ${{ needs.prepare-continuous.outputs.build_version }}
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: ear-desktop-windows-x64
-          path: release-assets
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: ear-desktop-macos-arm64
+          path: release-assets/macos
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           path: release-source
-      - name: Validate dev artifact
-        run: python3 release-source/scripts/windows-release-assets.py validate dev release-assets
+      - name: Validate dev artifacts
+        run: |
+          python3 release-source/scripts/windows-release-assets.py validate dev release-assets/windows
+          python3 release-source/scripts/windows-release-assets.py validate-macos dev release-assets/macos
       - name: Check freshness and publish rolling dev release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 release-source/scripts/windows-release-assets.py publish-dev dev release-assets
+        run: python3 release-source/scripts/windows-release-assets.py publish-dev dev release-assets/windows --macos-directory release-assets/macos
 
   windows-official:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
@@ -544,9 +768,115 @@ jobs:
             desktop/release/windows/*.blockmap
             desktop/release/windows/latest.yml
 
+  macos-official:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: windows-release
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: ${{ vars.EAR_BACKEND_COMMIT }}
+      EAR_DESKTOP_API_URL: ${{ vars.EAR_DESKTOP_API_URL }}
+      EAR_DESKTOP_INGEST_URL: ${{ vars.EAR_DESKTOP_INGEST_URL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Validate official build inputs
+        run: |
+          [[ "$EAR_BACKEND_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo 'EAR_BACKEND_COMMIT must be a full lowercase commit SHA.' >&2; exit 1; }
+          node --input-type=module <<'JS'
+          import { readJson, releaseVersionPattern } from "./scripts/package-windows.mjs";
+          import { parseVerifyMacArgs } from "./scripts/verify-macos-package.mjs";
+
+          const { version } = readJson("package.json");
+          if (typeof version !== "string" || !releaseVersionPattern.test(version) ||
+              version.includes("-dev.") || process.env.GITHUB_REF_NAME !== `v${version}`) {
+            throw new Error("Tag must match an official package.json version.");
+          }
+          const args = ["--expect-api-url", process.env.EAR_DESKTOP_API_URL];
+          if ((process.env.EAR_DESKTOP_INGEST_URL || "").trim()) {
+            args.push("--expect-ingest-url", process.env.EAR_DESKTOP_INGEST_URL);
+          }
+          parseVerifyMacArgs(args);
+          JS
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: ${{ env.EAR_BACKEND_COMMIT }}
+          persist-credentials: false
+          path: Echo-As-Record
+      - name: Verify pinned backend revision
+        run: |
+          commit=$(git -C ../Echo-As-Record rev-parse HEAD)
+          [[ "$commit" == "$EAR_BACKEND_COMMIT" ]] || { echo 'Backend checkout does not match EAR_BACKEND_COMMIT.' >&2; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify native arm64
+        run: |
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(node -p process.arch)" == arm64 ]]
+          [[ "$(python3 -c 'import platform; print(platform.machine())')" == arm64 ]]
+      - run: python3 -m pip install --disable-pip-version-check uv==0.11.23
+      - name: Fetch only the pinned EarLink revision
+        env:
+          EARLINK_READ_TOKEN: ${{ secrets.EARLINK_READ_TOKEN }}
+        run: EARLINK_REQUIRED=true bash scripts/build-pinned-earlink-macos.sh fetch
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - name: Build pinned EarLink without credentials
+        run: bash scripts/build-pinned-earlink-macos.sh build
+      - name: Package and verify official macOS artifacts
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_NAME: ${{ secrets.CSC_NAME }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          verify_args=(
+            --official
+            --expect-version "${GITHUB_REF_NAME#v}"
+            --expect-channel latest
+            --expect-earlink
+            --expect-mcp
+            --expect-api-url "$EAR_DESKTOP_API_URL"
+          )
+          if [[ -n "${EAR_DESKTOP_INGEST_URL//[[:space:]]/}" ]]; then
+            verify_args+=(--expect-ingest-url "$EAR_DESKTOP_INGEST_URL")
+          else
+            verify_args+=(--expect-no-ingest-url)
+          fi
+          node scripts/package-macos.mjs --official
+          node scripts/verify-macos-package.mjs "${verify_args[@]}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ear-desktop-macos-arm64-official
+          if-no-files-found: error
+          path: |
+            desktop/release/macos/EAR-Desktop-*-arm64.dmg
+            desktop/release/macos/EAR-Desktop-*-arm64-mac.zip
+            desktop/release/macos/*.sha256
+            desktop/release/macos/build-manifest-darwin-arm64.json
+
   publish-draft-release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-official]
+    needs: [windows-official, macos-official]
     environment: windows-release
     permissions:
       contents: write
@@ -558,14 +888,20 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ear-desktop-windows-x64-official
-          path: release-assets
+          path: release-assets/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: ear-desktop-macos-arm64-official
+          path: release-assets/macos
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           path: release-source
-      - name: Validate official artifact
-        run: python3 release-source/scripts/windows-release-assets.py validate latest release-assets
+      - name: Validate official artifacts
+        run: |
+          python3 release-source/scripts/windows-release-assets.py validate latest release-assets/windows
+          python3 release-source/scripts/windows-release-assets.py validate-macos latest release-assets/macos
       - name: Verify tag target and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -576,12 +912,12 @@ jobs:
           tag_object=$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
           read -r object_type object_sha <<< "$tag_object"
           for ((depth = 0; depth < 16; depth++)); do
-            [[ $object_type == tag ]] || break
-            [[ $object_sha =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid annotated tag object SHA.' >&2; exit 1; }
+            [[ "$object_type" == tag ]] || break
+            [[ "$object_sha" =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid annotated tag object SHA.' >&2; exit 1; }
             tag_object=$(gh api "$repo/git/tags/$object_sha" --jq '.object | [.type, .sha] | @tsv')
             read -r object_type object_sha <<< "$tag_object"
           done
-          if [[ $object_type != commit || $object_sha != "$GITHUB_SHA" ]]; then
+          if [[ "$object_type" != commit || "$object_sha" != "$GITHUB_SHA" ]]; then
             echo 'Tag target does not match the workflow commit.' >&2
             exit 1
           fi
@@ -595,7 +931,13 @@ jobs:
             *) printf 'Unexpected release lookup result (exit %s):\n%s\n' "$rc" "$response" >&2; exit 1 ;;
           esac
 
-          installer="EAR-Desktop-Setup-${GITHUB_REF_NAME#v}-x64.exe"
+          version="${GITHUB_REF_NAME#v}"
+          installer="EAR-Desktop-Setup-${version}-x64.exe"
+          dmg="EAR-Desktop-${version}-arm64.dmg"
+          zip="EAR-Desktop-${version}-arm64-mac.zip"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "EAR Desktop $GITHUB_REF_NAME" \
-            "$installer" "$installer.sha256" "$installer.blockmap" latest.yml build-manifest.json
+            "windows/$installer" "windows/$installer.sha256" "windows/$installer.blockmap" \
+            windows/latest.yml windows/build-manifest.json \
+            "macos/$dmg" "macos/$dmg.sha256" "macos/$zip" "macos/$zip.sha256" \
+            macos/build-manifest-darwin-arm64.json

@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  closeSync, copyFileSync, cpSync, createReadStream, fstatSync, lstatSync, mkdirSync, mkdtempSync,
-  openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
+  copyFileSync, cpSync, createReadStream, lstatSync, mkdirSync, mkdtempSync,
+  readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readAsarJson } from './package-asar.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 export const windowsOutputDir = join(root, 'release', 'windows')
@@ -19,38 +20,7 @@ export const STABLE_FEED_URL = 'https://github.com/Echo-As-Record/EAR-Desktop/re
 export const DEV_FEED_URL = 'https://github.com/Echo-As-Record/EAR-Desktop/releases/download/dev-latest'
 export const releaseVersionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-dev\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?)?$/
 
-export function readAsarJson(asarPath, relativePosixPath) {
-  const segments = relativePosixPath.split('/')
-  assert.ok(segments.every(part => part && part !== '.' && part !== '..' && !part.includes('\\')), 'Expected a relative POSIX ASAR path')
-  const fd = openSync(asarPath, 'r')
-  try {
-    const size = fstatSync(fd).size
-    const read = (length, offset) => {
-      assert.ok(Number.isSafeInteger(length) && Number.isSafeInteger(offset) && length >= 0 && offset >= 0
-        && length <= size - offset, 'Invalid ASAR bounds')
-      const buffer = Buffer.alloc(length)
-      assert.equal(readSync(fd, buffer, 0, length, offset), length, 'Truncated ASAR')
-      return buffer
-    }
-    const pickle = read(16, 0)
-    const [sizePayload, headerSize, headerPayload, jsonLength] = [0, 4, 8, 12].map(i => pickle.readUInt32LE(i))
-    const fileBase = 8 + headerSize
-    assert.ok(sizePayload === 4 && headerPayload === headerSize - 4 && jsonLength <= headerPayload - 4
-      && jsonLength > 0 && jsonLength <= 16 * 1024 * 1024 && fileBase <= size, 'Invalid ASAR Pickle header')
-    let node = JSON.parse(read(jsonLength, 16).toString('utf8'))
-    for (const part of segments) {
-      assert.ok(node?.files && Object.hasOwn(node.files, part), 'Missing ASAR member: ' + relativePosixPath)
-      node = node.files[part]
-    }
-    assert.ok(node && !node.unpacked && typeof node.offset === 'string' && /^[0-9]+$/.test(node.offset),
-      'Expected an embedded ASAR file: ' + relativePosixPath)
-    assert.ok(Number.isSafeInteger(node.size) && node.size >= 2 && node.size <= 64 * 1024,
-      'Invalid ASAR JSON member size: ' + relativePosixPath)
-    return JSON.parse(read(node.size, fileBase + Number(node.offset)).toString('utf8'))
-  } finally {
-    closeSync(fd)
-  }
-}
+export { readAsarJson }
 
 export function parsePackageArgs(args) {
   const options = { skipBuild: false, official: false, requireEarlink: false, requireMcp: false, requireFfmpeg: false, requireApiUrl: false }
