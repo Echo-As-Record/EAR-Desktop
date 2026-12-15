@@ -91,7 +91,7 @@ export class SavedSessionStore {
     return {
       encryptionAvailable,
       hasSavedSession: Boolean(encryptionAvailable && scopeKey && Object.hasOwn(data.entries, scopeKey)),
-      rememberPreference: encryptionAvailable && (data.rememberPreference ?? true),
+      rememberPreference: Boolean(encryptionAvailable && data.rememberPreference),
     }
   }
 
@@ -114,7 +114,8 @@ export class SavedSessionStore {
   forget(scopeKey: string | null, updatePreference?: boolean): void {
     const data = this.readStrict()
     const hasEntry = scopeKey !== null && Object.hasOwn(data.entries, scopeKey)
-    if (!hasEntry && (updatePreference === undefined || updatePreference === data.rememberPreference)) return
+    const currentPreference = data.rememberPreference ?? false
+    if (!hasEntry && (updatePreference === undefined || updatePreference === currentPreference)) return
     if (hasEntry && scopeKey !== null) delete data.entries[scopeKey]
     if (updatePreference !== undefined) data.rememberPreference = updatePreference
     writePrivateJson(this.filePath, data)

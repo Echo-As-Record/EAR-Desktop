@@ -898,11 +898,11 @@ function App() {
             <NetworkSettingsPanel settings={network} earLinkStatus={linkStatus} signedIn={!!identity} offline={offlinePreview}
               onSaved={applyNetworkSettings} onEarLinkStatus={setLinkStatus} onOpenEarLink={openConnections} />
             {modelGeneration !== null && page === 'settings' && settingsSection === 'general' &&
-              <AccountModelPanel key={modelGeneration} status={accountModel} onChanged={accountModelChanged}
+              <AccountModelPanel key={`account-model:${modelGeneration}`} status={accountModel} onChanged={accountModelChanged}
                 onReload={() => { setModelStatus(null); setModelRequest(n => n + 1) }} />}
             {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
-              <CloudControls key={identity.subject} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
-            <ModuleSettingsPanel key={identity?.subject ?? 'signed-out'} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
+              <CloudControls key={`cloud-controls:${identity.subject}`} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
+            <ModuleSettingsPanel key={`module-settings:${identity?.subject ?? 'signed-out'}`} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
               uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
               onCapture={() => openCapture('microphone')} />
           </div>

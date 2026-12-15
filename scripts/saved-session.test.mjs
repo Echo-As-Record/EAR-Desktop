@@ -57,7 +57,9 @@ test('saved sessions reopen by scope, persist preference and never write a raw t
   const cipher = makeCipher()
   const store = new SavedSessionStore(file, cipher)
   const other = 'earlink-gateway://' + 'a'.repeat(64)
-  assert.deepEqual(store.status(origin), { encryptionAvailable: true, hasSavedSession: false, rememberPreference: true })
+  assert.deepEqual(store.status(origin), { encryptionAvailable: true, hasSavedSession: false, rememberPreference: false })
+  store.forget(origin, false)
+  await assert.rejects(() => stat(file), { code: 'ENOENT' })
   assert.equal(store.save(origin, token + '!'), false)
   assert.equal(store.save('', token), false)
   assert.equal(store.save('x'.repeat(513), token), false)
@@ -68,6 +70,7 @@ test('saved sessions reopen by scope, persist preference and never write a raw t
   if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o777, 0o600)
 
   const reopened = new SavedSessionStore(file, cipher)
+  assert.deepEqual(reopened.status(origin), { encryptionAvailable: true, hasSavedSession: true, rememberPreference: true })
   assert.equal(reopened.load(origin), token)
   assert.equal(reopened.load(null), null)
   cipher.available = false
