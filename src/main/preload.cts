@@ -153,6 +153,8 @@ const earLink: EarLinkBridge = {
   copyRelayApprovalId: () => ipcRenderer.invoke('earlink:copy-relay-approval-id'),
   openRelayAdmin: () => ipcRenderer.invoke('earlink:open-relay-admin'),
   dismissRelayApproval: () => ipcRenderer.invoke('earlink:dismiss-relay-approval'),
+  pairGateway: invite => ipcRenderer.invoke('earlink:pair-gateway', invite),
+  unpairGateway: () => ipcRenderer.invoke('earlink:unpair-gateway'),
   onChanged: listener => {
     const channel = 'earlink:changed'
     const notify = () => listener()

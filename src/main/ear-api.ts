@@ -33,6 +33,12 @@ export function connectionOrigin(value: string): string | null {
 
 export const defaultSshTunnelOrigin = 'http://127.0.0.1:18187'
 
+export function loopbackHttpOrigin(value: string): string | null {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(value)
+  if (!match || Number(match[1]) > 65535) return null
+  return value
+}
+
 export function sshTunnelOrigin(value: string): string | null {
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > 1024) return null
@@ -263,6 +269,12 @@ export class EarSession {
       if (typeof result.link !== 'string') throw new EarError('invalid_response')
       const link = new URL(result.link)
       const version = link.searchParams.get('v')
+      const isLoopbackActive = sshTunnelOrigin(active.origin) !== null
+      const validServerOrigin = (candidate: string | null): boolean => {
+        if (candidate === null) return false
+        if (candidate === active.origin) return true
+        return isLoopbackActive && sshTunnelOrigin(candidate) !== null
+      }
       if (version === '2') {
         const keys = [...link.searchParams.keys()]
         const origin = link.searchParams.get('origin')
@@ -272,7 +284,7 @@ export class EarSession {
             link.protocol !== 'ear-device-pair:' || link.host || link.pathname || link.hash ||
             new Set(keys).size !== keys.length ||
             keys.some(key => !['v', 'invite', 'device_id', 'origin'].includes(key)) ||
-            (origin !== null && origin !== active.origin) ||
+            (origin !== null && !validServerOrigin(origin)) ||
             !deviceId || !/^desktop_[0-9a-f]{32}$/.test(deviceId) ||
             !invite || !/^earlink-pair:[A-Za-z0-9+/=_-]{16,4096}$/.test(invite)) {
           throw new EarError('invalid_response')
@@ -282,7 +294,7 @@ export class EarSession {
       if (version !== null) throw new EarError('invalid_response')
       const token = link.searchParams.get('token')
       if (link.protocol !== 'ear-device-pair:' || link.host || link.pathname || link.hash ||
-          link.searchParams.size !== 2 || link.searchParams.get('origin') !== active.origin ||
+          link.searchParams.size !== 2 || !validServerOrigin(link.searchParams.get('origin')) ||
           !token || !/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw new EarError('invalid_response')
       const reply = object(await this.get({ origin: active.origin, token: '' }, '/v1/devices/redeem',
         signal, { token, endpoint_id: endpoint, name: 'EAR Desktop' }, 'POST', 200))

@@ -309,3 +309,50 @@ test('pairDesktop v2 rejects invalid links without attempting redemption', async
     })
   }
 })
+
+test('earlink_cloud mode derives activeOrigin dynamically from setTunnelOrigin without persisting the ephemeral port', t => {
+  const file = settingsFile(t)
+  const store = new NetworkSettingsStore(file, null)
+  const saved = store.save({ mode: 'earlink_cloud' })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.value.mode, 'earlink_cloud')
+  assert.equal(saved.value.activeOrigin, null)
+
+  const gwA = 'a'.repeat(64)
+  const gwB = 'b'.repeat(64)
+  const updated = store.setTunnelOrigin('http://127.0.0.1:54321', gwA)
+  assert.ok(updated)
+  assert.equal(updated.activeOrigin, 'http://127.0.0.1:54321')
+  assert.equal(updated.activeGatewayId, gwA)
+  assert.ok(updated.revision > saved.value.revision)
+  // Duplicate call with same origin + gatewayId is a no-op
+  assert.equal(store.setTunnelOrigin('http://127.0.0.1:54321', gwA), null)
+  // Replacing gateway on same port still produces a new revision and route identity
+  const replaced = store.setTunnelOrigin('http://127.0.0.1:54321', gwB)
+  assert.ok(replaced)
+  assert.equal(replaced.activeGatewayId, gwB)
+  assert.ok(replaced.revision > updated.revision)
+  // Non-loopback tunnel origin is rejected (normalized to null)
+  const cleared = store.setTunnelOrigin('https://evil.example.org', gwB)
+  assert.ok(cleared)
+  assert.equal(cleared.activeOrigin, null)
+  assert.equal(cleared.activeGatewayId, undefined)
+
+  // Reloaded store preserves earlink_cloud mode with activeOrigin=null until runtime tunnel reports ready
+  const reloaded = new NetworkSettingsStore(file, null)
+  assert.equal(reloaded.current().mode, 'earlink_cloud')
+  assert.equal(reloaded.current().activeOrigin, null)
+})
+
+test('pairDesktop over dynamic loopback tunnel accepts upstream loopback origin in link', async () => {
+  const dynamicTunnelOrigin = 'http://127.0.0.1:54321'
+  const v1 = pairLink({ origin: sshOrigin, token: redemptionToken })
+  const { session: s1, calls: c1 } = await pairingSession(dynamicTunnelOrigin, v1)
+  assert.deepEqual(await s1.pairDesktop(endpoint), ok({ invite, deviceId }))
+  assertPairingCalls(c1, dynamicTunnelOrigin, true)
+
+  const v2 = v2Link({ origin: sshOrigin })
+  const { session: s2, calls: c2 } = await pairingSession(dynamicTunnelOrigin, v2)
+  assert.deepEqual(await s2.pairDesktop(endpoint), ok({ invite, deviceId }))
+  assertPairingCalls(c2, dynamicTunnelOrigin, false)
+})

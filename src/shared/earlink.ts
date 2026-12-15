@@ -17,6 +17,8 @@ export const earLinkChannels = {
   copyRelayApprovalId: 'earlink:copy-relay-approval-id',
   openRelayAdmin: 'earlink:open-relay-admin',
   dismissRelayApproval: 'earlink:dismiss-relay-approval',
+  pairGateway: 'earlink:pair-gateway',
+  unpairGateway: 'earlink:unpair-gateway',
   changed: 'earlink:changed',
 } as const
 
@@ -33,12 +35,24 @@ export interface EarLinkPairing {
   name: string
 }
 
+export interface EarLinkCloudGatewayStatus {
+  revision?: number
+  state: 'unpaired' | 'ready' | 'error'
+  endpointId: string | null
+  name: string | null
+  relay: string | null
+  localOrigin: string | null
+  connected: boolean
+  error: string | null
+}
+
 export interface EarLinkStatus {
   state: 'starting' | 'ready' | 'missing' | 'failed'
   endpointId: string | null
   peers: EarLinkPeer[]
   pairings: EarLinkPairing[]
   relay?: EarLinkRelayStatus
+  cloudGateway?: EarLinkCloudGatewayStatus
   receivingEnabled?: boolean
   receivingFiles?: number
   importingRecordings?: number
@@ -87,5 +101,7 @@ export interface EarLinkBridge {
   copyRelayApprovalId(): Promise<void>
   openRelayAdmin(): Promise<void>
   dismissRelayApproval(): Promise<void>
+  pairGateway(invite: string): Promise<EarLinkStatus>
+  unpairGateway(): Promise<EarLinkStatus>
   onChanged(listener: () => void): () => void
 }

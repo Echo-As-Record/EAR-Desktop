@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { channels } from '../shared/ear.js'
+import { channels, networkRouteKey, type NetworkSettings } from '../shared/ear.js'
 import { earLinkChannels } from '../shared/earlink.js'
 import { desktopActivityChannels } from '../shared/desktop-activity.js'
 import { confirmedMeetingCaptureEvent, meetingChannels, type MeetingPromptChoice } from '../shared/meeting.js'
@@ -63,6 +63,7 @@ function readCloudOrigin(key: string): string | null {
 const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
 let networkStore: NetworkSettingsStore | undefined
+let appliedRouteKey: string | undefined
 
 function networkSettingsStore(): NetworkSettingsStore {
   return networkStore ??= new NetworkSettingsStore(join(app.getPath('userData'), 'network-settings.json'), cloudOrigin)
@@ -70,6 +71,31 @@ function networkSettingsStore(): NetworkSettingsStore {
 
 function effectiveIngestOrigin(activeOrigin: string | null): string | null {
   return activeOrigin !== null && activeOrigin === cloudOrigin ? ingestOrigin : null
+}
+
+function broadcastNetworkSettings(next: NetworkSettings): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
+    const contents = window.webContents
+    if (contents.isDestroyed() || !sessions.has(contents.id)) continue
+    contents.send(channels.networkChanged, next)
+  }
+}
+
+function applyNetworkSnapshot(next: NetworkSettings): void {
+  const nextRouteKey = networkRouteKey(next)
+  if (appliedRouteKey !== undefined && nextRouteKey !== appliedRouteKey) {
+    const nextOrigin = next.activeOrigin
+    recordings?.setIngestOrigin(effectiveIngestOrigin(nextOrigin))
+    for (const [id, entry] of sessions) {
+      stopTransfers(id)
+      entry.view.setOrigin(nextOrigin)
+      entry.business.setOrigin(nextOrigin)
+      entry.admin.setOrigin(nextOrigin)
+    }
+  }
+  appliedRouteKey = nextRouteKey
+  broadcastNetworkSettings(next)
 }
 
 let recordings: Recordings | undefined
@@ -247,24 +273,7 @@ ipcMain.handle(channels.saveNetworkSettings, (event, input: unknown) => {
   if (next.mode === previous.mode && next.sshUrl === previous.sshUrl &&
       next.domainUrl === previous.domainUrl && next.corrupted === previous.corrupted) return result
 
-  const originChanged = next.activeOrigin !== previous.activeOrigin
-  if (originChanged) {
-    const nextOrigin = next.activeOrigin
-    recordings?.setIngestOrigin(effectiveIngestOrigin(nextOrigin))
-    for (const [id, entry] of sessions) {
-      stopTransfers(id)
-      entry.view.setOrigin(nextOrigin)
-      entry.business.setOrigin(nextOrigin)
-      entry.admin.setOrigin(nextOrigin)
-    }
-  }
-
-  for (const window of BrowserWindow.getAllWindows()) {
-    if (window.isDestroyed()) continue
-    const contents = window.webContents
-    if (contents.isDestroyed() || !sessions.has(contents.id)) continue
-    contents.send(channels.networkChanged, next)
-  }
+  applyNetworkSnapshot(next)
   return result
 })
 ipcMain.handle(channels.connect, async (event, token: unknown, expectedOrigin: unknown) => {
@@ -563,6 +572,8 @@ ipcMain.handle(earLinkChannels.openRelayAdmin, event => {
   return shell.openExternal(earLinkRelayAdmin)
 })
 ipcMain.handle(earLinkChannels.dismissRelayApproval, event => earLinkFor(event).dismissRelayApproval())
+ipcMain.handle(earLinkChannels.pairGateway, (event, invite: unknown) => earLinkFor(event).pairGateway(invite))
+ipcMain.handle(earLinkChannels.unpairGateway, event => earLinkFor(event).unpairGateway())
 
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
@@ -610,7 +621,9 @@ function openWindow(): void {
     contents.once('destroyed', () => previewViews.delete(contentsId))
   } else {
     const contentsId = contents.id
-    const origin = networkSettingsStore().current().activeOrigin
+    const currentSettings = networkSettingsStore().current()
+    const origin = currentSettings.activeOrigin
+    appliedRouteKey ??= networkRouteKey(currentSettings)
     const view = new ModuleView(window, origin)
     const admin = new EarSession(origin, fetch, () => {
       if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
@@ -725,6 +738,9 @@ void app.whenReady().then(() => {
     const relay = earLinkRelayArgs(linkRoot)
     earLink = new EarLinkService(linkRoot,
       () => earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged), relay.active, () => {
+        const route = earLink?.cloudGatewayRoute() ?? { origin: null, endpointId: null }
+        const updatedNetwork = networkSettingsStore().setTunnelOrigin(route.origin, route.endpointId)
+        if (updatedNetwork) applyNetworkSnapshot(updatedNetwork)
         for (const window of BrowserWindow.getAllWindows()) {
           const contents = window.webContents
           if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(earLinkChannels.changed)

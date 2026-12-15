@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { NetworkMode, NetworkSettings, Result } from '../shared/ear.js'
-import { connectionOrigin, defaultSshTunnelOrigin, sshTunnelOrigin } from './ear-api.js'
+import { connectionOrigin, defaultSshTunnelOrigin, loopbackHttpOrigin, sshTunnelOrigin } from './ear-api.js'
 
 type State = Pick<NetworkSettings, 'mode' | 'sshUrl' | 'domainUrl'> & { corrupted: boolean }
 
@@ -13,7 +13,7 @@ function plainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function networkMode(value: unknown): value is NetworkMode {
-  return value === 'earlink' || value === 'ssh' || value === 'domain'
+  return value === 'earlink' || value === 'earlink_cloud' || value === 'ssh' || value === 'domain'
 }
 
 function missingFile(error: unknown): boolean {
@@ -23,6 +23,8 @@ function missingFile(error: unknown): boolean {
 export class NetworkSettingsStore {
   private state: State
   private revision = 1
+  private tunnelOrigin: string | null = null
+  private tunnelGatewayId: string | null = null
 
   constructor(private readonly file: string, private readonly bakedOrigin: string | null) {
     this.state = this.load()
@@ -53,6 +55,17 @@ export class NetworkSettingsStore {
     return this.defaultState(true)
   }
 
+  setTunnelOrigin(origin: string | null, gatewayId: string | null = null): NetworkSettings | null {
+    const normalizedOrigin = origin === null ? null : loopbackHttpOrigin(origin)
+    const normalizedGateway = normalizedOrigin !== null && typeof gatewayId === 'string' && /^[a-f0-9]{64}$/.test(gatewayId)
+      ? gatewayId : null
+    if (normalizedOrigin === this.tunnelOrigin && normalizedGateway === this.tunnelGatewayId) return null
+    this.tunnelOrigin = normalizedOrigin
+    this.tunnelGatewayId = normalizedGateway
+    this.revision++
+    return this.current()
+  }
+
   current(): NetworkSettings {
     const { mode, sshUrl, domainUrl, corrupted } = this.state
     return {
@@ -60,7 +73,11 @@ export class NetworkSettingsStore {
       mode,
       sshUrl,
       domainUrl,
-      activeOrigin: mode === 'ssh' ? sshUrl : mode === 'domain' ? domainUrl : null,
+      activeOrigin: mode === 'ssh' ? sshUrl
+        : mode === 'domain' ? domainUrl
+          : mode === 'earlink_cloud' ? this.tunnelOrigin
+            : null,
+      ...(mode === 'earlink_cloud' && this.tunnelGatewayId ? { activeGatewayId: this.tunnelGatewayId } : {}),
       defaultMode: this.bakedOrigin ? 'domain' : 'earlink',
       bakedOrigin: this.bakedOrigin,
       ...(corrupted ? { corrupted: true } : {}),

@@ -4,14 +4,15 @@ import { existsSync } from 'node:fs'
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
-import type { EarLinkInvite, EarLinkPairing, EarLinkPeer, EarLinkRecording, EarLinkRelayStatus, EarLinkStatus } from '../shared/earlink.js'
-import { connectionOrigin } from './ear-api.js'
+import type { EarLinkCloudGatewayStatus, EarLinkInvite, EarLinkPairing, EarLinkPeer, EarLinkRecording, EarLinkRelayStatus, EarLinkStatus } from '../shared/earlink.js'
+import { connectionOrigin, loopbackHttpOrigin } from './ear-api.js'
 
 const endpointPattern = /^[a-f0-9]{64}$/
 const recordingPattern = /^[a-f0-9]{32}$/
 const maxFrameLength = 1024 * 1024
 const startupTimeoutMs = 60_000
 const replyTimeoutMs = 15_000
+const gatewayPairTimeoutMs = 40_000
 const productionRelay = 'https://relay.mythlink.cn:30000'
 const defaultQuicPort = 7842
 export const earLinkRelayAdmin = `${productionRelay}/admin/`
@@ -19,7 +20,7 @@ export const earLinkRelayAdmin = `${productionRelay}/admin/`
 type Helper = ChildProcessByStdio<Writable, Readable, null>
 type Command = { executable: string; args: string[] }
 type Pending = { resolve(value: unknown): void; reject(error: Error): void }
-type HelperStatus = Pick<EarLinkStatus, 'endpointId' | 'peers' | 'receivingEnabled' | 'receivingFiles' | 'importingRecordings'>
+type HelperStatus = Pick<EarLinkStatus, 'endpointId' | 'peers' | 'cloudGateway' | 'receivingEnabled' | 'receivingFiles' | 'importingRecordings'>
 type PendingPairing = EarLinkPairing & { expiresAt: number }
 
 function object(value: unknown): Record<string, unknown> {
@@ -54,11 +55,45 @@ function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
+function readCloudGateway(value: unknown): EarLinkCloudGatewayStatus | undefined {
+  if (value === undefined) return undefined
+  const { revision, state, endpoint_id: endpointId, name: label, relay, local_origin: localOrigin, connected, error } = object(value)
+  const validRevision = revision === undefined ? undefined : count(revision)
+  if ((revision !== undefined && validRevision === undefined) || (state !== 'unpaired' && state !== 'ready' && state !== 'error')) {
+    throw new Error('EarLink returned invalid cloud gateway status.')
+  }
+  const validEndpoint = endpointId === null ? null : matches(endpointId, endpointPattern) ? endpointId : undefined
+  const validName = label === null ? null : name(label) ? label : undefined
+  const validRelay = relay === null ? null : typeof relay === 'string' && connectionOrigin(relay) === relay ? relay : undefined
+  const validOrigin = localOrigin === null ? null : typeof localOrigin === 'string' ? loopbackHttpOrigin(localOrigin) : null
+  const validError = error === null || error === undefined ? null
+    : typeof error === 'string' && error.length <= 512 && !/[\p{Cc}\p{Cf}]/u.test(error) ? error : 'Gateway error'
+  if (validEndpoint === undefined || validName === undefined || validRelay === undefined
+    || (localOrigin !== null && validOrigin === null)
+    || typeof connected !== 'boolean'
+    || (state === 'ready' && (!validEndpoint || !validOrigin))
+    || (state === 'unpaired' && (validEndpoint !== null || validOrigin !== null))) {
+    throw new Error('EarLink returned invalid cloud gateway status.')
+  }
+  return {
+    ...(validRevision !== undefined ? { revision: validRevision } : {}),
+    state,
+    endpointId: validEndpoint,
+    name: validName,
+    relay: validRelay,
+    localOrigin: validOrigin,
+    connected,
+    error: validError,
+  }
+}
+
 function readStatus(value: unknown): HelperStatus {
-  const { endpoint_id: endpointId, peers, receiving_enabled, receiving_files, importing_recordings } = object(value)
+  const { endpoint_id: endpointId, peers, cloud_gateway, receiving_enabled, receiving_files, importing_recordings } = object(value)
   if (!matches(endpointId, endpointPattern) || !Array.isArray(peers)) throw new Error('EarLink returned invalid devices.')
+  const cloudGateway = readCloudGateway(cloud_gateway)
   return {
     endpointId,
+    ...(cloudGateway !== undefined ? { cloudGateway } : {}),
     receivingEnabled: typeof receiving_enabled === 'boolean' ? receiving_enabled : undefined,
     receivingFiles: count(receiving_files),
     importingRecordings: count(importing_recordings),
@@ -165,9 +200,8 @@ export class EarLinkService {
             const status = readStatus(frame.params)
             if (this.state !== 'starting') return fail()
             clearTimeout(timer)
-            this.lastStatus = status
             this.state = 'ready'
-            this.onChanged()
+            this.setLastStatus(status, true)
           } else {
             this.receive(frame)
           }
@@ -191,8 +225,26 @@ export class EarLinkService {
   private receive(frame: Record<string, unknown>): void {
     if (typeof frame.id === 'string') {
       const request = this.pending.get(frame.id)
-      if (frame.error) request?.reject(new Error('EarLink could not complete the request.'))
-      else request?.resolve(frame.result)
+      if (frame.error) {
+        const message = frame.error !== null && typeof frame.error === 'object' && !Array.isArray(frame.error)
+          && typeof (frame.error as Record<string, unknown>).message === 'string'
+          ? String((frame.error as Record<string, unknown>).message)
+          : 'EarLink could not complete the request.'
+        request?.reject(new Error(message))
+      } else {
+        request?.resolve(frame.result)
+      }
+      return
+    }
+    if (frame.method === 'gateway.changed') {
+      try {
+        const cloudGateway = readCloudGateway(frame.params)
+        if (this.lastStatus && cloudGateway) {
+          this.setLastStatus({ ...this.lastStatus, cloudGateway }, true)
+        }
+      } catch {
+        // Ignore malformed gateway notifications without tearing down phone reception.
+      }
       return
     }
     if (frame.method === 'pairing.requested') {
@@ -235,11 +287,38 @@ export class EarLinkService {
     this.clearExpiredPairings()
     if (!matches(endpointId, endpointPattern)
       || !(endpointId === this.lastStatus?.endpointId
+        || endpointId === this.lastStatus?.cloudGateway?.endpointId
         || this.lastStatus?.peers.some(peer => peer.endpointId === endpointId)
         || Array.from(this.pairings.values()).some(pairing => pairing.endpointId === endpointId))) {
       throw new Error('Unknown EarLink device.')
     }
     return endpointId
+  }
+
+  private setLastStatus(status: HelperStatus | null, forceNotify = false): void {
+    let merged = status
+    const prevGw = this.lastStatus?.cloudGateway
+    const nextGw = status?.cloudGateway
+    if (merged && prevGw?.revision !== undefined && nextGw?.revision !== undefined && nextGw.revision < prevGw.revision) {
+      merged = { ...merged, cloudGateway: prevGw }
+    }
+    const effectiveGw = merged?.cloudGateway
+    const routeChanged = (prevGw?.state === 'ready' ? prevGw.localOrigin : null) !== (effectiveGw?.state === 'ready' ? effectiveGw.localOrigin : null)
+      || (prevGw?.state === 'ready' ? prevGw.endpointId : null) !== (effectiveGw?.state === 'ready' ? effectiveGw.endpointId : null)
+    this.lastStatus = merged
+    if (forceNotify || routeChanged) this.onChanged()
+  }
+
+  cloudGatewayRoute(): { origin: string | null; endpointId: string | null } {
+    if (this.state !== 'ready') return { origin: null, endpointId: null }
+    const gw = this.lastStatus?.cloudGateway
+    return gw?.state === 'ready'
+      ? { origin: gw.localOrigin, endpointId: gw.endpointId }
+      : { origin: null, endpointId: null }
+  }
+
+  cloudGatewayOrigin(): string | null {
+    return this.cloudGatewayRoute().origin
   }
 
   async checkRelay(): Promise<EarLinkStatus> {
@@ -335,12 +414,12 @@ export class EarLinkService {
     }
   }
 
-  private request(method: string, params: object = {}): Promise<unknown> {
+  private request(method: string, params: object = {}, timeoutMs = replyTimeoutMs): Promise<unknown> {
     const child = this.child
     if (!child || this.state !== 'ready') return Promise.reject(new Error('EarLink is not ready.'))
     const id = String(this.nextId++)
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => fail(new Error('EarLink did not respond.')), replyTimeoutMs)
+      const timer = setTimeout(() => fail(new Error('EarLink did not respond.')), timeoutMs)
       const finish = () => {
         clearTimeout(timer)
         this.pending.delete(id)
@@ -356,7 +435,7 @@ export class EarLinkService {
       const child = this.child
       try {
         const status = readStatus(await this.request('status'))
-        if (child === this.child) this.lastStatus = status
+        if (child === this.child) this.setLastStatus(status)
       } catch (error) {
         if (child === this.child) child?.kill()
         throw error
@@ -367,6 +446,7 @@ export class EarLinkService {
       state: this.state,
       endpointId: this.lastStatus?.endpointId ?? null,
       peers: this.lastStatus?.peers ?? [],
+      ...(this.lastStatus?.cloudGateway !== undefined ? { cloudGateway: this.lastStatus.cloudGateway } : {}),
       receivingEnabled: this.lastStatus?.receivingEnabled,
       receivingFiles: this.lastStatus?.receivingFiles,
       importingRecordings: this.lastStatus?.importingRecordings,
@@ -387,8 +467,26 @@ export class EarLinkService {
     const child = this.child
     const result = readStatus(await this.request('recording.set_receiving', { enabled }))
     if (result.receivingEnabled !== enabled || this.child !== child) throw new Error('EarLink did not change recording reception.')
-    this.lastStatus = result
-    this.onChanged()
+    this.setLastStatus(result, true)
+    return this.status()
+  }
+
+  async pairGateway(invite: unknown): Promise<EarLinkStatus> {
+    if (typeof invite !== 'string') throw new Error('请输入有效的 EarLink 网关配对码（earlink-pair:...）。')
+    const trimmed = invite.trim()
+    if (!matches(trimmed, /^earlink-pair:[A-Za-z0-9_-]{16,8192}$/)) {
+      throw new Error('请输入有效的 EarLink 网关配对码（earlink-pair:...）。')
+    }
+    const child = this.child
+    const status = readStatus(await this.request('gateway.pair', { invite: trimmed }, gatewayPairTimeoutMs))
+    if (this.child === child) this.setLastStatus(status, true)
+    return this.status()
+  }
+
+  async unpairGateway(): Promise<EarLinkStatus> {
+    const child = this.child
+    const status = readStatus(await this.request('gateway.unpair'))
+    if (this.child === child) this.setLastStatus(status, true)
     return this.status()
   }
 

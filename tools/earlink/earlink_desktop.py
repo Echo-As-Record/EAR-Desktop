@@ -12,15 +12,20 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 import threading
+from urllib.parse import urlsplit
 import uuid
 
+import iroh
 from iroh import IrohError
 import qrcode
 from qrcode.image.pure import PyPNGImage
 
-from earlink import EarLinkServer, PairingRequest
-from earlink.wire import ENDPOINT_ID, valid
+from earlink import EarLinkHttpTunnel, EarLinkServer, PairingRequest, ProtocolError, pair_gateway
+from earlink.http_tunnel import parse_invite_descriptor
+from earlink.identity import load_secret
+from earlink.wire import DEFAULT_RELAY_QUIC_PORT, ENDPOINT_ID, direct_addresses, display_name, relay_address, valid
 from capture_inbox import CaptureInbox
 from recording_imports import ImportRejected, RecordingImports, recording_request
 from relay_admission import check_admission, has_managed_admission, watch_admission
@@ -29,6 +34,8 @@ from relay_admission import check_admission, has_managed_admission, watch_admiss
 REQUEST_LIMIT = 65_536
 IMPORT_LIMIT = 4
 INVITE_SECONDS = 120
+GATEWAY_PAIR_TIMEOUT = 35
+CLOUD_GATEWAY_FILE = "cloud-gateway.json"
 
 
 def send(message: dict) -> None:
@@ -63,8 +70,55 @@ def stdio_requests() -> asyncio.Queue[bytes]:
     return queue
 
 
+def normalize_gateway_peer(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid cloud gateway configuration")
+    endpoint_id = raw.get("id")
+    relay = raw.get("relay", "")
+    port = raw.get("relay_quic_port", DEFAULT_RELAY_QUIC_PORT)
+    addrs = raw.get("addrs", [])
+    name = display_name(raw.get("name", "EAR Gateway"))
+    if (
+        not valid(ENDPOINT_ID, endpoint_id)
+        or not isinstance(relay, str)
+        or (relay and urlsplit(relay_address(relay)).scheme != "https")
+        or type(port) is not int
+        or not 1 <= port <= 65_535
+        or not isinstance(addrs, list)
+        or len(addrs) > 16
+        or not all(isinstance(item, str) for item in addrs)
+        or len(direct_addresses(addrs)) != len(addrs)
+    ):
+        raise ValueError("Invalid cloud gateway configuration")
+    return {
+        "id": endpoint_id,
+        "name": name,
+        "relay": relay_address(relay) if relay else "",
+        "relay_quic_port": port,
+        "addrs": direct_addresses(addrs),
+    }
+
+
+def stage_gateway_file(state_dir: Path, peer: dict) -> Path:
+    state_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=state_dir, prefix=".cloud-gateway-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(peer, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        with suppress(OSError):
+            os.chmod(temp, 0o600)
+        return Path(temp)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+
+
 class DesktopEndpoint:
     def __init__(self, args: argparse.Namespace):
+        self.state_dir: Path = args.state_dir
+        self.allow_file_key: bool = args.allow_file_key
         self.server = EarLinkServer(
             relay_url=args.relay,
             relay_quic_port=args.relay_quic_port,
@@ -80,16 +134,205 @@ class DesktopEndpoint:
         self.imports = RecordingImports(args.state_dir)
         self.pairing: tuple[str, asyncio.Future[bool]] | None = None
         self.importing: dict[str, tuple[dict, asyncio.Task[dict]]] = {}
+        self.gateway_peer: dict | None = None
+        self.gateway_tunnel: EarLinkHttpTunnel | None = None
+        self.gateway_aux_endpoint: iroh.Endpoint | None = None
+        self.gateway_error: str | None = None
+        self.gateway_revision = 1
+        self.gateway_busy = False
         self.ready = False
         self.closing = False
         self.server.register_handler("recording.import", self.receive_recording)
 
+    def cloud_gateway_status(self) -> dict:
+        tunnel = self.gateway_tunnel
+        peer = self.gateway_peer
+        if tunnel is not None and peer is not None and tunnel.port > 0:
+            return {
+                "revision": self.gateway_revision,
+                "state": "ready",
+                "endpoint_id": peer["id"],
+                "name": peer["name"],
+                "relay": peer["relay"] or None,
+                "local_origin": tunnel.origin,
+                "connected": tunnel.connected,
+                "error": tunnel.last_error,
+            }
+        if self.gateway_error is not None:
+            return {
+                "revision": self.gateway_revision,
+                "state": "error",
+                "endpoint_id": peer["id"] if peer else None,
+                "name": peer["name"] if peer else None,
+                "relay": (peer["relay"] or None) if peer else None,
+                "local_origin": None,
+                "connected": False,
+                "error": self.gateway_error,
+            }
+        return {
+            "revision": self.gateway_revision,
+            "state": "unpaired",
+            "endpoint_id": None,
+            "name": None,
+            "relay": None,
+            "local_origin": None,
+            "connected": False,
+            "error": None,
+        }
+
     def status(self) -> dict:
         return {
-            "endpoint_id": self.server.endpoint_id, "peers": [asdict(peer) for peer in self.server.peers()],
-            "receiving_enabled": self.inbox.enabled, "receiving_files": len(self.inbox.transfers),
+            "endpoint_id": self.server.endpoint_id,
+            "peers": [asdict(peer) for peer in self.server.peers()],
+            "receiving_enabled": self.inbox.enabled,
+            "receiving_files": len(self.inbox.transfers),
             "importing_recordings": len(self.importing),
+            "cloud_gateway": self.cloud_gateway_status(),
         }
+
+    async def _endpoint_for_gateway(self, peer: dict) -> tuple[iroh.Endpoint, iroh.Endpoint | None]:
+        relay = peer.get("relay") or ""
+        port = peer.get("relay_quic_port", DEFAULT_RELAY_QUIC_PORT)
+        server_relay = self.server.relay_url or ""
+        if not relay or (relay == server_relay and port == self.server.relay_quic_port):
+            return self.server._running_endpoint(), None
+        if urlsplit(relay).scheme != "https":
+            raise ValueError("Cloud gateway relay must use HTTPS")
+        relays = iroh.RelayMap.empty()
+        relays.insert(iroh.RelayConfig(url=relay, quic_port=port))
+        aux = await iroh.Endpoint.bind(
+            iroh.EndpointOptions(
+                preset=iroh.preset_minimal(),
+                relay_mode=iroh.RelayMode.custom(relays),
+                secret_key=load_secret(self.state_dir, self.allow_file_key),
+            )
+        )
+        return aux, aux
+
+    async def _stage_gateway_tunnel(self, peer: dict) -> tuple[EarLinkHttpTunnel, iroh.Endpoint | None]:
+        endpoint, aux = await self._endpoint_for_gateway(peer)
+        try:
+            tunnel = EarLinkHttpTunnel(endpoint, peer)
+            await tunnel.start()
+            return tunnel, aux
+        except BaseException:
+            if aux is not None:
+                with suppress(Exception):
+                    await aux.close()
+            raise
+
+    def _swap_gateway_tunnel(
+        self,
+        peer: dict | None,
+        tunnel: EarLinkHttpTunnel | None,
+        aux: iroh.Endpoint | None,
+    ) -> tuple[EarLinkHttpTunnel | None, iroh.Endpoint | None]:
+        old_tunnel, self.gateway_tunnel = self.gateway_tunnel, tunnel
+        old_aux, self.gateway_aux_endpoint = self.gateway_aux_endpoint, aux
+        self.gateway_peer = peer
+        self.gateway_error = None
+        self.gateway_revision += 1
+        return old_tunnel, old_aux
+
+    async def _dispose_tunnel_pair(
+        self,
+        tunnel: EarLinkHttpTunnel | None,
+        aux: iroh.Endpoint | None,
+    ) -> None:
+        if tunnel is not None:
+            with suppress(Exception):
+                await tunnel.close()
+        if aux is not None:
+            with suppress(Exception):
+                await aux.close()
+
+    async def _close_gateway_tunnel(self) -> None:
+        old_tunnel, old_aux = self._swap_gateway_tunnel(self.gateway_peer, None, None)
+        await self._dispose_tunnel_pair(old_tunnel, old_aux)
+
+    async def load_saved_gateway(self) -> None:
+        path = self.state_dir / CLOUD_GATEWAY_FILE
+        if not path.exists():
+            return
+        try:
+            if path.is_symlink():
+                raise ValueError("Unsafe cloud gateway configuration file")
+            raw = await asyncio.to_thread(path.read_text, "utf-8")
+            peer = normalize_gateway_peer(json.loads(raw))
+            tunnel, aux = await self._stage_gateway_tunnel(peer)
+            old_tunnel, old_aux = self._swap_gateway_tunnel(peer, tunnel, aux)
+            await self._dispose_tunnel_pair(old_tunnel, old_aux)
+        except Exception as exc:
+            self.gateway_error = str(exc) or "Failed to load cloud gateway"
+            self.gateway_revision += 1
+
+    async def pair_cloud_gateway(self, invite: str) -> dict:
+        if self.gateway_busy:
+            raise ValueError("Gateway pairing is already in progress")
+        self.gateway_busy = True
+        try:
+            try:
+                parsed = parse_invite_descriptor(invite)
+            except ProtocolError as exc:
+                raise ValueError(str(exc)) from exc
+            if parsed["relay"] and urlsplit(parsed["relay"]).scheme != "https":
+                raise ValueError("Cloud gateway relay must use HTTPS")
+
+            async with asyncio.timeout(GATEWAY_PAIR_TIMEOUT):
+                endpoint, pair_aux = await self._endpoint_for_gateway(parsed)
+                try:
+                    paired = await pair_gateway(endpoint, invite, client_name=self.server.name)
+                    peer = normalize_gateway_peer(paired)
+                except ProtocolError as exc:
+                    raise ValueError(str(exc)) from exc
+                except IrohError as exc:
+                    raise RuntimeError(f"Gateway unreachable: {exc.message()}") from exc
+                finally:
+                    if pair_aux is not None:
+                        with suppress(Exception):
+                            await pair_aux.close()
+
+                new_tunnel, new_aux = await self._stage_gateway_tunnel(peer)
+                staged_file = None
+                try:
+                    staged_file = await asyncio.to_thread(stage_gateway_file, self.state_dir, peer)
+                    os.replace(staged_file, self.state_dir / CLOUD_GATEWAY_FILE)
+                    old_tunnel, old_aux = self._swap_gateway_tunnel(peer, new_tunnel, new_aux)
+                except BaseException:
+                    if staged_file is not None:
+                        staged_file.unlink(missing_ok=True)
+                    await self._dispose_tunnel_pair(new_tunnel, new_aux)
+                    raise
+
+            try:
+                if self.ready and not self.closing:
+                    with suppress(OSError):
+                        send({"method": "gateway.changed", "params": self.cloud_gateway_status()})
+            finally:
+                await self._dispose_tunnel_pair(old_tunnel, old_aux)
+            return self.status()
+        except TimeoutError as exc:
+            raise RuntimeError("Gateway unreachable: timed out") from exc
+        finally:
+            self.gateway_busy = False
+
+    async def unpair_cloud_gateway(self) -> dict:
+        if self.gateway_busy:
+            raise ValueError("Gateway pairing is already in progress")
+        self.gateway_busy = True
+        try:
+            path = self.state_dir / CLOUD_GATEWAY_FILE
+            await asyncio.to_thread(path.unlink, True)
+            old_tunnel, old_aux = self._swap_gateway_tunnel(None, None, None)
+            try:
+                if self.ready and not self.closing:
+                    with suppress(OSError):
+                        send({"method": "gateway.changed", "params": self.cloud_gateway_status()})
+            finally:
+                await self._dispose_tunnel_pair(old_tunnel, old_aux)
+            return self.status()
+        finally:
+            self.gateway_busy = False
 
     def recording_changed(self) -> None:
         if self.ready and not self.closing:
@@ -170,6 +413,13 @@ class DesktopEndpoint:
         match method:
             case "status":
                 return self.status()
+            case "gateway.pair":
+                invite = params.get("invite")
+                if not isinstance(invite, str) or not invite.strip():
+                    raise ValueError("A gateway pairing invite is required")
+                return await self.pair_cloud_gateway(invite.strip())
+            case "gateway.unpair":
+                return await self.unpair_cloud_gateway()
             case "recording.set_receiving":
                 enabled = params.get("enabled")
                 if type(enabled) is not bool:
@@ -218,13 +468,33 @@ class DesktopEndpoint:
     async def run(self) -> None:
         await self.server.start()
         admission = None
-        try:
-            await asyncio.to_thread(self.imports.remove_interrupted)
-            self.ready = True
-            send({"method": "ready", "params": self.status()})
-            if has_managed_admission(self.server.relay_url):
-                admission = asyncio.create_task(self.watch_relay_admission())
-            queue = stdio_requests()
+        in_flight: set[asyncio.Task] = set()
+        shutdown_event = asyncio.Event()
+
+        async def handle_rpc(req_id: int | str, method: object, params: object) -> None:
+            try:
+                if not isinstance(method, str) or not isinstance(params, dict):
+                    raise ValueError("Invalid request")
+                result = {"result": await self.request(method, params)}
+            except asyncio.CancelledError:
+                raise
+            except IrohError as error:
+                result = {"error": {"message": f"Gateway unreachable: {error.message()}"}}
+            except (RuntimeError, ValueError) as error:
+                result = {"error": {"message": str(error)}}
+            except OSError:
+                result = {"error": {"message": "Local EarLink storage is unavailable"}}
+            except Exception:
+                result = {"error": {"message": "EarLink could not complete the request"}}
+            try:
+                send({"id": req_id, **result})
+            except OSError:
+                shutdown_event.set()
+                return
+            if self.closing:
+                shutdown_event.set()
+
+        async def consume_stdio(queue: asyncio.Queue[bytes]) -> None:
             while line := await queue.get():
                 try:
                     request = json.loads(line)
@@ -232,23 +502,38 @@ class DesktopEndpoint:
                     continue
                 if not isinstance(request, dict) or type(request.get("id")) not in (int, str):
                     continue
-                method, params = request.get("method"), request.get("params", {})
-                try:
-                    if not isinstance(method, str) or not isinstance(params, dict):
-                        raise ValueError("Invalid request")
-                    result = {"result": await self.request(method, params)}
-                except (RuntimeError, ValueError) as error:
-                    result = {"error": {"message": str(error)}}
-                except OSError:
-                    result = {"error": {"message": "Local EarLink storage is unavailable"}}
-                send({"id": request["id"], **result})
-                if self.closing:
+                task = asyncio.create_task(handle_rpc(request["id"], request.get("method"), request.get("params", {})))
+                in_flight.add(task)
+                task.add_done_callback(in_flight.discard)
+                if request.get("method") == "shutdown":
+                    await task
                     break
+            shutdown_event.set()
+
+        reader_task = None
+        try:
+            await asyncio.to_thread(self.imports.remove_interrupted)
+            await self.load_saved_gateway()
+            self.ready = True
+            send({"method": "ready", "params": self.status()})
+            if has_managed_admission(self.server.relay_url):
+                admission = asyncio.create_task(self.watch_relay_admission())
+            queue = stdio_requests()
+            reader_task = asyncio.create_task(consume_stdio(queue))
+            await shutdown_event.wait()
         finally:
             self.closing = True
+            if reader_task is not None:
+                reader_task.cancel()
+                await asyncio.gather(reader_task, return_exceptions=True)
+            pending_rpc = tuple(in_flight)
+            for task in pending_rpc:
+                task.cancel()
+            await asyncio.gather(*pending_rpc, return_exceptions=True)
             if admission is not None:
                 admission.cancel()
                 await asyncio.gather(admission, return_exceptions=True)
+            await self._close_gateway_tunnel()
             await self.server.close()
             await asyncio.gather(*(task for _, task in self.importing.values()), return_exceptions=True)
 

@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, NetworkSettings, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import { networkRouteKey, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -309,6 +309,7 @@ function Settings({ configured, identity, network }: {
 }) {
   const mode = network && {
     earlink: '仅 EarLink / 本机模式',
+    earlink_cloud: 'EarLink 云端连接',
     ssh: 'SSH 本机隧道',
     domain: 'HTTPS 域名 / 公网地址',
   }[network.mode]
@@ -335,7 +336,7 @@ function App() {
   const [configured, setConfigured] = useState<boolean | null>(null)
   const [network, setNetwork] = useState<NetworkSettings | null>(null)
   const [networkRequest, setNetworkRequest] = useState(0)
-  const previousActiveOrigin = useRef<string | null | undefined>(undefined)
+  const previousRouteKey = useRef<string | undefined>(undefined)
   const latestNetworkRevision = useRef(0)
   const connectGeneration = useRef(0)
   const [token, setToken] = useState('')
@@ -393,7 +394,7 @@ function App() {
   const viewingPhone = page === 'capture' && captureSource === 'earlink'
   const viewingMcp = page === 'settings' && settingsSection === 'mcp'
   const viewingConnections = page === 'settings' && settingsSection === 'connections'
-  const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || viewingConnections)
+  const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || page === 'settings')
   const { items, error: phoneLoadError, arrival, dismissArrival } = usePhoneRecordings()
   const meeting = useMeetingCapture()
   const meetingAutomation = useMeetingAutomation(meeting)
@@ -424,12 +425,13 @@ function App() {
   const applyNetworkSettings = useCallback((next: NetworkSettings) => {
     if (next.revision < latestNetworkRevision.current) return
     latestNetworkRevision.current = next.revision
-    const previous = previousActiveOrigin.current
-    previousActiveOrigin.current = next.activeOrigin
+    const nextRoute = networkRouteKey(next)
+    const previous = previousRouteKey.current
+    previousRouteKey.current = nextRoute
     setNetwork(next)
     setConfigured(next.activeOrigin !== null)
 
-    if (previous === next.activeOrigin ||
+    if (previous === nextRoute ||
         (previous === undefined && connectGeneration.current === 0)) return
 
     connectGeneration.current += 1
@@ -676,8 +678,12 @@ function App() {
         </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
           {configured === false && network?.mode === 'earlink' ? <>
             <h2>当前为 EarLink / 本机模式</h2>
-            <p className="muted">本机录音与手机 EarLink 互联默认已开启。如需使用令牌登录云端查看转写、分析笔记与应用，请在网络设置中切换为 SSH 本机隧道或 HTTPS 域名。</p>
+            <p className="muted">本机录音与手机 EarLink 互联默认已开启。如需使用令牌登录云端查看转写、分析笔记与应用，请在网络设置中切换为 EarLink 云端连接、HTTPS 域名或 SSH 本机隧道。</p>
             <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>配置网络与云端连接</button><button type="button" onClick={openConnections}>管理 EarLink 设备</button></div>
+          </> : configured === false && network?.mode === 'earlink_cloud' ? <>
+            <h2>尚未完成 EarLink 云端网关配对</h2>
+            <p className="muted">当前已选择 EarLink 云端连接（免域名）。请前往网络设置粘贴一次服务器网关配对码（earlink-pair:...），绑定成功后即可直接使用账号令牌登录。</p>
+            <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>前往配对云端网关</button><button type="button" onClick={openConnections}>管理 EarLink 设备与中继</button></div>
           </> : <>
             <h2>登录 EAR</h2>
             {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
@@ -690,7 +696,7 @@ function App() {
             </>}
             {configured && network?.activeOrigin && <div className="connection-target">
               <span>
-                {network.mode === 'ssh' ? 'SSH 本机隧道' : 'HTTPS 域名'} · {network.activeOrigin}
+                {network.mode === 'earlink_cloud' ? 'EarLink 云端连接' : network.mode === 'ssh' ? 'SSH 本机隧道' : 'HTTPS 域名'} · {network.activeOrigin}
               </span>
               <button type="button" onClick={openNetworkSettings}>网络设置</button>
             </div>}
@@ -757,8 +763,8 @@ function App() {
         <div hidden={viewingConnections || viewingMcp}>
           <div className="settings-page module-settings-page">
             <h2 className="page-title">设置</h2>
-            <NetworkSettingsPanel settings={network} signedIn={!!identity} offline={offlinePreview}
-              onSaved={applyNetworkSettings} onOpenEarLink={openConnections} />
+            <NetworkSettingsPanel settings={network} earLinkStatus={linkStatus} signedIn={!!identity} offline={offlinePreview}
+              onSaved={applyNetworkSettings} onEarLinkStatus={setLinkStatus} onOpenEarLink={openConnections} />
             {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
               <CloudControls key={identity.subject} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
             <ModuleSettingsPanel key={identity?.subject ?? 'signed-out'} admin={admin} modules={modules} preview={offlinePreview} configured={configured}

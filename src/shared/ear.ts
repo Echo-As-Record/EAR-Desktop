@@ -2,7 +2,7 @@ import type { McpBridge } from './mcp.js'
 import type { CloudBridge } from './cloud.js'
 import type { RecordingNoteProgress } from './recording-note.js'
 
-export type NetworkMode = 'earlink' | 'ssh' | 'domain'
+export type NetworkMode = 'earlink' | 'earlink_cloud' | 'ssh' | 'domain'
 
 export interface NetworkSettings {
   revision: number
@@ -10,9 +10,14 @@ export interface NetworkSettings {
   sshUrl: string
   domainUrl: string
   activeOrigin: string | null
+  activeGatewayId?: string | null
   defaultMode: NetworkMode
   bakedOrigin: string | null
   corrupted?: boolean
+}
+
+export function networkRouteKey(settings: Pick<NetworkSettings, 'mode' | 'activeOrigin' | 'activeGatewayId'>): string {
+  return `${settings.mode}|${settings.activeOrigin ?? ''}|${settings.mode === 'earlink_cloud' ? (settings.activeGatewayId ?? '') : ''}`
 }
 
 export interface NetworkUpdate {

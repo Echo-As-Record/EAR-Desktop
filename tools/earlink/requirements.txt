@@ -1,4 +1,4 @@
-earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@0a460047e787c29d3340c040bb34bf81dae9758a#subdirectory=examples/pc
+earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@ee987e6c6cfc1c8dc2d5e35eeeb08a9c885079db#subdirectory=examples/pc
 iroh==1.2.0
 keyring==25.7.0
 qrcode==8.2
