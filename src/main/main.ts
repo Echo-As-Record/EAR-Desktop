@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, safeStorage, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { channels, cloudScopeKey, networkRouteKey, type Identity, type NetworkSettings, type Result } from '../shared/ear.js'
@@ -16,7 +16,7 @@ import { MeetingMonitor } from './meeting-monitor.js'
 import { probeMeeting, requestMeetingProbePermission } from './meeting-probe.js'
 import { MeetingPrompt } from './meeting-prompt.js'
 import { configuration as mcpConfiguration, executablePath as mcpExecutable } from './mcp.js'
-import { CloudSync, cloudHelper } from './cloud-sync.js'
+import { CloudSync, cloudHelper, hasPersistedPendingCapture } from './cloud-sync.js'
 import { BootstrapMarkerStore, bootstrapAccountControls } from './cloud-bootstrap.js'
 import { SavedSessionStore } from './saved-session.js'
 import { Recordings } from './recordings.js'
@@ -25,6 +25,8 @@ import { EarSession, connectionOrigin } from './ear-api.js'
 import { EarLinkService, earLinkCommand, earLinkRelayAdmin, relaySettingsArgs } from './earlink.js'
 import { ModuleView } from './module-view.js'
 import { NetworkSettingsStore } from './network-settings.js'
+import { TraySettingsStore, trayPlatform } from './tray-settings.js'
+import { trayIconPng } from './tray-icon.js'
 import { previewApps } from '../shared/preview-apps.js'
 
 // Keep one writer for recording metadata and upload attempts per profile.
@@ -122,6 +124,49 @@ let meetingPrompt: MeetingPrompt | undefined
 let desktopActivity: DesktopActivity | undefined
 let appUpdates: AppUpdateService | undefined
 let installingUpdate = false
+let quittingApp = false
+let tray: Tray | undefined
+let trayStore: TraySettingsStore | undefined
+
+function hasActiveWork(): boolean {
+  return Boolean(recordings?.isBusy() || meetings?.isBusy() || [...transfers.values()].some(transfer => {
+    if (transfer.isBusy()) return true
+    const status = transfer.status()
+    return status.tasks.some(task => task.state === 'queued' || task.state === 'retry')
+  }))
+}
+
+function showMainWindow(): void {
+  const window = BrowserWindow.getAllWindows().find(item => sessions.has(item.webContents.id) || previewViews.has(item.webContents.id))
+  if (!window) { openWindow(); return }
+  if (window.isMinimized()) window.restore()
+  window.show()
+  window.focus()
+}
+
+function refreshTrayMenu(): void {
+  if (!tray || !trayStore) return
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开 EAR Desktop', click: showMainWindow },
+    { type: 'separator' },
+    { label: '关闭窗口时最小化到托盘', type: 'checkbox', checked: trayStore.closeToTray(), click: item => {
+      try { saveTraySettings(item.checked) }
+      catch { refreshTrayMenu() }
+    } },
+    { type: 'separator' },
+    { label: '退出 EAR Desktop', click: () => { quittingApp = true; app.quit() } },
+  ]))
+}
+
+function saveTraySettings(enabled: boolean) {
+  const status = trayStore?.setCloseToTray(enabled) ?? { supported: false, closeToTray: false }
+  refreshTrayMenu()
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(channels.traySettingsChanged, status)
+  }
+  return status
+}
 
 function assertNotInstallingUpdate(): void {
   if (installingUpdate) throw new Error('正在安装更新，暂时无法开始录制或上传。')
@@ -274,6 +319,15 @@ ipcMain.handle('mcp:copy', (event, client: unknown) => {
 ipcMain.handle('mcp:check', event => sessionFor(event).checkMcp(mcpPath()))
 
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
+ipcMain.handle(channels.traySettings, event => {
+  windowSession(event)
+  return trayStore?.status() ?? { supported: false, closeToTray: false }
+})
+ipcMain.handle(channels.saveTraySettings, (event, enabled: unknown) => {
+  windowSession(event)
+  if (typeof enabled !== 'boolean') throw new Error('托盘设置无效。')
+  return saveTraySettings(enabled)
+})
 ipcMain.handle(channels.networkSettings, event => {
   windowSession(event)
   return networkSettingsStore().current()
@@ -326,7 +380,7 @@ async function connectWindowAccount(
     if (command && scope) {
       try {
         transfers.set(id, new CloudSync(join(app.getPath('userData'), 'cloud-sync'), business,
-          recordingStore(event), cloudHelper(command), scope))
+          recordingStore(event), cloudHelper(command), scope, join(app.getPath('userData'), 'earlink')))
       } catch { failedQueues.add(id) }
     }
   }
@@ -425,6 +479,14 @@ ipcMain.handle(channels.runtime, async (event, initialize: unknown) => {
     else readyAccounts.delete(api)
   }
   return result
+})
+ipcMain.handle(channels.accountModel, event => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.accountModel() : { ok: false, error: 'disconnected' }
+})
+ipcMain.handle(channels.saveAccountModel, (event, change: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.saveAccountModel(change) : { ok: false, error: 'disconnected' }
 })
 ipcMain.handle(channels.disconnect, event => {
   const entry = windowSession(event)
@@ -527,6 +589,63 @@ ipcMain.handle(recordingChannels.cloudSend, (event, id: unknown) => {
   if (typeof id !== 'string') throw new Error('录音编号无效。')
   assertNotInstallingUpdate()
   return transferFor(event).enqueue(id)
+})
+async function checkDeletableTransfer(event: IpcMainInvokeEvent, id: string): Promise<void> {
+  const cloudRoot = join(app.getPath('userData'), 'cloud-sync')
+  for (;;) {
+    windowSession(event)
+    assertNotInstallingUpdate()
+    if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端传输队列，暂时不能删除或替换录音。')
+    const transfer = transfers.get(event.sender.id)
+    if (transfer) {
+      await transfer.waitReady()
+      if (transfer !== transfers.get(event.sender.id)) continue
+      if (transfer.isTaskActive(id)) throw new Error('这段录音正在等待或执行云端传输，暂时不能删除。')
+    }
+    if (hasPersistedPendingCapture(cloudRoot, id, transfer?.profileDirectory())) {
+      throw new Error('这段录音在未登录或其它账号的离线队列中仍有待传任务，暂时不能删除。')
+    }
+    return
+  }
+}
+ipcMain.handle(recordingChannels.deleteLocal, async (event, id: unknown) => {
+  if (typeof id !== 'string') throw new Error('录音编号无效。')
+  await checkDeletableTransfer(event, id)
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return false
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning', buttons: ['取消', '删除本机录音'], defaultId: 0, cancelId: 0,
+    message: '删除这条本机录音？', detail: '本机音频文件将被永久删除；已上传到云端的原件与转写记录不会受影响。',
+  })
+  if (response !== 1) return false
+  await checkDeletableTransfer(event, id)
+  assertNotInstallingUpdate()
+  const transfer = transfers.get(event.sender.id)
+  if (transfer?.isTaskActive(id)) throw new Error('这段录音正在等待或执行云端传输，暂时不能删除。')
+  const deleted = await recordingStore(event).deleteRecording(id)
+  if (deleted && transfers.get(event.sender.id) === transfer) transfer?.forgetTask(id)
+  return deleted
+})
+ipcMain.handle(recordingChannels.cloudResend, async (event, id: unknown) => {
+  if (typeof id !== 'string') throw new Error('录音编号无效。')
+  await checkDeletableTransfer(event, id)
+  const transfer = transferFor(event)
+  await transfer.waitReady()
+  assertNotInstallingUpdate()
+  const status = transfer.status()
+  if (transferFor(event) !== transfer || !status.paired || status.pairing) throw new Error('请先配对这台电脑。')
+  if (transfer.isTaskActive(id)) throw new Error('这段录音已在传输队列中。')
+  const staged = await recordingStore(event).stageReplacementCapture(id)
+  try {
+    assertNotInstallingUpdate()
+    if (transferFor(event) !== transfer) throw new Error('登录状态已变化，请重新后再试。')
+    await transfer.enqueue(staged.nextId)
+  } catch (error) {
+    await staged.rollback()
+    throw error
+  }
+  await staged.commit()
+  if (transfers.get(event.sender.id) === transfer) transfer.forgetTask(id)
 })
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 let selectingRecording = false
@@ -712,6 +831,7 @@ function openWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: offlinePreview || !tray,
     },
   })
 
@@ -771,7 +891,28 @@ function openWindow(): void {
       admin.disconnect()
       view.clear()
     }
-    window.on('close', clearWindowAccount)
+    window.on('close', event => {
+      if (!quittingApp && !installingUpdate && tray && trayStore?.closeToTray()) {
+        event.preventDefault()
+        window.hide()
+        return
+      }
+      if (!installingUpdate && hasActiveWork()) {
+        // A tray-initiated quit can target a hidden window. Show it so the dialog is reachable.
+        window.show()
+        const choice = dialog.showMessageBoxSync(window, {
+          type: 'warning', buttons: ['保持后台运行', '仍然退出并中断'], defaultId: 0, cancelId: 0,
+          message: '当前正在录音或传输云端材料', detail: '现在退出将中断正在进行的录音或云端上传。',
+        })
+        if (choice === 0) {
+          event.preventDefault()
+          quittingApp = false
+          if (tray) window.hide()
+          return
+        }
+      }
+      clearWindowAccount()
+    })
     // A new document starts with an empty React session. Revoke the old
     // document's capabilities before it can hand them to the new renderer.
     contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
@@ -817,6 +958,28 @@ function openWindow(): void {
 void app.whenReady().then(() => {
   nativeTheme.themeSource = 'light'
   if (!offlinePreview) {
+    if (trayPlatform) {
+      try {
+        const image = nativeImage.createFromBuffer(trayIconPng())
+        if (!image.isEmpty()) {
+          tray = new Tray(image)
+          tray.setToolTip('EAR Desktop')
+          tray.on('click', showMainWindow)
+          tray.on('double-click', showMainWindow)
+          tray.on('right-click', refreshTrayMenu)
+        }
+      } catch {
+        tray?.destroy()
+        tray = undefined
+      }
+    }
+    trayStore = new TraySettingsStore(join(app.getPath('userData'), 'tray-settings.json'), Boolean(tray))
+    try { refreshTrayMenu() }
+    catch {
+      tray?.destroy()
+      tray = undefined
+      trayStore = new TraySettingsStore(join(app.getPath('userData'), 'tray-settings.json'), false)
+    }
     appUpdates = new AppUpdateService({
       settingsFile: join(app.getPath('userData'), 'updater-settings.json'),
       currentVersion: app.getVersion(),
@@ -825,8 +988,7 @@ void app.whenReady().then(() => {
         if (recordings?.isBusy()) return '请等待本机录音、编码或上传完成后再安装更新。'
         if (meetings?.isBusy()) return '请先结束会议录制再安装更新。'
         for (const transfer of transfers.values()) {
-          const status = transfer.status()
-          if (status.pairing || Boolean(status.sending)) {
+          if (transfer.isBusy()) {
             return '请等待 EarLink 配对或上传完成后再安装更新。'
           }
         }
@@ -879,18 +1041,16 @@ void app.whenReady().then(() => {
     earLink.start()
   }
   openWindow()
-  app.on('second-instance', () => {
-    const window = BrowserWindow.getAllWindows()[0]
-    if (!window) { openWindow(); return }
-    if (window.isMinimized()) window.restore()
-    window.focus()
-  })
+  app.on('second-instance', showMainWindow)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 || !offlinePreview && !sessions.size) openWindow()
   })
 })
 
-app.once('before-quit', () => {
+app.on('before-quit', () => { quittingApp = true })
+
+app.once('will-quit', () => {
+  tray?.destroy()
   earLink?.stop()
   meetingMonitor?.stop()
   meetingPrompt?.close()

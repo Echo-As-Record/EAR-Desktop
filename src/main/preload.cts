@@ -25,6 +25,15 @@ const ear: EarBridge = {
   configured: () => ipcRenderer.invoke('ear:configured'),
   networkSettings: () => ipcRenderer.invoke('ear:network-settings'),
   saveNetworkSettings: settings => ipcRenderer.invoke('ear:save-network-settings', settings),
+  traySettings: () => ipcRenderer.invoke('ear:tray-settings'),
+  saveTraySettings: enabled => ipcRenderer.invoke('ear:save-tray-settings', enabled),
+  onTraySettingsChanged: listener => {
+    const receive = (_event: Electron.IpcRendererEvent, settings: Parameters<typeof listener>[0]) => listener(settings)
+    ipcRenderer.on('ear:tray-settings-changed', receive)
+    return () => ipcRenderer.removeListener('ear:tray-settings-changed', receive)
+  },
+  accountModel: () => ipcRenderer.invoke('ear:account-model'),
+  saveAccountModel: change => ipcRenderer.invoke('ear:save-account-model', change),
   onNetworkChanged: listener => {
     const channel = 'ear:network-changed'
     const notify = (_event: Electron.IpcRendererEvent, settings: NetworkSettings) => listener(settings)
@@ -91,6 +100,8 @@ contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
   cloudStatus: () => ipcRenderer.invoke('recording:cloud-status'),
+  cloudResend: id => ipcRenderer.invoke('recording:cloud-resend', id),
+  deleteLocal: id => ipcRenderer.invoke('recording:delete-local', id),
   cloudPair: () => ipcRenderer.invoke('recording:cloud-pair'),
   cloudCopyId: () => ipcRenderer.invoke('recording:cloud-copy-id'),
   cloudSend: id => ipcRenderer.invoke('recording:cloud-send', id),

@@ -5,6 +5,8 @@ export const recordingChannels = {
   cloudPair: 'recording:cloud-pair',
   cloudCopyId: 'recording:cloud-copy-id',
   cloudSend: 'recording:cloud-send',
+  cloudResend: 'recording:cloud-resend',
+  deleteLocal: 'recording:delete-local',
   list: 'recording:list',
   importM4a: 'recording:import-m4a',
   start: 'recording:start',
@@ -49,6 +51,8 @@ export interface RecordingBridge {
   cloudPair(): Promise<void>
   cloudCopyId(): Promise<boolean>
   cloudSend(id: string): Promise<void>
+  cloudResend(id: string): Promise<void>
+  deleteLocal(id: string): Promise<boolean>
   list(): Promise<RecordingList>
   importM4a(): Promise<boolean>
   start(): Promise<void>

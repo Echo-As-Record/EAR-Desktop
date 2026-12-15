@@ -173,16 +173,18 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     if (current === generation.current) setCopiedCloudId(copied)
   }
 
-  async function transfer(id?: string) {
+  async function transfer(id?: string, resend = false) {
     const current = generation.current
     setBusy(true)
     setCloudError('')
     try {
-      if (id) await window.earRecording.cloudSend(id)
+      if (id && resend) await window.earRecording.cloudResend(id)
+      else if (id) await window.earRecording.cloudSend(id)
       else await window.earRecording.cloudPair()
     } catch (error) {
       if (current === generation.current) setCloudError(detail(error, '无法连接 EarLink，请检查网络和本机录音后重试。'))
     } finally {
+      if (resend) await refresh()
       if (current === generation.current) {
         const state = await window.earRecording.cloudStatus().catch(() => undefined)
         if (current === generation.current) {
@@ -192,6 +194,7 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
       }
     }
   }
+  const resendToCloud = (id: string) => transfer(id, true)
   const tasks = new Map(cloud?.tasks.map(task => [task.id, task]))
   const labels = { queued: '等待发送', retry: '连接中断，将自动重试', blocked: '发送受阻，请核对文件与权限',
     accepted: '云端已收件', dispatched: '云端已分发', rejected: '云端已拒收' }
@@ -308,6 +311,21 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     }
   }
 
+  async function removeLocal(id: string) {
+    const current = generation.current
+    setBusy(true)
+    setUploadError(null)
+    try {
+      const deleted = await window.earRecording.deleteLocal(id)
+      if (deleted) setFollowed(previous => previous === id ? null : previous)
+    } catch (cause) {
+      setUploadError(detail(cause, '无法删除本机录音。'))
+    } finally {
+      await refresh()
+      if (current === generation.current) setBusy(false)
+    }
+  }
+
   async function importM4a() {
     setImportError(null)
     setImporting(true)
@@ -418,6 +436,10 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
                 <button className="primary" disabled={busy || !!uploading} onClick={() => void transfer(item.id)}>
                   {task ? '重新发送' : '发送到云端'}
                 </button>}
+              {cloud?.paired && item.state === 'saved' && task && ['accepted', 'dispatched', 'rejected'].includes(task.state) &&
+                <button type="button" disabled={busy || !!uploading} onClick={() => void resendToCloud(item.id)}>重新作为新材料发送</button>}
+              {!offlinePreview && !uploading && cloud?.sending !== item.id && (!task || !['queued', 'retry'].includes(task.state)) &&
+                <button type="button" disabled={busy || !!uploading} onClick={() => void removeLocal(item.id)}>删除本机记录</button>}
               {!cloud?.unreadable && !task && item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
                 disabled={busy || (!!subject && cloud === undefined && !offlinePreview) || uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
                 {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}

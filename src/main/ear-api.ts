@@ -3,7 +3,7 @@ import { probeMcp } from './mcp.js'
 import { open, unlink } from 'node:fs/promises'
 import type { Change, Original, OriginalFilter, OriginalPage, Part, Scope } from '../shared/cloud.js'
 import * as contract from './cloud-contract.js'
-import type { AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { AccountModelStatus, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
@@ -146,6 +146,30 @@ type Fetch = typeof fetch
 type Credentials = { origin: string; token: string }
 type Active = Credentials & { subject: string; role: 'user' | 'admin' }
 
+const accountModelPath = '/v1/settings/account-model'
+
+function parseAccountModel(value: unknown): AccountModelStatus {
+  const row = object(value)
+  const { revision, configured, base_url, model, has_api_key, approved_base_urls, allow_public_https = false } = row
+  if (!validVersion(revision) || typeof configured !== 'boolean' ||
+      (base_url !== null && typeof base_url !== 'string') || (model !== null && typeof model !== 'string') ||
+      typeof has_api_key !== 'boolean' || typeof allow_public_https !== 'boolean' ||
+      !Array.isArray(approved_base_urls) || !approved_base_urls.every(url => typeof url === 'string')) {
+    throw new EarError('invalid_response')
+  }
+  // Project only public status fields, even if the server adds private fields.
+  return { revision, configured, baseUrl: base_url, model, hasApiKey: has_api_key,
+    approvedBaseUrls: approved_base_urls, allowPublicHttps: allow_public_https }
+}
+
+function validModelBaseUrl(value: string): boolean {
+  if (!/^https:\/\/[^/]/u.test(value) || /[\s\\?#\u0000-\u001f\u007f]/u.test(value)) return false
+  try {
+    const url = new URL(value)
+    return !!url.hostname && !url.username && !url.password
+  } catch { return false }
+}
+
 export class EarSession {
   private epoch = 0
   private readonly noteAdmissions = new Map<string, Map<string, 'checking' | 'pending' | 'submission_unknown'>>()
@@ -259,6 +283,29 @@ export class EarSession {
       if (state === 'ready' && managed && !await accessible()) return 'unavailable'
       if (state === 'uninitialized' || state === 'pending' || state === 'ready' || state === 'blocked') return state
       throw new EarError('invalid_response')
+    })
+  }
+
+  accountModel(): Promise<Result<AccountModelStatus>> {
+    return this.authorized(async (active, signal) =>
+      parseAccountModel(await this.get(active, accountModelPath, signal, undefined, 'GET', 200)))
+  }
+
+  saveAccountModel(change: unknown): Promise<Result<AccountModelStatus>> {
+    return this.authorized(async (active, signal) => {
+      const input = optionalObject(change)
+      if (!input || !validVersion(input.revision)) throw new EarError('invalid_input')
+      let body: object
+      if (input.clear === true) {
+        body = { clear: true, expected_revision: input.revision }
+      } else {
+        if (input.clear !== undefined || typeof input.baseUrl !== 'string' || typeof input.model !== 'string' ||
+            (input.apiKey !== undefined && typeof input.apiKey !== 'string')) throw new EarError('invalid_input')
+        const baseUrl = input.baseUrl.trim(), model = input.model.trim(), apiKey = input.apiKey?.trim()
+        if (!validModelBaseUrl(baseUrl) || !model || model.length > 128) throw new EarError('invalid_input')
+        body = { expected_revision: input.revision, base_url: baseUrl, model, ...(apiKey ? { api_key: apiKey } : {}) }
+      }
+      return parseAccountModel(await this.get(active, accountModelPath, signal, body, 'PUT', 200))
     })
   }
 

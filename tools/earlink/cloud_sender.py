@@ -42,7 +42,7 @@ async def exchange(endpoint, peer, request):
             if pairing:
                 await write_frame(stream.send(), {"type": "pair", "invite": peer["invite"], "name": "EAR Desktop"})
                 if (await read_frame(stream.recv())).get("type") != "paired":
-                    raise ValueError
+                    return {"error": "rejected"}
                 return {key: peer[key] for key in ("id", "relay", "relay_quic_port", "addrs") if key in peer}
             await write_frame(stream.send(), {"type": "hello"})
             if (await read_frame(stream.recv())).get("type") != "hello":

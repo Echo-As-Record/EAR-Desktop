@@ -11,7 +11,8 @@ import type { CloudState, TransferState } from '../shared/recording.js'
 type Command = { executable: string; args: string[] }
 type Reply = Record<string, unknown>
 type Helper = (request: Reply, signal: AbortSignal) => Promise<Reply>
-type Binding = { endpoint: string; deviceId: string; peer: Reply }
+type IdentitySource = 'shared' | 'profile'
+type Binding = { endpoint: string; deviceId: string; peer: Reply; identitySource?: IdentitySource }
 type Task = {
   state: TransferState
   deviceId: string
@@ -56,6 +57,7 @@ function validQueue(queue: Queue) {
   const hex = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
   if (!binding) return binding === undefined && !Object.keys(queue.tasks).length
   if (!hex(binding.endpoint) || !hex(binding.peer?.id) || !/^desktop_[0-9a-f]{32}$/.test(binding.deviceId)) return false
+  if (binding.identitySource !== undefined && binding.identitySource !== 'shared' && binding.identitySource !== 'profile') return false
   return Object.entries(queue.tasks).every(([id, task]) => {
     const attachment = task?.args?.attachment
     const material = task?.args?.material
@@ -71,6 +73,29 @@ function validQueue(queue: Queue) {
     return task.deviceId === binding.deviceId && task.receipt === undefined &&
       (task.state === 'queued' || task.state === 'blocked' || (task.state === 'retry' && Number.isSafeInteger(task.retryAt)))
   })
+}
+
+export function hasPersistedPendingCapture(root: string, captureId: string, activeProfileDir?: string): boolean {
+  try {
+    const entries = readdirSync(root, { withFileTypes: true })
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/^[0-9a-f]{64}$/.test(entry.name)) continue
+      const dir = join(root, entry.name)
+      if (activeProfileDir && dir === activeProfileDir) continue
+      const file = join(dir, 'queue.json')
+      try {
+        const queue = readRegularJsonFile(file) as Queue
+        if (!validQueue(queue)) return true
+        const state = queue.tasks[captureId]?.state
+        if (state === 'queued' || state === 'retry') return true
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true
+      }
+    }
+    return false
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
 }
 
 export function cloudHelper(command: Command): Helper {
@@ -105,7 +130,7 @@ export class CloudSync {
   private revoked = false
 
   constructor(private readonly root: string, private api: EarSession, private recordings: Recordings, private helper: Helper,
-    scopeOrigin: string | null = api.origin) {
+    scopeOrigin: string | null = api.origin, private readonly sharedIdentityDir: string | null = null) {
     const origin = api.origin
     const account = api.account
     if (!origin || !account || !scopeOrigin) throw new Error('请先登录。')
@@ -134,6 +159,12 @@ export class CloudSync {
     return this.initPromise
   }
 
+  private profileForSource(source?: IdentitySource): string {
+    if (source !== 'shared') return this.profile
+    if (!this.sharedIdentityDir) throw new Error('共享 EarLink 身份目录不可用。')
+    return this.sharedIdentityDir
+  }
+
   private async adoptExistingPairing(account: string) {
     const empty = () => !this.stop.signal.aborted && !this.queue.binding && !Object.keys(this.queue.tasks).length
     try {
@@ -158,8 +189,10 @@ export class CloudSync {
         if (!empty()) return
         const check = await this.api.checkDevice(binding.endpoint, binding.deviceId)
         if (!check.ok || !check.value || !empty()) continue
-        const adopted = await this.helper({ op: 'adopt_identity', source_profile: dir, profile: this.profile,
-          endpoint: binding.endpoint }, this.stop.signal).catch(() => null)
+        const adopted = await (binding.identitySource === 'shared'
+          ? this.helper({ op: 'identity', profile: this.profileForSource('shared') }, this.stop.signal)
+          : this.helper({ op: 'adopt_identity', source_profile: dir, profile: this.profile,
+            endpoint: binding.endpoint }, this.stop.signal)).catch(() => null)
         if (adopted?.endpoint !== binding.endpoint || !empty()) continue
         this.save(queue)
         try { renameSync(file, file + '.migrated') } catch { /* destination queue is already authoritative */ }
@@ -196,6 +229,24 @@ export class CloudSync {
     return this.preparing.has(id) || Object.hasOwn(this.queue.tasks, id)
   }
 
+  profileDirectory(): string {
+    return this.profile
+  }
+
+  isBusy(): boolean {
+    return this.pairing || this.preparing.size > 0 || Boolean(this.sending)
+  }
+
+  isTaskActive(id: string): boolean {
+    return this.preparing.has(id) || this.sending === id || ['queued', 'retry'].includes(this.queue.tasks[id]?.state ?? '')
+  }
+
+  forgetTask(id: string): void {
+    if (this.isTaskActive(id) || !Object.hasOwn(this.queue.tasks, id)) return
+    const { [id]: _task, ...tasks } = this.queue.tasks
+    this.save({ ...this.queue, tasks })
+  }
+
   currentEndpointId(): string | null {
     return this.attemptedEndpointId ?? this.queue.binding?.endpoint ?? null
   }
@@ -222,34 +273,49 @@ export class CloudSync {
     this.needsRelayApproval = false
     clearTimeout(this.timer)
     try {
-      const { endpoint } = await this.helper({ op: 'identity', profile: this.profile }, this.stop.signal)
-      if (typeof endpoint !== 'string' || !/^[0-9a-f]{64}$/.test(endpoint)) throw new Error('无法读取系统钥匙串中的设备身份。')
-      this.attemptedEndpointId = endpoint
-      this.stop.signal.throwIfAborted()
       const pending = Object.values(this.queue.tasks).some(task => !task.receipt)
-      if (this.queue.binding && this.queue.binding.endpoint !== endpoint) {
-        this.revoked = true
-        if (pending) throw new Error('本机身份已变化，待传任务已暂停。请恢复原设备密钥后重新配对。')
+      const sources: IdentitySource[] = this.queue.binding && pending ? [this.queue.binding.identitySource ?? 'profile']
+        : this.sharedIdentityDir ? ['shared', 'profile'] : ['profile']
+      for (const [index, identitySource] of sources.entries()) {
+        const canFallback = identitySource === 'shared' && index + 1 < sources.length
+        const profile = this.profileForSource(identitySource)
+        const { endpoint } = await this.helper({ op: 'identity', profile }, this.stop.signal)
+        if (typeof endpoint !== 'string' || !/^[0-9a-f]{64}$/.test(endpoint)) throw new Error('无法读取系统钥匙串中的设备身份。')
+        this.stop.signal.throwIfAborted()
+        if (this.queue.binding && pending && this.queue.binding.endpoint !== endpoint) {
+          this.attemptedEndpointId = endpoint
+          this.revoked = true
+          throw new Error('本机身份已变化，待传任务已暂停。请恢复原设备密钥后重新配对。')
+        }
+        const result = await this.api.pairDesktop(endpoint)
+        this.stop.signal.throwIfAborted()
+        if (!result.ok && canFallback && (result.error === 'conflict' || result.error === 'forbidden')) continue
+        if (!result.ok) {
+          if (!this.queue.binding || this.revoked) this.attemptedEndpointId = endpoint
+          throw new Error('请确认个人空间已就绪，且服务器允许新设备配对。')
+        }
+        const { invite, deviceId } = result.value
+        if (this.queue.binding && pending && this.queue.binding.deviceId !== deviceId) {
+          this.attemptedEndpointId = endpoint
+          this.revoked = true
+          throw new Error('设备身份已变化，原有待传任务已暂停。')
+        }
+        this.stop.signal.throwIfAborted()
+        const peer = await this.helper({ op: 'pair', profile, endpoint, invite }, this.stop.signal).catch(() => null)
+        this.stop.signal.throwIfAborted()
+        if (canFallback && peer?.error === 'rejected') continue
+        if (typeof peer?.id !== 'string' || !/^[0-9a-f]{64}$/.test(peer.id)) {
+          if (!this.queue.binding || this.revoked) this.attemptedEndpointId = endpoint
+          this.needsRelayApproval = true
+          throw new Error('云端配对握手未完成。若中继启用了白名单审批，请复制下方云端传输设备 ID 前往中继管理页审批后再点「配对这台电脑」。')
+        }
+        this.needsRelayApproval = false
+        const { id, relay, relay_quic_port, addrs } = peer
+        this.save({ ...this.queue, binding: { endpoint, deviceId, peer: { id, relay, relay_quic_port, addrs }, identitySource } })
+        this.attemptedEndpointId = endpoint
+        this.revoked = false
+        return
       }
-      const result = await this.api.pairDesktop(endpoint)
-      if (!result.ok) throw new Error('请确认个人空间已就绪，且服务器允许新设备配对。')
-      const { invite, deviceId } = result.value
-      if (this.queue.binding && pending && this.queue.binding.deviceId !== deviceId) {
-        this.revoked = true
-        throw new Error('设备身份已变化，原有待传任务已暂停。')
-      }
-      this.stop.signal.throwIfAborted()
-      const peer = await this.helper({ op: 'pair', profile: this.profile, endpoint, invite }, this.stop.signal).catch(() => null)
-      this.stop.signal.throwIfAborted()
-      if (typeof peer?.id !== 'string' || !/^[0-9a-f]{64}$/.test(peer.id)) {
-        this.needsRelayApproval = true
-        throw new Error('云端配对握手未完成。若中继启用了白名单审批，请复制下方云端传输设备 ID 前往中继管理页审批后再点「配对这台电脑」。')
-      }
-      this.needsRelayApproval = false
-      const { id, relay, relay_quic_port, addrs } = peer
-      this.save({ ...this.queue, binding: { endpoint, deviceId, peer: { id, relay, relay_quic_port, addrs } } })
-      this.attemptedEndpointId = endpoint
-      this.revoked = false
     } finally {
       this.pairing = false
       this.schedule()
@@ -320,7 +386,7 @@ export class CloudSync {
         return
       }
       const reply = await this.helper({
-        op: 'send', profile: this.profile, endpoint: binding.endpoint, peer: binding.peer, path, args: task.args,
+        op: 'send', profile: this.profileForSource(binding.identitySource), endpoint: binding.endpoint, peer: binding.peer, path, args: task.args,
       }, this.stop.signal)
       if (reply.error === 'identity_changed') { this.revoked = true; return }
       // A material rejection and a revoked peer share the same wire error.

@@ -670,6 +670,15 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 .network-mode-option > label small { display: block; margin-top: 0.15rem; }
 .network-url-input { display: grid; gap: 0.25rem; margin: 0.55rem 0 0 1.65rem; }
 .network-url-input input { width: 100%; min-width: 0; box-sizing: border-box; }
+.settings-chip { justify-self: start; width: fit-content; max-width: 100%; font-size: 0.82rem; overflow-wrap: anywhere; }
+.account-model-form, .tray-settings { padding: 0.8rem 0.95rem; }
+.account-model-form > p, .tray-settings > p { margin: 0.35rem 0; }
+.account-model-form fieldset { display: grid; gap: 0.45rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-model-form fieldset > :is(input, select) { width: 100%; min-width: 0; }
+.account-model-form fieldset > label { margin-top: 0.35rem; }
+.tray-settings label { display: flex; align-items: baseline; gap: 0.45rem; }
+.model-banner { margin: 0.65rem 0.95rem 0; padding: 0.65rem 0.8rem; border-radius: var(--group-radius); background: #edf4ff; color: #253c64; }
+.model-banner p { margin: 0 0 0.45rem; }
 .connection-target {
   display: flex;
   align-items: center;

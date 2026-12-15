@@ -36,6 +36,25 @@ export interface SavedSessionInfo {
   rememberPreference: boolean
 }
 
+export interface TraySettingsInfo {
+  supported: boolean
+  closeToTray: boolean
+}
+
+export interface AccountModelStatus {
+  revision: number
+  configured: boolean
+  baseUrl: string | null
+  model: string | null
+  hasApiKey: boolean
+  approvedBaseUrls: string[]
+  allowPublicHttps: boolean
+}
+
+export type AccountModelUpdate =
+  | { revision: number; baseUrl: string; model: string; apiKey?: string }
+  | { revision: number; clear: true }
+
 export interface NetworkUpdate {
   mode: NetworkMode
   sshUrl?: string
@@ -115,6 +134,11 @@ export const channels = {
   networkSettings: 'ear:network-settings',
   saveNetworkSettings: 'ear:save-network-settings',
   networkChanged: 'ear:network-changed',
+  traySettings: 'ear:tray-settings',
+  saveTraySettings: 'ear:save-tray-settings',
+  traySettingsChanged: 'ear:tray-settings-changed',
+  accountModel: 'ear:account-model',
+  saveAccountModel: 'ear:save-account-model',
   uploadProgress: 'ear:upload-progress',
   readAutomaticNote: 'ear:read-automatic-note',
   noteCitation: 'ear:note-citation',
@@ -136,6 +160,11 @@ export interface EarBridge extends CloudBridge, McpBridge {
   networkSettings(): Promise<NetworkSettings>
   saveNetworkSettings(settings: NetworkUpdate): Promise<Result<NetworkSettings>>
   onNetworkChanged(listener: (settings: NetworkSettings) => void): () => void
+  traySettings(): Promise<TraySettingsInfo>
+  saveTraySettings(closeToTray: boolean): Promise<TraySettingsInfo>
+  onTraySettingsChanged(listener: (settings: TraySettingsInfo) => void): () => void
+  accountModel(): Promise<Result<AccountModelStatus>>
+  saveAccountModel(change: AccountModelUpdate): Promise<Result<AccountModelStatus>>
   uploadProgress(id: string): Promise<Result<UploadProgress>>
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
   noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
