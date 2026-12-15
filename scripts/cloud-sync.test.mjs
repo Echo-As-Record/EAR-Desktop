@@ -103,6 +103,7 @@ test('retry after restart uses original material, isolates accounts and stops on
   assert.ok(!(await readFile(file, 'utf8')).includes('private-invite'))
   for (const session of [{ ...api, account: 'bob' }, { ...api, origin: 'https://second.example.invalid' }]) {
     queue = start(session)
+    await queue.waitReady()
     assert.equal(queue.status().paired, false)
     assert.deepEqual(queue.status().tasks, [])
     queue.close()
@@ -238,4 +239,51 @@ test('revocation during transfer resumes the same task after pairing and damaged
   assert.throws(start)
   assert.equal(await readFile(file, 'utf8'), damaged)
   assert.equal(sends.length, 3)
+})
+
+test('migrates only proven same-account loopback predecessors to gateway scope and retires source queue', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-migrate-'))
+  const path = join(root, 'fixture.m4a')
+  await writeFile(path, 'synthetic')
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const recordings = { cloudSource: () => ({ path, row: { startedAt: '2026-01-01T00:00:00Z', durationMs: 10 } }) }
+  const oldLoopback = 'http://127.0.0.1:43125'
+  const newLoopback = 'http://127.0.0.1:51982'
+  const gatewayScope = 'earlink-gateway://' + 'f'.repeat(64)
+  const peerId = 'b'.repeat(64)
+  const adopted = []
+  const helper = async request => {
+    if (request.op === 'identity') return { endpoint }
+    if (request.op === 'pair') return { id: peerId, relay: '', addrs: [] }
+    if (request.op === 'adopt_identity') {
+      adopted.push(request)
+      return { endpoint: request.endpoint }
+    }
+    throw Error('unexpected helper call')
+  }
+
+  // Legacy 0.1.1-dev.7.2 paired under ephemeral loopback port
+  const legacyApi = {
+    origin: oldLoopback, account: 'mys',
+    pairDesktop: async () => ({ ok: true, value: { deviceId, invite: 'fixture' } }),
+    checkDevice: async () => ({ ok: true, value: true }),
+  }
+  const legacy = new CloudSync(root, legacyApi, recordings, helper)
+  await legacy.pair()
+  legacy.close()
+
+  // Another account ('bob') must NOT adopt mys's loopback profile even if server checkDevice says true
+  const bob = new CloudSync(root, { ...legacyApi, origin: newLoopback, account: 'bob' }, recordings, helper, gatewayScope)
+  await bob.waitReady()
+  assert.equal(bob.status().paired, false)
+  assert.equal(adopted.length, 0)
+  bob.close()
+
+  // Same account ('mys') on new loopback port with gatewayScope adopts once and retires legacy queue.json
+  const upgraded = new CloudSync(root, { ...legacyApi, origin: newLoopback }, recordings, helper, gatewayScope)
+  await upgraded.waitReady()
+  assert.equal(upgraded.status().paired, true)
+  assert.equal(upgraded.status().endpointId, endpoint)
+  assert.equal(adopted.length, 1)
+  upgraded.close()
 })

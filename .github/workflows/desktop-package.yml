@@ -1,0 +1,601 @@
+name: Windows desktop packaging
+
+on:
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - 'src/main/**'
+      - 'src/shared/**'
+      - 'tsconfig*.json'
+      - 'vite.config.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'electron-builder.win.json'
+      - 'scripts/**'
+      - 'tools/**'
+      - '.github/workflows/desktop-package.yml'
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: HTTPS API origin (blank uses the repository variable)
+        type: string
+        default: ''
+      ingest_url:
+        description: Optional HTTPS ingest origin (blank uses the repository variable)
+        type: string
+        default: ''
+      ear_backend_ref:
+        description: Public Echo-As-Record branch, tag, or commit
+        type: string
+        default: '32b4c5399efc9830b7911d58089d67531f5e17e6'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: 32b4c5399efc9830b7911d58089d67531f5e17e6
+      EAR_DESKTOP_API_URL: https://ear.example.org
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: 32b4c5399efc9830b7911d58089d67531f5e17e6
+          persist-credentials: false
+          path: Echo-As-Record
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --disable-pip-version-check uv==0.11.23
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - run: npm run package:win -- --require-mcp --require-api-url
+      - run: node scripts/verify-windows-package.mjs --expect-api-url https://ear.example.org --expect-no-ingest-url --expect-mcp --expect-no-earlink --expect-no-ffmpeg --test-install
+
+  windows-continuous:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
+    runs-on: windows-2025
+    timeout-minutes: 45
+    concurrency:
+      group: desktop-continuous-win-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - name: Resolve backend revision
+        id: backend
+        env:
+          DISPATCH_BACKEND_REF: ${{ inputs.ear_backend_ref }}
+          REPO_BACKEND_COMMIT: ${{ vars.EAR_BACKEND_COMMIT }}
+        run: |
+          $ref = ('' + $env:DISPATCH_BACKEND_REF).Trim()
+          if (-not $ref) { $ref = ('' + $env:REPO_BACKEND_COMMIT).Trim() }
+          if (-not $ref) { $ref = '32b4c5399efc9830b7911d58089d67531f5e17e6' }
+          if ($ref -match '[\x00-\x1f\x7f]') { throw 'Backend ref must not contain control characters.' }
+          "ref=$ref" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: ${{ steps.backend.outputs.ref }}
+          persist-credentials: false
+          path: Echo-As-Record
+      - name: Record backend revision
+        run: |
+          $commit = git -C ../Echo-As-Record rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'Could not read EAR backend commit.'
+          }
+          "EAR_BACKEND_COMMIT=$commit" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch pinned EarLink on protected main/dev branch builds when secret is configured
+        id: earlink
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        env:
+          EARLINK_READ_TOKEN: ${{ secrets.EARLINK_READ_TOKEN }}
+          EARLINK_PIN_PATTERN: '^earlink-pc @ git\+https://github\.com/Echo-As-Record/EarLink\.git@([0-9a-f]{40})#subdirectory=examples/pc$'
+        run: |
+          if (-not (('' + $env:EARLINK_READ_TOKEN).Trim())) {
+            'included=false' >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          $pins = @(Get-Content -LiteralPath tools/earlink/requirements.txt |
+            Select-String -CaseSensitive -Pattern $env:EARLINK_PIN_PATTERN)
+          if ($pins.Count -ne 1) { throw 'Expected exactly one EarLink commit pin.' }
+
+          $pin = $pins[0].Matches[0].Groups[1].Value
+          $source = Join-Path $env:RUNNER_TEMP 'earlink-src'
+          New-Item -ItemType Directory -Path $source | Out-Null
+          try {
+            git -C $source init --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Could not initialize EarLink staging.' }
+
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('x-access-token:' + $env:EARLINK_READ_TOKEN))
+            Write-Output "::add-mask::$basic"
+            $env:GIT_CONFIG_COUNT = '3'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/Echo-As-Record/EarLink.git.extraHeader'
+            $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $basic"
+            $env:GIT_CONFIG_KEY_1 = 'credential.helper'
+            $env:GIT_CONFIG_VALUE_1 = ''
+            $env:GIT_CONFIG_KEY_2 = 'http.followRedirects'
+            $env:GIT_CONFIG_VALUE_2 = 'false'
+            $env:GIT_TERMINAL_PROMPT = '0'
+            try {
+              git -C $source fetch --quiet --no-tags --depth=1 https://github.com/Echo-As-Record/EarLink.git $pin
+              if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned EarLink commit.' }
+            } finally {
+              Remove-Item Env:EARLINK_READ_TOKEN, Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0, Env:GIT_CONFIG_KEY_1, Env:GIT_CONFIG_VALUE_1, Env:GIT_CONFIG_KEY_2, Env:GIT_CONFIG_VALUE_2, Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+            }
+            git -C $source checkout --quiet --detach $pin
+            if ($LASTEXITCODE -ne 0) { throw 'Could not check out the pinned EarLink commit.' }
+            $commit = git -C $source rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $commit -cne $pin) { throw 'EarLink checkout does not match its pin.' }
+          } finally {
+            $metadata = Join-Path $source '.git'
+            if (Test-Path -LiteralPath $metadata) { Remove-Item -LiteralPath $metadata -Recurse -Force }
+          }
+          "EARLINK_COMMIT=$pin" >> $env:GITHUB_ENV
+          'included=true' >> $env:GITHUB_OUTPUT
+      - name: Build pinned EarLink without credentials
+        if: steps.earlink.outputs.included == 'true'
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'earlink-src'
+          try {
+            $pinLine = "earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@$env:EARLINK_COMMIT#subdirectory=examples/pc"
+            $requirements = @(Get-Content -LiteralPath tools/earlink/requirements.txt)
+            if (@($requirements | Where-Object { $_ -ceq $pinLine }).Count -ne 1) {
+              throw 'Expected exactly one matching EarLink pin line.'
+            }
+            $remaining = @($requirements | Where-Object { $_ -cne $pinLine })
+            $dependencyPattern = '^\s*[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,\s-]+\])?\s*(?:(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*!+_-]+(?:\s*,\s*(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*!+_-]+)*)?\s*$'
+            foreach ($line in $remaining) {
+              if ($line -match '^\s*(?:#|$)') { continue }
+              if ($line -match 'git\+|[A-Za-z][A-Za-z0-9+.-]*://|@' -or $line -notmatch $dependencyPattern) {
+                throw 'EarLink requirements may contain only named package dependencies besides the exact EarLink pin.'
+              }
+            }
+            $requirementsFile = Join-Path $env:RUNNER_TEMP 'earlink-build-requirements.txt'
+            Set-Content -LiteralPath $requirementsFile -Value ($remaining -join "`n")
+            python -m venv tools/earlink/.venv
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create EarLink virtual environment.' }
+            & ./tools/earlink/.venv/Scripts/python.exe -m pip install -r $requirementsFile (Join-Path $source 'examples/pc') 'PyInstaller==6.17.0'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install EarLink build dependencies.' }
+            npm run build:earlink
+            if ($LASTEXITCODE -ne 0) { throw 'EarLink build failed.' }
+          } finally {
+            Remove-Item -LiteralPath $source -Recurse -Force
+          }
+      - name: Stage FFmpeg from a SHA-256-pinned archive
+        id: ffmpeg
+        env:
+          FFMPEG_URL: ${{ vars.EAR_DESKTOP_FFMPEG_WIN64_URL }}
+          FFMPEG_SHA256: ${{ vars.EAR_DESKTOP_FFMPEG_WIN64_SHA256 }}
+        run: |
+          $url = ('' + $env:FFMPEG_URL).Trim()
+          $digest = ('' + $env:FFMPEG_SHA256).Trim()
+          if (-not $url -and -not $digest) { exit 0 }
+          if ($url -notmatch '^https://' -or $digest -notmatch '^[0-9a-f]{64}$') {
+            throw 'FFmpeg requires both an HTTPS archive URL and a 64-hex SHA-256.'
+          }
+
+          $scratch = Join-Path $env:RUNNER_TEMP 'ear-ffmpeg-stage'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          try {
+            $archive = Join-Path $scratch 'ffmpeg.archive'
+            $extracted = Join-Path $scratch 'extracted'
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digest) {
+              throw 'FFmpeg archive SHA-256 mismatch.'
+            }
+            7z x -y "-o$extracted" -- $archive
+            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the FFmpeg archive.' }
+
+            $entries = @(Get-ChildItem -LiteralPath $extracted -Recurse -Force)
+            if ($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+              throw 'FFmpeg archive must not contain reparse points.'
+            }
+            $files = @($entries | Where-Object { -not $_.PSIsContainer })
+            $binaries = @($files | Where-Object Name -IEQ 'ffmpeg.exe')
+            $notices = @($files | Where-Object Name -Match '^(LICENSE|COPYING|NOTICE)([._-][A-Za-z0-9._-]+)?$')
+            if ($binaries.Count -ne 1 -or $notices.Count -eq 0) {
+              throw 'Expected exactly one ffmpeg.exe and at least one LICENSE/COPYING/NOTICE file.'
+            }
+
+            $destination = New-Item -ItemType Directory -Path release/ffmpeg/win32-x64 -Force
+            Copy-Item -LiteralPath $binaries[0].FullName -Destination (Join-Path $destination.FullName 'ffmpeg.exe')
+            foreach ($notice in $notices) {
+              $target = Join-Path $destination.FullName $notice.Name
+              if (Test-Path -LiteralPath $target) {
+                if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $notice.FullName).Hash) {
+                  throw "Conflicting FFmpeg notices named $($notice.Name)."
+                }
+              } else {
+                Copy-Item -LiteralPath $notice.FullName -Destination $target
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+          'included=true' >> $env:GITHUB_OUTPUT
+      - run: python -m pip install --disable-pip-version-check uv==0.11.23
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - name: Package and verify Windows installer
+        env:
+          DISPATCH_API_URL: ${{ inputs.api_url }}
+          DISPATCH_INGEST_URL: ${{ inputs.ingest_url }}
+          EAR_DESKTOP_API_URL: ${{ vars.EAR_DESKTOP_API_URL }}
+          EAR_DESKTOP_INGEST_URL: ${{ vars.EAR_DESKTOP_INGEST_URL }}
+          INCLUDE_EARLINK: ${{ steps.earlink.outputs.included }}
+          INCLUDE_FFMPEG: ${{ steps.ffmpeg.outputs.included }}
+        run: |
+          if (('' + $env:DISPATCH_API_URL).Trim()) { $env:EAR_DESKTOP_API_URL = $env:DISPATCH_API_URL }
+          if (('' + $env:DISPATCH_INGEST_URL).Trim()) { $env:EAR_DESKTOP_INGEST_URL = $env:DISPATCH_INGEST_URL }
+          $api = ('' + $env:EAR_DESKTOP_API_URL).Trim()
+          $ingest = ('' + $env:EAR_DESKTOP_INGEST_URL).Trim()
+          $packageArgs = @('--require-mcp')
+          $verifyArgs = @('--test-install', '--expect-mcp')
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/dev') {
+            $buildVersion = node --input-type=module -e 'import { readJson, releaseVersionPattern } from "./scripts/package-windows.mjs"; const { version } = readJson("package.json"); if (typeof version !== "string" || !releaseVersionPattern.test(version)) throw new Error("Invalid package version"); const [major, minor, patch] = version.split("-")[0].split("."); console.log(`${major}.${minor}.${BigInt(patch) + 1n}-dev.${process.env.GITHUB_RUN_NUMBER}.${process.env.GITHUB_RUN_ATTEMPT}`)'
+            if ($LASTEXITCODE -ne 0 -or -not $buildVersion) { throw 'Could not compute dev build version.' }
+            $packageArgs += @('--build-version', $buildVersion)
+            $verifyArgs += @('--expect-version', $buildVersion)
+          }
+          if ($api) {
+            $packageArgs += '--require-api-url'
+            $verifyArgs += @('--expect-api-url', $api)
+          } else { $verifyArgs += '--expect-unconfigured' }
+          if ($ingest) {
+            $verifyArgs += @('--expect-ingest-url', $ingest)
+          } else { $verifyArgs += '--expect-no-ingest-url' }
+          if ($env:INCLUDE_EARLINK -eq 'true') {
+            $packageArgs += '--require-earlink'
+            $verifyArgs += '--expect-earlink'
+          } else { $verifyArgs += '--expect-no-earlink' }
+          if ($env:INCLUDE_FFMPEG -eq 'true') {
+            $packageArgs += '--require-ffmpeg'
+            $verifyArgs += '--expect-ffmpeg'
+          } else { $verifyArgs += '--expect-no-ffmpeg' }
+          node scripts/package-windows.mjs @packageArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed.' }
+          node scripts/verify-windows-package.mjs @verifyArgs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ear-desktop-windows-x64
+          if-no-files-found: error
+          path: |
+            desktop/release/windows/EAR-Desktop-Setup-*.exe
+            desktop/release/windows/*.sha256
+            desktop/release/windows/build-manifest.json
+            desktop/release/windows/*.blockmap
+            desktop/release/windows/*.yml
+
+  publish-dev-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [windows-continuous]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency:
+      group: desktop-dev-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ear-desktop-windows-x64
+          path: release-assets
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: release-source
+      - name: Validate dev artifact
+        run: python3 release-source/scripts/windows-release-assets.py validate dev release-assets
+      - name: Check freshness and publish rolling dev release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release-source/scripts/windows-release-assets.py publish-dev dev release-assets
+
+  windows-official:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: windows-release
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+    env:
+      EAR_BACKEND_COMMIT: ${{ vars.EAR_BACKEND_COMMIT }}
+      EAR_DESKTOP_API_URL: ${{ vars.EAR_DESKTOP_API_URL }}
+      EAR_DESKTOP_INGEST_URL: ${{ vars.EAR_DESKTOP_INGEST_URL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          path: desktop
+      - name: Validate official build inputs
+        run: |
+          $pkgVersion = (Get-Content -LiteralPath package.json -Raw | ConvertFrom-Json).version
+          if (-not ($env:GITHUB_REF_NAME -ceq "v$pkgVersion")) {
+            throw 'Tag must equal v followed by package.json version.'
+          }
+          if (-not (('' + $env:EAR_DESKTOP_API_URL).Trim())) {
+            throw 'Official builds require EAR_DESKTOP_API_URL.'
+          }
+          if ($env:EAR_BACKEND_COMMIT -cnotmatch '^[0-9a-f]{40}$') {
+            throw 'EAR_BACKEND_COMMIT must be a lowercase 40-hex commit.'
+          }
+      - uses: actions/checkout@v6
+        with:
+          repository: Echo-As-Record/Echo-As-Record
+          ref: ${{ env.EAR_BACKEND_COMMIT }}
+          persist-credentials: false
+          path: Echo-As-Record
+      - name: Verify pinned backend revision
+        run: |
+          $commit = git -C ../Echo-As-Record rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -cne $env:EAR_BACKEND_COMMIT) {
+            throw 'Backend checkout does not match EAR_BACKEND_COMMIT.'
+          }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch only the pinned EarLink revision
+        env:
+          EARLINK_READ_TOKEN: ${{ secrets.EARLINK_READ_TOKEN }}
+          EARLINK_PIN_PATTERN: '^earlink-pc @ git\+https://github\.com/Echo-As-Record/EarLink\.git@([0-9a-f]{40})#subdirectory=examples/pc$'
+        run: |
+          if (-not (('' + $env:EARLINK_READ_TOKEN).Trim())) {
+            throw 'Official builds require the read-only EARLINK_READ_TOKEN secret.'
+          }
+          $pins = @(Get-Content -LiteralPath tools/earlink/requirements.txt |
+            Select-String -CaseSensitive -Pattern $env:EARLINK_PIN_PATTERN)
+          if ($pins.Count -ne 1) { throw 'Expected exactly one EarLink commit pin.' }
+
+          $pin = $pins[0].Matches[0].Groups[1].Value
+          $source = Join-Path $env:RUNNER_TEMP 'earlink-src'
+          New-Item -ItemType Directory -Path $source | Out-Null
+          try {
+            git -C $source init --quiet
+            if ($LASTEXITCODE -ne 0) { throw 'Could not initialize EarLink staging.' }
+
+            $basic = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes('x-access-token:' + $env:EARLINK_READ_TOKEN))
+            Write-Output "::add-mask::$basic"
+            $env:GIT_CONFIG_COUNT = '3'
+            $env:GIT_CONFIG_KEY_0 = 'http.https://github.com/Echo-As-Record/EarLink.git.extraHeader'
+            $env:GIT_CONFIG_VALUE_0 = "Authorization: Basic $basic"
+            $env:GIT_CONFIG_KEY_1 = 'credential.helper'
+            $env:GIT_CONFIG_VALUE_1 = ''
+            $env:GIT_CONFIG_KEY_2 = 'http.followRedirects'
+            $env:GIT_CONFIG_VALUE_2 = 'false'
+            $env:GIT_TERMINAL_PROMPT = '0'
+            try {
+              git -C $source fetch --quiet --no-tags --depth=1 https://github.com/Echo-As-Record/EarLink.git $pin
+              if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned EarLink commit.' }
+            } finally {
+              Remove-Item Env:EARLINK_READ_TOKEN, Env:GIT_CONFIG_COUNT, Env:GIT_CONFIG_KEY_0, Env:GIT_CONFIG_VALUE_0, Env:GIT_CONFIG_KEY_1, Env:GIT_CONFIG_VALUE_1, Env:GIT_CONFIG_KEY_2, Env:GIT_CONFIG_VALUE_2, Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+            }
+            git -C $source checkout --quiet --detach $pin
+            if ($LASTEXITCODE -ne 0) { throw 'Could not check out the pinned EarLink commit.' }
+            $commit = git -C $source rev-parse HEAD
+            if ($LASTEXITCODE -ne 0 -or $commit -cne $pin) { throw 'EarLink checkout does not match its pin.' }
+          } finally {
+            $metadata = Join-Path $source '.git'
+            if (Test-Path -LiteralPath $metadata) { Remove-Item -LiteralPath $metadata -Recurse -Force }
+          }
+          "EARLINK_COMMIT=$pin" >> $env:GITHUB_ENV
+      - name: Build pinned EarLink without credentials
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'earlink-src'
+          try {
+            $pinLine = "earlink-pc @ git+https://github.com/Echo-As-Record/EarLink.git@$env:EARLINK_COMMIT#subdirectory=examples/pc"
+            $requirements = @(Get-Content -LiteralPath tools/earlink/requirements.txt)
+            if (@($requirements | Where-Object { $_ -ceq $pinLine }).Count -ne 1) {
+              throw 'Expected exactly one matching EarLink pin line.'
+            }
+            $remaining = @($requirements | Where-Object { $_ -cne $pinLine })
+            $dependencyPattern = '^\s*[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,\s-]+\])?\s*(?:(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*!+_-]+(?:\s*,\s*(?:===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*!+_-]+)*)?\s*$'
+            foreach ($line in $remaining) {
+              if ($line -match '^\s*(?:#|$)') { continue }
+              if ($line -match 'git\+|[A-Za-z][A-Za-z0-9+.-]*://|@' -or $line -notmatch $dependencyPattern) {
+                throw 'EarLink requirements may contain only named package dependencies besides the exact EarLink pin.'
+              }
+            }
+            $requirementsFile = Join-Path $env:RUNNER_TEMP 'earlink-build-requirements.txt'
+            Set-Content -LiteralPath $requirementsFile -Value ($remaining -join "`n")
+            python -m venv tools/earlink/.venv
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create EarLink virtual environment.' }
+            & ./tools/earlink/.venv/Scripts/python.exe -m pip install -r $requirementsFile (Join-Path $source 'examples/pc') 'PyInstaller==6.17.0'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install EarLink build dependencies.' }
+            npm run build:earlink
+            if ($LASTEXITCODE -ne 0) { throw 'EarLink build failed.' }
+          } finally {
+            Remove-Item -LiteralPath $source -Recurse -Force
+          }
+      - name: Stage FFmpeg from a SHA-256-pinned archive
+        id: ffmpeg
+        env:
+          FFMPEG_URL: ${{ vars.EAR_DESKTOP_FFMPEG_WIN64_URL }}
+          FFMPEG_SHA256: ${{ vars.EAR_DESKTOP_FFMPEG_WIN64_SHA256 }}
+        run: |
+          $url = ('' + $env:FFMPEG_URL).Trim()
+          $digest = ('' + $env:FFMPEG_SHA256).Trim()
+          if (-not $url -and -not $digest) { exit 0 }
+          if ($url -notmatch '^https://' -or $digest -notmatch '^[0-9a-f]{64}$') {
+            throw 'FFmpeg requires both an HTTPS archive URL and a 64-hex SHA-256.'
+          }
+
+          $scratch = Join-Path $env:RUNNER_TEMP 'ear-ffmpeg-stage'
+          New-Item -ItemType Directory -Path $scratch | Out-Null
+          try {
+            $archive = Join-Path $scratch 'ffmpeg.archive'
+            $extracted = Join-Path $scratch 'extracted'
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $digest) {
+              throw 'FFmpeg archive SHA-256 mismatch.'
+            }
+            7z x -y "-o$extracted" -- $archive
+            if ($LASTEXITCODE -ne 0) { throw 'Could not extract the FFmpeg archive.' }
+
+            $entries = @(Get-ChildItem -LiteralPath $extracted -Recurse -Force)
+            if ($entries | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }) {
+              throw 'FFmpeg archive must not contain reparse points.'
+            }
+            $files = @($entries | Where-Object { -not $_.PSIsContainer })
+            $binaries = @($files | Where-Object Name -IEQ 'ffmpeg.exe')
+            $notices = @($files | Where-Object Name -Match '^(LICENSE|COPYING|NOTICE)([._-][A-Za-z0-9._-]+)?$')
+            if ($binaries.Count -ne 1 -or $notices.Count -eq 0) {
+              throw 'Expected exactly one ffmpeg.exe and at least one LICENSE/COPYING/NOTICE file.'
+            }
+
+            $destination = New-Item -ItemType Directory -Path release/ffmpeg/win32-x64 -Force
+            Copy-Item -LiteralPath $binaries[0].FullName -Destination (Join-Path $destination.FullName 'ffmpeg.exe')
+            foreach ($notice in $notices) {
+              $target = Join-Path $destination.FullName $notice.Name
+              if (Test-Path -LiteralPath $target) {
+                if ((Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $notice.FullName).Hash) {
+                  throw "Conflicting FFmpeg notices named $($notice.Name)."
+                }
+              } else {
+                Copy-Item -LiteralPath $notice.FullName -Destination $target
+              }
+            }
+          } finally {
+            Remove-Item -LiteralPath $scratch -Recurse -Force
+          }
+          'included=true' >> $env:GITHUB_OUTPUT
+      - run: python -m pip install --disable-pip-version-check uv==0.11.23
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run build:mcp
+      - run: npm run test:mcp
+      - name: Package and verify official Windows installer
+        env:
+          INCLUDE_FFMPEG: ${{ steps.ffmpeg.outputs.included }}
+        run: |
+          $packageArgs = @('--official')
+          $verifyArgs = @('--test-install', '--expect-earlink', '--expect-mcp', '--expect-api-url', $env:EAR_DESKTOP_API_URL)
+          if (('' + $env:EAR_DESKTOP_INGEST_URL).Trim()) {
+            $verifyArgs += @('--expect-ingest-url', $env:EAR_DESKTOP_INGEST_URL)
+          } else { $verifyArgs += '--expect-no-ingest-url' }
+          if ($env:INCLUDE_FFMPEG -eq 'true') {
+            $packageArgs += '--require-ffmpeg'
+            $verifyArgs += '--expect-ffmpeg'
+          } else { $verifyArgs += '--expect-no-ffmpeg' }
+          node scripts/package-windows.mjs @packageArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Official Windows packaging failed.' }
+          node scripts/verify-windows-package.mjs @verifyArgs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ear-desktop-windows-x64-official
+          if-no-files-found: error
+          path: |
+            desktop/release/windows/EAR-Desktop-Setup-*.exe
+            desktop/release/windows/*.sha256
+            desktop/release/windows/build-manifest.json
+            desktop/release/windows/*.blockmap
+            desktop/release/windows/latest.yml
+
+  publish-draft-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-official]
+    environment: windows-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    concurrency:
+      group: desktop-draft-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ear-desktop-windows-x64-official
+          path: release-assets
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: release-source
+      - name: Validate official artifact
+        run: python3 release-source/scripts/windows-release-assets.py validate latest release-assets
+      - name: Verify tag target and create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        working-directory: release-assets
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          tag_object=$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq '.object | [.type, .sha] | @tsv')
+          read -r object_type object_sha <<< "$tag_object"
+          for ((depth = 0; depth < 16; depth++)); do
+            [[ $object_type == tag ]] || break
+            [[ $object_sha =~ ^[0-9a-f]{40}$ ]] || { echo 'Invalid annotated tag object SHA.' >&2; exit 1; }
+            tag_object=$(gh api "$repo/git/tags/$object_sha" --jq '.object | [.type, .sha] | @tsv')
+            read -r object_type object_sha <<< "$tag_object"
+          done
+          if [[ $object_type != commit || $object_sha != "$GITHUB_SHA" ]]; then
+            echo 'Tag target does not match the workflow commit.' >&2
+            exit 1
+          fi
+
+          rc=0
+          response=$(gh api -i "$repo/releases/tags/$GITHUB_REF_NAME" 2>&1) || rc=$?
+          status=$(awk '/^HTTP\/[0-9.]+ [0-9][0-9][0-9]([[:space:]]|$)/ { print $2; exit }' <<< "$response")
+          case "$status" in
+            200) echo 'release already exists' >&2; exit 1 ;;
+            404) ;;
+            *) printf 'Unexpected release lookup result (exit %s):\n%s\n' "$rc" "$response" >&2; exit 1 ;;
+          esac
+
+          installer="EAR-Desktop-Setup-${GITHUB_REF_NAME#v}-x64.exe"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "EAR Desktop $GITHUB_REF_NAME" \
+            "$installer" "$installer.sha256" "$installer.blockmap" latest.yml build-manifest.json

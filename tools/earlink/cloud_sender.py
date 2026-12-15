@@ -4,13 +4,15 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import time
 import uuid
 
 import iroh
-from earlink.identity import load_secret
+import keyring
+from earlink.identity import KEYRING_SERVICE, load_secret
 from earlink.transfer import send_file
 from earlink.wire import (
     DATA_ALPN, DEFAULT_RELAY_QUIC_PORT, ENDPOINT_ID, PAIR_ALPN,
@@ -40,7 +42,7 @@ async def exchange(endpoint, peer, request):
             if pairing:
                 await write_frame(stream.send(), {"type": "pair", "invite": peer["invite"], "name": "EAR Desktop"})
                 if (await read_frame(stream.recv())).get("type") != "paired":
-                    raise ValueError
+                    return {"error": "rejected"}
                 return {key: peer[key] for key in ("id", "relay", "relay_quic_port", "addrs") if key in peer}
             await write_frame(stream.send(), {"type": "hello"})
             if (await read_frame(stream.recv())).get("type") != "hello":
@@ -80,8 +82,38 @@ async def exchange(endpoint, peer, request):
         conn.close(0, b"done")
 
 
+def adopt_identity(request):
+    src_dir = Path(request["source_profile"]).resolve()
+    dst_dir = Path(request["profile"]).resolve()
+    expected = request["endpoint"]
+    if not valid(ENDPOINT_ID, expected):
+        raise ValueError
+    src_key = hashlib.sha256(os.fsencode(src_dir)).hexdigest()
+    encoded = keyring.get_password(KEYRING_SERVICE, src_key)
+    if encoded is None:
+        return {"error": "missing_identity"}
+    secret = base64.b64decode(encoded, validate=True)
+    if len(secret) != 32 or str(iroh.SecretKey.from_bytes(secret).public()) != expected:
+        return {"error": "identity_mismatch"}
+    dst_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    dst_key = hashlib.sha256(os.fsencode(dst_dir)).hexdigest()
+    existing = keyring.get_password(KEYRING_SERVICE, dst_key)
+    if existing is not None:
+        try:
+            existing_bytes = base64.b64decode(existing, validate=True)
+        except Exception:
+            return {"error": "destination_occupied"}
+        if len(existing_bytes) == 32 and str(iroh.SecretKey.from_bytes(existing_bytes).public()) == expected:
+            return {"endpoint": expected}
+        return {"error": "destination_occupied"}
+    keyring.set_password(KEYRING_SERVICE, dst_key, base64.b64encode(secret).decode("ascii"))
+    return {"endpoint": expected}
+
+
 async def run(request):
     iroh.iroh_ffi.uniffi_set_event_loop(asyncio.get_running_loop())
+    if request["op"] == "adopt_identity":
+        return adopt_identity(request)
     secret = load_secret(Path(request["profile"]), False)
     endpoint_id = str(iroh.SecretKey.from_bytes(secret).public())
     if request["op"] == "identity":

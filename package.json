@@ -22,13 +22,15 @@
     "test:mcp": "node --test scripts/mcp.test.mjs",
     "build:earlink": "node scripts/build-earlink.mjs",
     "preview:win-https": "node scripts/windows-https-preview.mjs",
-    "package:win": "npm run build && electron-builder --config electron-builder.win.json --win nsis --x64 --publish never",
-    "test": "node --test scripts/mcp.test.mjs scripts/cloud-features.test.mjs scripts/cloud-sync.test.mjs scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs",
+    "package:win": "node scripts/package-windows.mjs",
+    "verify:win-package": "node scripts/verify-windows-package.mjs",
+    "test": "node --test scripts/mcp.test.mjs scripts/cloud-features.test.mjs scripts/cloud-sync.test.mjs scripts/saved-session.test.mjs scripts/ux-enhancements.test.mjs scripts/capture-plugin-protocol.test.mjs scripts/desktop-activity.test.mjs scripts/earlink-service.test.mjs scripts/local-meetings.test.mjs scripts/m4a-import.test.mjs scripts/meeting-monitor.test.mjs scripts/meeting-probe.test.mjs scripts/recording-note.test.mjs scripts/recordings-upload.test.mjs scripts/speaker-evidence.test.mjs scripts/package-windows.test.mjs scripts/network-settings.test.mjs scripts/app-updater.test.mjs",
     "test:https": "node scripts/windows-https-preview.mjs --check",
     "test:win-recording": "node --test scripts/windows-recording.test.mjs"
   },
   "dependencies": {
     "@vscode/codicons": "0.0.46-24",
+    "electron-updater": "6.8.11",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "10.1.0"

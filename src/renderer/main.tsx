@@ -1,12 +1,15 @@
 import { McpSettings } from './mcp-settings.js'
+import { NetworkSettingsPanel } from './network-settings.js'
+import { UpdateSettingsPanel } from './update-settings.js'
 import { Originals } from './originals.js'
 import { CloudControls } from './cloud-controls.js'
+import { AccountModelPanel } from './account-model-settings.js'
 import { SpeakerLabel } from './speaker-label.js'
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import type { CoverageTrack, DayRange, EarBridge, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import { cloudScopeKey, networkRouteKey, type AccountModelStatus, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type TraySettingsInfo, type WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -195,7 +198,11 @@ function DayFeed({ kind, range, date, refreshRevision }: {
   </section>
 }
 
-function Timeline() {
+function Timeline({ showModelBanner, openModelSettings, dismissModelBanner }: {
+  showModelBanner: boolean
+  openModelSettings: () => void
+  dismissModelBanner: () => void
+}) {
   const [selected, setSelected] = useState(() => localDay(new Date()))
   const [kind, setKind] = useState<RecordKind>('artifact')
   const [refreshRevision, setRefreshRevision] = useState(0)
@@ -261,6 +268,13 @@ function Timeline() {
         <button type="button" aria-pressed={kind === 'artifact'} onClick={() => setKind('artifact')}>分析笔记</button>
         <button type="button" aria-pressed={kind === 'transcript_segment'} onClick={() => setKind('transcript_segment')}>录音转写</button>
       </div>
+      {kind === 'artifact' && showModelBanner && <aside className="model-banner" aria-label="个人分析大模型配置提示">
+        <p>尚未配置个人分析大模型：录音转写由服务器本地算力自动完成（可切换至「录音转写」或「云端原件」查看）；如需自动生成「活动与笔记」总结，请先配置你的大模型接口与密钥。</p>
+        <div className="connection-actions">
+          <button type="button" onClick={openModelSettings}>前往配置大模型</button>
+          <button type="button" onClick={dismissModelBanner}>暂不提示</button>
+        </div>
+      </aside>}
       <DayFeed key={selected.getTime() + kind} date={selected} kind={kind} range={ranges[selectedIndex]}
         refreshRevision={refreshRevision} />
     </div>
@@ -300,34 +314,81 @@ function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
   </div>
 }
 
-function Settings({ configured, identity }: {
+function Settings({ configured, identity, network }: {
   configured: boolean | null
   identity: Identity | null
+  network: NetworkSettings | null
 }) {
+  const [trayInfo, setTrayInfo] = useState<TraySettingsInfo | null>(null)
+  const [savingTray, setSavingTray] = useState(false)
+  const [trayError, setTrayError] = useState('')
+  useEffect(() => {
+    if (offlinePreview) return
+    let live = true, changed = false
+    const unsubscribe = window.ear.onTraySettingsChanged(info => { changed = true; setTrayInfo(info) })
+    void window.ear.traySettings().then(info => { if (live && !changed) setTrayInfo(info) }).catch(() => {})
+    return () => { live = false; unsubscribe() }
+  }, [])
+
+  async function toggleTray(enabled: boolean) {
+    setSavingTray(true)
+    setTrayError('')
+    try { setTrayInfo(await window.ear.saveTraySettings(enabled)) }
+    catch { setTrayError('无法保存托盘设置，请稍后重试。') }
+    finally { setSavingTray(false) }
+  }
+
+  const mode = network && {
+    earlink: '仅 EarLink / 本机模式',
+    earlink_cloud: 'EarLink 云端连接',
+    ssh: 'SSH 本机隧道',
+    domain: 'HTTPS 域名 / 公网地址',
+  }[network.mode]
+
   return <div className="settings-page">
     <section className="settings-group" aria-labelledby="cloud-settings">
       <h3 id="cloud-settings">云端与存储</h3>
       <dl className="settings-list">
         <div><dt>EAR 云端</dt><dd>
-          {offlinePreview ? '未连接云端' : identity ? '已连接'
-            : configured === null ? '正在检查…' : configured ? '未连接' : '尚未配置'}
+          <span>{offlinePreview ? '未连接云端' : identity ? '已连接'
+            : configured === null ? '正在检查…' : configured ? '未连接'
+              : network?.mode === 'earlink' ? '不连接云端' : '尚未配置'}</span>
+          {mode && <span>· {mode}</span>}
+          {network?.activeOrigin && <code>{network.activeOrigin}</code>}
         </dd></div>
         <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : '录音保存在本机'}</dd></div>
       </dl>
     </section>
+    {trayInfo?.supported && <section className="settings-group" aria-labelledby="tray-settings-heading">
+      <h3 id="tray-settings-heading">桌面运行</h3>
+      <div className="settings-list tray-settings">
+        <label><input type="checkbox" checked={trayInfo.closeToTray} disabled={savingTray}
+          onChange={event => void toggleTray(event.target.checked)} />
+          关闭窗口时最小化到系统托盘（保持后台录音、手机接收与云端补传）
+        </label>
+        {trayError && <p className="error" role="alert">{trayError}</p>}
+      </div>
+    </section>}
+    <UpdateSettingsPanel offline={offlinePreview} />
   </div>
 }
 
 function App() {
   const [configured, setConfigured] = useState<boolean | null>(null)
-  useEffect(() => {
-    if (offlinePreview) return
-    void window.ear.configured().then(setConfigured, () => setConfigured(false))
-  }, [])
+  const [network, setNetwork] = useState<NetworkSettings | null>(null)
+  const [networkRequest, setNetworkRequest] = useState(0)
+  const previousRouteKey = useRef<string | undefined>(undefined)
+  const latestNetworkRevision = useRef(0)
+  const connectGeneration = useRef(0)
   const [token, setToken] = useState('')
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [rememberToken, setRememberToken] = useState(false)
+  const [encryptionAvailable, setEncryptionAvailable] = useState(false)
+  const [sessionInfoReady, setSessionInfoReady] = useState(false)
+  const [resumingSession, setResumingSession] = useState(false)
+  const resumedRouteRef = useRef<string | null>(null)
   const [receipt, setReceipt] = useState<string | null>(null)
   function openOriginal(id: string | null) {
     setReceipt(id)
@@ -344,6 +405,25 @@ function App() {
   })
   const [uploadToken, setUploadToken] = useState('')
   const [runtime, setRuntime] = useState<RuntimeState | 'checking' | 'error'>('checking')
+  const modelGeneration = !offlinePreview && identity && runtime === 'ready' ? connectGeneration.current : null
+  const [modelStatus, setModelStatus] = useState<{ generation: number; result: Result<AccountModelStatus> } | null>(null)
+  const [modelRequest, setModelRequest] = useState(0)
+  const [dismissedModelBanner, setDismissedModelBanner] = useState<number | null>(null)
+  const accountModel = modelGeneration !== null && modelStatus?.generation === modelGeneration ? modelStatus.result : null
+  useEffect(() => {
+    if (modelGeneration === null) return
+    let live = true
+    void read(window.ear.accountModel()).then(result => {
+      if (live && connectGeneration.current === modelGeneration) setModelStatus({ generation: modelGeneration, result })
+    })
+    return () => { live = false }
+  }, [modelGeneration, modelRequest])
+
+  function accountModelChanged(value: AccountModelStatus) {
+    if (modelGeneration === null || modelGeneration !== connectGeneration.current) return
+    setModelStatus({ generation: modelGeneration, result: { ok: true, value } })
+    setModelRequest(n => n + 1)
+  }
   const [runtimeRequest, setRuntimeRequest] = useState(0)
   const initializing = useRef(false)
   useEffect(() => {
@@ -379,7 +459,7 @@ function App() {
   const viewingPhone = page === 'capture' && captureSource === 'earlink'
   const viewingMcp = page === 'settings' && settingsSection === 'mcp'
   const viewingConnections = page === 'settings' && settingsSection === 'connections'
-  const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || viewingConnections)
+  const [linkStatus, setLinkStatus] = useEarLinkStatus(!identity || captureExpanded || page === 'capture' || page === 'settings')
   const { items, error: phoneLoadError, arrival, dismissArrival } = usePhoneRecordings()
   const meeting = useMeetingCapture()
   const meetingAutomation = useMeetingAutomation(meeting)
@@ -404,8 +484,88 @@ function App() {
   const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
   const [catalogRevision, refreshCatalog] = useState(0)
-  const admin = useModuleAdmin(!offlinePreview, identity)
+  const admin = useModuleAdmin(!offlinePreview, identity, network?.activeOrigin ?? null)
   const resetAdmin = admin.reset
+
+  const applyNetworkSettings = useCallback((next: NetworkSettings) => {
+    if (next.revision < latestNetworkRevision.current) return
+    latestNetworkRevision.current = next.revision
+    const nextRoute = networkRouteKey(next)
+    const previous = previousRouteKey.current
+    previousRouteKey.current = nextRoute
+    setNetwork(next)
+    setConfigured(next.activeOrigin !== null)
+
+    if (previous === nextRoute ||
+        (previous === undefined && connectGeneration.current === 0)) return
+
+    connectGeneration.current += 1
+    resumedRouteRef.current = null
+    setSessionInfoReady(false)
+    setResumingSession(false)
+    setToken('')
+    setIdentity(null)
+    setReceipt(null)
+    setUploadToken('')
+    setError(null)
+    setConnecting(false)
+    setPage(current => current === 'originals' || current.startsWith('module:') ? 'summary' : current)
+    resetAdmin()
+    refreshCatalog(n => n + 1)
+  }, [resetAdmin])
+
+  useEffect(() => {
+    if (offlinePreview) return
+    let live = true
+    const unsubscribe = window.ear.onNetworkChanged(applyNetworkSettings)
+
+    void window.ear.networkSettings().then(next => {
+      if (live) applyNetworkSettings(next)
+    }, () => {
+      // Fail closed if the authoritative origin snapshot cannot be read.
+      if (live && latestNetworkRevision.current === 0) setConfigured(false)
+    })
+
+    return () => {
+      live = false
+      unsubscribe()
+    }
+  }, [applyNetworkSettings, networkRequest])
+
+  const targetOrigin = network?.activeOrigin ?? null
+  const currentScope = network ? cloudScopeKey(network) : null
+  const currentRouteKey = network ? networkRouteKey(network) : null
+  useEffect(() => {
+    if (offlinePreview || !configured || !targetOrigin || !currentScope || !currentRouteKey || identity) return
+    let live = true
+    const generation = connectGeneration.current
+    async function resume(origin: string, routeKey: string) {
+      const info = await window.ear.savedSession().catch(() => null)
+      if (!live || generation !== connectGeneration.current) return
+      setEncryptionAvailable(info?.encryptionAvailable ?? false)
+      setRememberToken(info?.rememberPreference ?? false)
+      setSessionInfoReady(true)
+      if (!info?.hasSavedSession || resumedRouteRef.current === routeKey) return
+
+      resumedRouteRef.current = routeKey
+      setResumingSession(true)
+      setConnecting(true)
+      setError(null)
+      const result = await read(window.ear.resumeSession(origin, routeKey))
+      if (!live || generation !== connectGeneration.current) return
+      if (result.ok) {
+        setToken('')
+        setRuntime('checking')
+        setIdentity(result.value)
+      } else if (result.error !== 'disconnected') {
+        setError(result.error)
+      }
+      setConnecting(false)
+      setResumingSession(false)
+    }
+    void resume(targetOrigin, currentRouteKey)
+    return () => { live = false }
+  }, [configured, targetOrigin, currentScope, currentRouteKey, identity])
 
   useEffect(() => {
     if (offlinePreview || configured === null) return
@@ -416,15 +576,20 @@ function App() {
     let current = true
     setCatalog(null)
     if (identity && runtime !== 'ready' && runtime !== 'unsupported') return
-    void moduleRequest(window.earModules.views()).then(result => {
+    async function loadCatalog() {
+      if (identity && runtime === 'ready') await window.ear.bootstrapControls().catch(() => {})
+      if (!current) return
+      const result = await moduleRequest(window.earModules.views())
       if (current) setCatalog(result)
-    })
+    }
+    void loadCatalog()
     return () => { current = false }
   }, [configured, identity, catalogRevision, runtime])
 
   useEffect(() => {
     if (offlinePreview) return
     return window.ear.onSessionExpired(() => {
+      connectGeneration.current += 1
       setToken('')
       setIdentity(null)
       setReceipt(null)
@@ -432,15 +597,25 @@ function App() {
       setError('unauthorized')
       setPage('summary')
       setConnecting(false)
+      setResumingSession(false)
       resetAdmin()
     })
   }, [resetAdmin])
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (connecting) return
+    if (!targetOrigin || !currentRouteKey) {
+      setError('unconfigured')
+      return
+    }
+    const generation = ++connectGeneration.current
     setError(null)
     setConnecting(true)
-    const result = await read(window.ear.connect(token))
+    const shouldRemember = sessionInfoReady ? (rememberToken && encryptionAvailable) : undefined
+    const result = await read(window.ear.connect(token, targetOrigin, shouldRemember, currentRouteKey))
+    if (generation !== connectGeneration.current) return
+
     if (result.ok) {
       setToken('')
       setRuntime('checking')
@@ -452,6 +627,9 @@ function App() {
   }
 
   async function disconnect() {
+    const generation = ++connectGeneration.current
+    resumedRouteRef.current = currentRouteKey
+    setError(null)
     setConnecting(true)
     setUploadToken('')
     setIdentity(null)
@@ -461,9 +639,9 @@ function App() {
     try {
       await window.ear.disconnect()
     } catch {
-      setError('connection')
+      if (generation === connectGeneration.current) setError('connection')
     } finally {
-      setConnecting(false)
+      if (generation === connectGeneration.current) setConnecting(false)
     }
   }
 
@@ -492,6 +670,17 @@ function App() {
   function openSettings() {
     setSettingsSection('general')
     setPage('settings')
+  }
+
+  function openModelSettings() {
+    openSettings()
+    requestAnimationFrame(() => document.getElementById('account-model-heading')?.focus())
+  }
+
+  function openNetworkSettings() {
+    setSettingsSection('general')
+    setPage('settings')
+    requestAnimationFrame(() => document.getElementById('network-settings-heading')?.focus())
   }
 
   function openConnections() {
@@ -604,18 +793,54 @@ function App() {
           <p role="status">{{ unavailable: '个人空间暂不可访问，请稍后重新检查或联系管理员。', standby: '个人环境正在准备，尚未开通，请稍后重新检查。', checking: '正在检查个人空间…', pending: '正在初始化，完成后自动进入总结。', blocked: '初始化受阻，请联系实例管理员。', uninitialized: '首次使用前，请初始化你的个人数据环境。', error: '暂时无法获取个人空间状态。' }[runtime]}</p>
           {runtime === 'uninitialized' && <button className="primary" onClick={() => checkRuntime(true)}>初始化个人空间</button>}
           {runtime !== 'checking' && <button onClick={() => checkRuntime(false)}>重新检查</button>}
-        </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject} /> : <section className="connection">
-          <h2>登录 EAR</h2>
-          {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
-          {configured === false && <p className="error" role="alert">{message.unconfigured}</p>}
-          {configured && <form onSubmit={event => void connect(event)}>
-            <label htmlFor="token">账号令牌</label>
-            <input id="token" type="password" required autoComplete="off" spellCheck={false}
-              value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
-            <p className="muted">关闭窗口后需要重新输入令牌。</p>
-            {error && <p className="error" role="alert">{message[error]}</p>}
-            <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
-          </form>}
+        </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject}
+          showModelBanner={accountModel?.ok === true && !accountModel.value.configured && dismissedModelBanner !== modelGeneration}
+          openModelSettings={openModelSettings} dismissModelBanner={() => setDismissedModelBanner(modelGeneration)} /> : <section className="connection">
+          {configured === false && network?.mode === 'earlink' ? <>
+            <h2>当前为 EarLink / 本机模式</h2>
+            <p className="muted">本机录音与手机 EarLink 互联默认已开启。如需使用令牌登录云端查看转写、分析笔记与应用，请在网络设置中切换为 EarLink 云端连接、HTTPS 域名或 SSH 本机隧道。</p>
+            <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>配置网络与云端连接</button><button type="button" onClick={openConnections}>管理 EarLink 设备</button></div>
+          </> : configured === false && network?.mode === 'earlink_cloud' ? <>
+            {linkStatus.state === 'starting' || linkStatus.cloudGateway?.state === 'ready' ? <>
+              <h2>正在建立 EarLink 云端连接</h2>
+              <p className="muted" role="status">正在启动本机 EarLink 加密隧道并连接云端网关，请稍候…</p>
+            </> : <>
+              <h2>尚未完成 EarLink 云端网关配对</h2>
+              <p className="muted">当前已选择 EarLink 云端连接（免域名）。请前往网络设置粘贴一次服务器网关配对码（earlink-pair:...），绑定成功后即可直接使用账号令牌登录。</p>
+              <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>前往配对云端网关</button><button type="button" onClick={openConnections}>管理 EarLink 设备与中继</button></div>
+            </>}
+          </> : <>
+            <h2>登录 EAR</h2>
+            {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
+            {configured === false && <>
+              <p className="error" role="alert">{network === null ? '暂时无法读取本机网络设置，为保护账号令牌已暂停登录。' : message.unconfigured}</p>
+              {network === null && <button type="button" onClick={() => {
+                setConfigured(null)
+                setNetworkRequest(n => n + 1)
+              }}>重新检查</button>}
+            </>}
+            {configured && network?.activeOrigin && <div className="connection-target">
+              <span>
+                {network.mode === 'earlink_cloud' ? 'EarLink 云端连接' : network.mode === 'ssh' ? 'SSH 本机隧道' : 'HTTPS 域名'} · {network.activeOrigin}
+              </span>
+              <button type="button" onClick={openNetworkSettings}>网络设置</button>
+            </div>}
+            {configured && network?.activeOrigin && <form onSubmit={event => void connect(event)}>
+              <label htmlFor="token">账号令牌</label>
+              <input id="token" type="password" required autoComplete="off" spellCheck={false}
+                value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
+              <label className="remember-login">
+                <input type="checkbox" checked={encryptionAvailable && rememberToken}
+                  disabled={connecting || !encryptionAvailable} onChange={event => setRememberToken(event.target.checked)} />
+                <span>记住登录状态（使用系统加密凭据保存，下次启动自动登录）</span>
+              </label>
+              {!encryptionAvailable && <p className="muted">当前系统环境不支持加密凭据存储，退出软件后需重新输入令牌。</p>}
+              {encryptionAvailable && !rememberToken && <p className="muted">未勾选记住登录：退出软件后需要重新输入令牌（最小化到系统托盘期间保持登录，立即退出账号请点左下角「退出登录」）。</p>}
+              {resumingSession && <p className="muted" role="status">正在恢复登录状态…</p>}
+              {error && <p className="error" role="alert">{message[error]}</p>}
+              <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
+            </form>}
+          </>}
         </section>}
       </div>
       {identity && !offlinePreview && page === 'originals' && <div className="app-page">
@@ -670,13 +895,18 @@ function App() {
         <div hidden={viewingConnections || viewingMcp}>
           <div className="settings-page module-settings-page">
             <h2 className="page-title">设置</h2>
+            <NetworkSettingsPanel settings={network} earLinkStatus={linkStatus} signedIn={!!identity} offline={offlinePreview}
+              onSaved={applyNetworkSettings} onEarLinkStatus={setLinkStatus} onOpenEarLink={openConnections} />
+            {modelGeneration !== null && page === 'settings' && settingsSection === 'general' &&
+              <AccountModelPanel key={`account-model:${modelGeneration}`} status={accountModel} onChanged={accountModelChanged}
+                onReload={() => { setModelStatus(null); setModelRequest(n => n + 1) }} />}
             {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
-              <CloudControls key={identity.subject} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
-            <ModuleSettingsPanel key={identity?.subject ?? 'signed-out'} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
+              <CloudControls key={`cloud-controls:${identity.subject}`} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
+            <ModuleSettingsPanel key={`module-settings:${identity?.subject ?? 'signed-out'}`} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
               uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
               onCapture={() => openCapture('microphone')} />
           </div>
-          <Settings configured={configured} identity={identity} />
+          <Settings configured={configured} identity={identity} network={network} />
         </div>
       </div>
     </div>

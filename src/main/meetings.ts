@@ -11,6 +11,8 @@ const videoName = 'meeting.webm'
 export class Meetings {
   private active: { owner: number; row: LocalMeeting; fd: number; start: number; bytes: number; failed: boolean } | null = null
 
+  isBusy(): boolean { return this.active !== null }
+
   constructor(private readonly root: string) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
   }

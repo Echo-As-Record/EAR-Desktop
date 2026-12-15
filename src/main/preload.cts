@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { EarBridge } from '../shared/ear.js'
+import type { EarBridge, NetworkSettings } from '../shared/ear.js'
+import type { UpdaterBridge, UpdateStatus } from '../shared/updater.js'
 import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
@@ -22,7 +23,29 @@ const ear: EarBridge = {
   saveControl: (scope, id, change) => ipcRenderer.invoke('cloud:save', scope, id, change),
   runtime: initialize => ipcRenderer.invoke('ear:runtime', initialize),
   configured: () => ipcRenderer.invoke('ear:configured'),
-  connect: token => ipcRenderer.invoke('ear:connect', token),
+  networkSettings: () => ipcRenderer.invoke('ear:network-settings'),
+  saveNetworkSettings: settings => ipcRenderer.invoke('ear:save-network-settings', settings),
+  traySettings: () => ipcRenderer.invoke('ear:tray-settings'),
+  saveTraySettings: enabled => ipcRenderer.invoke('ear:save-tray-settings', enabled),
+  onTraySettingsChanged: listener => {
+    const receive = (_event: Electron.IpcRendererEvent, settings: Parameters<typeof listener>[0]) => listener(settings)
+    ipcRenderer.on('ear:tray-settings-changed', receive)
+    return () => ipcRenderer.removeListener('ear:tray-settings-changed', receive)
+  },
+  accountModel: () => ipcRenderer.invoke('ear:account-model'),
+  saveAccountModel: change => ipcRenderer.invoke('ear:save-account-model', change),
+  onNetworkChanged: listener => {
+    const channel = 'ear:network-changed'
+    const notify = (_event: Electron.IpcRendererEvent, settings: NetworkSettings) => listener(settings)
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+  connect: (token, expectedOrigin, remember, expectedRouteKey) =>
+    ipcRenderer.invoke('ear:connect', token, expectedOrigin, remember, expectedRouteKey),
+  savedSession: () => ipcRenderer.invoke('ear:saved-session'),
+  resumeSession: (expectedOrigin, expectedRouteKey) =>
+    ipcRenderer.invoke('ear:resume-session', expectedOrigin, expectedRouteKey),
+  bootstrapControls: () => ipcRenderer.invoke('cloud:bootstrap-defaults'),
   disconnect: () => ipcRenderer.invoke('ear:disconnect'),
   onSessionExpired: listener => {
     const channel = 'ear:session-expired'
@@ -41,9 +64,24 @@ const ear: EarBridge = {
 
 contextBridge.exposeInMainWorld('ear', ear)
 
+const earUpdater: UpdaterBridge = {
+  status: () => ipcRenderer.invoke('updater:status'),
+  setChannel: channel => ipcRenderer.invoke('updater:set-channel', channel),
+  check: () => ipcRenderer.invoke('updater:check'),
+  download: (expectedVersion, expectedChannel) => ipcRenderer.invoke('updater:download', expectedVersion, expectedChannel),
+  install: (expectedVersion, expectedChannel) => ipcRenderer.invoke('updater:install', expectedVersion, expectedChannel),
+  onChanged: listener => {
+    const channel = 'updater:changed'
+    const notify = (_event: Electron.IpcRendererEvent, status: UpdateStatus) => listener(status)
+    ipcRenderer.on(channel, notify)
+    return () => { ipcRenderer.removeListener(channel, notify) }
+  },
+}
+contextBridge.exposeInMainWorld('earUpdater', earUpdater)
+
 const modules: ModuleBridge = {
   views: () => ipcRenderer.invoke('modules:views'),
-  adminConnect: token => ipcRenderer.invoke('modules:admin-connect', token),
+  adminConnect: (token, expectedOrigin) => ipcRenderer.invoke('modules:admin-connect', token, expectedOrigin),
   adminDisconnect: () => ipcRenderer.invoke('modules:admin-disconnect'),
   onAdminExpired: listener => {
     const channel = 'modules:admin-expired'
@@ -62,7 +100,10 @@ contextBridge.exposeInMainWorld('earModules', modules)
 
 const recording: RecordingBridge = {
   cloudStatus: () => ipcRenderer.invoke('recording:cloud-status'),
+  cloudResend: id => ipcRenderer.invoke('recording:cloud-resend', id),
+  deleteLocal: id => ipcRenderer.invoke('recording:delete-local', id),
   cloudPair: () => ipcRenderer.invoke('recording:cloud-pair'),
+  cloudCopyId: () => ipcRenderer.invoke('recording:cloud-copy-id'),
   cloudSend: id => ipcRenderer.invoke('recording:cloud-send', id),
   list: () => ipcRenderer.invoke('recording:list'),
   importM4a: () => ipcRenderer.invoke('recording:import-m4a'),
@@ -129,6 +170,8 @@ const earLink: EarLinkBridge = {
   copyRelayApprovalId: () => ipcRenderer.invoke('earlink:copy-relay-approval-id'),
   openRelayAdmin: () => ipcRenderer.invoke('earlink:open-relay-admin'),
   dismissRelayApproval: () => ipcRenderer.invoke('earlink:dismiss-relay-approval'),
+  pairGateway: invite => ipcRenderer.invoke('earlink:pair-gateway', invite),
+  unpairGateway: () => ipcRenderer.invoke('earlink:unpair-gateway'),
   onChanged: listener => {
     const channel = 'earlink:changed'
     const notify = () => listener()

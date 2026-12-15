@@ -6,13 +6,23 @@ import type { ViewBounds } from '../shared/modules.js'
 export class ModuleView {
   private current: WebContentsView | null = null
   private partition?: Electron.Session
+  private generation = 0
 
-  constructor(private readonly window: BrowserWindow, private readonly origin: string | null) {}
+  constructor(private readonly window: BrowserWindow, private currentOrigin: string | null) {}
+
+  setOrigin(origin: string | null): void {
+    this.generation++
+    this.clear()
+    this.currentOrigin = origin
+  }
 
   async show(path: string, bounds: unknown, authorize?: () => string | null): Promise<boolean> {
-    if (!this.origin) return false
-    const target = new URL(path, this.origin)
-    const allowed = (url: string) => URL.parse(url)?.origin === this.origin
+    const origin = this.currentOrigin
+    const expectedGen = this.generation
+    if (!origin) return false
+    const target = new URL(path, origin)
+    const allowed = (url: string) => this.generation === expectedGen &&
+      this.currentOrigin === origin && URL.parse(url)?.origin === origin
     if (!allowed(target.href)) return false
     const hosted = target.pathname === '/results/' && target.searchParams.get('view') === 'module'
     return this.open(target, bounds, allowed, hosted ? authorize : undefined)
@@ -23,6 +33,9 @@ export class ModuleView {
   }
 
   private async open(target: URL, bounds: unknown, allowed: (url: string) => boolean, authorize?: () => string | null): Promise<boolean> {
+    const origin = this.currentOrigin
+    const expectedGen = this.generation
+    const isCurrentOrigin = () => this.generation === expectedGen && this.currentOrigin === origin
     this.close()
     const rectangle = this.rectangle(bounds)
     if (!rectangle) return false
@@ -40,6 +53,7 @@ export class ModuleView {
     const alias = authorize ? randomBytes(32).toString('base64url') : null
     if (alias && authorize) {
       isolated.webRequest.onBeforeSendHeaders((details, done) => {
+        if (!isCurrentOrigin()) return done({ cancel: true })
         const headers = details.requestHeaders
         const key = Object.keys(headers).find(name => name.toLowerCase() === 'authorization')
         if (!key || headers[key] !== 'Bearer ' + alias) return done({})
@@ -69,7 +83,10 @@ export class ModuleView {
     const timeout = setTimeout(() => { if (this.current === view) this.close() }, 15_000)
     try {
       await webContents.loadURL(target.href)
-      if (this.current !== view || this.window.isDestroyed()) return false
+      if (!isCurrentOrigin() || this.current !== view || this.window.isDestroyed()) {
+        if (this.current === view) this.close()
+        return false
+      }
       if (alias && authorize?.() && new URL(webContents.getURL()).origin === target.origin) {
         await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
           if (location.pathname !== '/results/') return
@@ -88,7 +105,10 @@ export class ModuleView {
           setTimeout(() => observer.disconnect(), 15000)
           submit()
         })()` }])
-        if (this.current !== view || !authorize()) return false
+        if (!isCurrentOrigin() || this.current !== view || this.window.isDestroyed() || !authorize()) {
+          if (this.current === view) this.close()
+          return false
+        }
       }
       this.window.contentView.addChildView(view)
       return true
@@ -117,6 +137,7 @@ export class ModuleView {
   }
 
   clear(): void {
+    this.generation++
     this.close()
     const previous = this.partition
     this.partition = undefined

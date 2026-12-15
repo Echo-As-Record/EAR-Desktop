@@ -136,6 +136,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
   background: var(--surface);
 }
 .connection > p { margin-top: 0.75rem; }
+.remember-login { display: flex; align-items: flex-start; gap: 0.5rem; }
+.remember-login input { flex: none; }
 form { display: grid; gap: 0.5rem; margin-top: 1rem; }
 .primary { color: #fff; border-color: var(--button-primary); background: var(--button-primary); }
 .primary:not(:disabled):hover { background: var(--button-primary-hover); }
@@ -649,3 +651,65 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 
 .cloud-transfer { margin-block: 1rem; padding: .9rem; border: 1px solid var(--line); border-radius: 8px; font-size: .86rem; }
 .cloud-transfer p { margin: .4rem 0 .7rem; line-height: 1.5; }
+.cloud-device-id { display: grid; gap: .4rem; margin-top: .7rem; }
+.cloud-device-id code { overflow-wrap: anywhere; }
+
+.network-settings-panel {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: var(--group-radius);
+  background: var(--surface);
+}
+.network-settings-panel > p { margin: 0; }
+.network-settings-panel fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.network-settings-panel legend { margin-bottom: 0.25rem; font-size: 0.85rem; color: var(--muted); }
+.network-mode-option { padding-block: 0.55rem; }
+.network-mode-option + .network-mode-option { border-top: 1px solid var(--line); }
+.network-mode-option > label { display: flex; align-items: flex-start; gap: 0.55rem; cursor: pointer; }
+.network-mode-option > label small { display: block; margin-top: 0.15rem; }
+.network-url-input { display: grid; gap: 0.25rem; margin: 0.55rem 0 0 1.65rem; }
+.network-url-input input { width: 100%; min-width: 0; box-sizing: border-box; }
+.settings-chip { justify-self: start; width: fit-content; max-width: 100%; font-size: 0.82rem; overflow-wrap: anywhere; }
+.account-model-form, .tray-settings { padding: 0.8rem 0.95rem; }
+.account-model-form > p, .tray-settings > p { margin: 0.35rem 0; }
+.account-model-form fieldset { display: grid; gap: 0.45rem; min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-model-form fieldset > :is(input, select) { width: 100%; min-width: 0; }
+.account-model-form fieldset > label { margin-top: 0.35rem; }
+.tray-settings label { display: flex; align-items: baseline; gap: 0.45rem; }
+.model-banner { margin: 0.65rem 0.95rem 0; padding: 0.65rem 0.8rem; border-radius: var(--group-radius); background: #edf4ff; color: #253c64; }
+.model-banner p { margin: 0 0 0.45rem; }
+.connection-target {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.7rem;
+  margin-block: 0.5rem 0.75rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.connection-target > span { min-width: 0; overflow-wrap: anywhere; }
+
+.update-settings-fields,
+.update-settings-actions,
+.update-settings-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+}
+.update-settings-fields { justify-content: space-between; }
+.update-settings-fields label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.update-settings-fields select { max-width: 100%; }
+.update-settings-progress progress {
+  flex: 1 1 12rem;
+  min-width: 0;
+  height: 0.75rem;
+  accent-color: var(--accent, #245bc4);
+}
+.update-settings-progress span { font-variant-numeric: tabular-nums; }
