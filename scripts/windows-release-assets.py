@@ -152,11 +152,11 @@ def lookup_release(repo):
 
 
 def release_assets(repo, release_id):
-    return json.loads(gh(
+    pages = json.loads(gh(
         "api", "--paginate", "--slurp",
         f"repos/{repo}/releases/{release_id}/assets?per_page=100",
-        "--jq", "[.[][]]",
     ))
+    return [asset for page in pages for asset in page]
 
 
 def publish_dev(directory):
@@ -196,7 +196,7 @@ def publish_dev(directory):
                 highest_asset_version = v
 
     def download(name, destination):
-        gh("release", "download", tag, "--repo", repo, "--pattern", name, "--output", str(destination))
+        gh("release", "download", tag, "--repo", repo, "--pattern", name, "--output", str(destination), "--clobber")
 
     with TemporaryDirectory(prefix="ear-dev-release-") as temp:
         temp = Path(temp)
@@ -250,6 +250,8 @@ def publish_dev(directory):
 
     gh("release", "upload", tag, str(directory / "build-manifest.json"), "--repo", repo, "--clobber")
     gh("release", "upload", tag, str(directory / "dev.yml"), "--repo", repo, "--clobber")
+    gh("release", "edit", tag, "--repo", repo, "--prerelease", "--latest=false", "--target", commit,
+       "--notes", f"Rolling Windows x64 build `{version}` from `{commit[:12]}`.")
 
     sets = {}
     for asset in release_assets(repo, release["id"]):
