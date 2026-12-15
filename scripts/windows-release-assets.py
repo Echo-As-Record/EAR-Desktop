@@ -123,7 +123,8 @@ def validate_artifact(directory, channel):
         == ("win32", "x64", installer, channel, metadata, blockmap),
         "Unexpected manifest platform, channel, or asset names",
     )
-    require({p.name for p in directory.iterdir()} == {installer, checksum, blockmap, metadata, "build-manifest.json"},
+    present = {p.name for p in directory.iterdir()} - {"builder-debug.yml"}
+    require(present == {installer, checksum, blockmap, metadata, "build-manifest.json"},
             "Unexpected Windows artifact inventory")
     for name in (installer, checksum, blockmap, metadata):
         regular_asset(directory / name)

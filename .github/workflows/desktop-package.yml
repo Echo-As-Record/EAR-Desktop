@@ -408,7 +408,8 @@ jobs:
             desktop/release/windows/*.sha256
             desktop/release/windows/build-manifest.json
             desktop/release/windows/*.blockmap
-            desktop/release/windows/*.yml
+            desktop/release/windows/dev.yml
+            desktop/release/windows/latest.yml
 
   macos-continuous:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v'))
