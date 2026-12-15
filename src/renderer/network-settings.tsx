@@ -26,7 +26,6 @@ const options = [
 ] as const
 
 const saveError = '无法保存网络设置，请稍后重试。'
-const presetDomainOrigin = 'https://vps-hw.hangjuan.cn:20001'
 const sshHint = '仅支持 127.0.0.1 或 [::1] 本机回环地址；请先建立可信 SSH 端口转发再输入账号令牌。'
 const earLinkCloudHint = '在服务器生成一次性网关配对码（earlink-pair:...）粘贴在此绑定；首次连接前请确保本机与服务器网关均已在中继管理页批准。'
 
@@ -268,9 +267,9 @@ export function NetworkSettingsPanel({
             <input id="network-domain-url" type="url" placeholder="https://ear.example.org"
               autoComplete="off" spellCheck={false}
               value={domainUrl} onChange={event => { setDomainUrl(event.target.value); clearFeedback() }} />
-            {domainUrl.trim() !== presetDomainOrigin && <button className="settings-chip" type="button" disabled={disabled}
-              onClick={() => { clearFeedback(); setDomainUrl(presetDomainOrigin) }}>
-              填入华为云测试实例（{presetDomainOrigin}）
+            {settings?.bakedOrigin && domainUrl.trim() !== settings.bakedOrigin && <button className="settings-chip" type="button" disabled={disabled}
+              onClick={() => { clearFeedback(); setDomainUrl(settings.bakedOrigin!) }}>
+              填入预置云端地址（{settings.bakedOrigin}）
             </button>}
           </div>}
         </div>)}

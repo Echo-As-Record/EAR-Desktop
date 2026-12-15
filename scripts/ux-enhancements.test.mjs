@@ -23,7 +23,7 @@ test('accountModel handles omitted allow_public_https, key preservation, clear a
     base_url: null,
     model: null,
     has_api_key: false,
-    approved_base_urls: ['https://newapi.hangjuan.cn/v1'],
+    approved_base_urls: ['https://models.example.invalid/v1'],
     // Server omits allow_public_https when false
   }
   const api = new EarSession(origin, async (url, { method, body }) => {
@@ -54,21 +54,21 @@ test('accountModel handles omitted allow_public_https, key preservation, clear a
   assert.equal(initial.ok, true)
   assert.equal(initial.value.allowPublicHttps, false)
   assert.equal(initial.value.configured, false)
-  assert.deepEqual(initial.value.approvedBaseUrls, ['https://newapi.hangjuan.cn/v1'])
+  assert.deepEqual(initial.value.approvedBaseUrls, ['https://models.example.invalid/v1'])
 
   const configured = await api.saveAccountModel({
-    revision: 1, baseUrl: 'https://newapi.hangjuan.cn/v1', model: 'gpt-6-luna', apiKey: 'sk-test-secret',
+    revision: 1, baseUrl: 'https://models.example.invalid/v1', model: 'gpt-6-luna', apiKey: 'sk-test-secret',
   })
   assert.equal(configured.ok, true)
   assert.equal(configured.value.configured, true)
   assert.equal(configured.value.revision, 2)
   assert.deepEqual(sentBodies[0], {
-    expected_revision: 1, base_url: 'https://newapi.hangjuan.cn/v1', model: 'gpt-6-luna', api_key: 'sk-test-secret',
+    expected_revision: 1, base_url: 'https://models.example.invalid/v1', model: 'gpt-6-luna', api_key: 'sk-test-secret',
   })
 
   // Updating model without supplying apiKey must omit api_key completely (never send null)
   const renamed = await api.saveAccountModel({
-    revision: 2, baseUrl: 'https://newapi.hangjuan.cn/v1', model: 'gpt-6-sol', apiKey: '   ',
+    revision: 2, baseUrl: 'https://models.example.invalid/v1', model: 'gpt-6-sol', apiKey: '   ',
   })
   assert.equal(renamed.ok, true)
   assert.equal(Object.hasOwn(sentBodies[1], 'api_key'), false)
