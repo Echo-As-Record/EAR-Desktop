@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import { networkRouteKey, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type WeekCoverage } from '../shared/ear.js'
+import { cloudScopeKey, networkRouteKey, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -343,6 +343,11 @@ function App() {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [connecting, setConnecting] = useState(false)
+  const [rememberToken, setRememberToken] = useState(false)
+  const [encryptionAvailable, setEncryptionAvailable] = useState(false)
+  const [sessionInfoReady, setSessionInfoReady] = useState(false)
+  const [resumingSession, setResumingSession] = useState(false)
+  const resumedRouteRef = useRef<string | null>(null)
   const [receipt, setReceipt] = useState<string | null>(null)
   function openOriginal(id: string | null) {
     setReceipt(id)
@@ -394,7 +399,7 @@ function App() {
   const viewingPhone = page === 'capture' && captureSource === 'earlink'
   const viewingMcp = page === 'settings' && settingsSection === 'mcp'
   const viewingConnections = page === 'settings' && settingsSection === 'connections'
-  const [linkStatus, setLinkStatus] = useEarLinkStatus(captureExpanded || page === 'capture' || page === 'settings')
+  const [linkStatus, setLinkStatus] = useEarLinkStatus(!identity || captureExpanded || page === 'capture' || page === 'settings')
   const { items, error: phoneLoadError, arrival, dismissArrival } = usePhoneRecordings()
   const meeting = useMeetingCapture()
   const meetingAutomation = useMeetingAutomation(meeting)
@@ -435,6 +440,9 @@ function App() {
         (previous === undefined && connectGeneration.current === 0)) return
 
     connectGeneration.current += 1
+    resumedRouteRef.current = null
+    setSessionInfoReady(false)
+    setResumingSession(false)
     setToken('')
     setIdentity(null)
     setReceipt(null)
@@ -464,6 +472,41 @@ function App() {
     }
   }, [applyNetworkSettings, networkRequest])
 
+  const targetOrigin = network?.activeOrigin ?? null
+  const currentScope = network ? cloudScopeKey(network) : null
+  const currentRouteKey = network ? networkRouteKey(network) : null
+  useEffect(() => {
+    if (offlinePreview || !configured || !targetOrigin || !currentScope || !currentRouteKey || identity) return
+    let live = true
+    const generation = connectGeneration.current
+    async function resume(origin: string, routeKey: string) {
+      const info = await window.ear.savedSession().catch(() => null)
+      if (!live || generation !== connectGeneration.current) return
+      setEncryptionAvailable(info?.encryptionAvailable ?? false)
+      setRememberToken(info?.rememberPreference ?? false)
+      setSessionInfoReady(true)
+      if (!info?.hasSavedSession || resumedRouteRef.current === routeKey) return
+
+      resumedRouteRef.current = routeKey
+      setResumingSession(true)
+      setConnecting(true)
+      setError(null)
+      const result = await read(window.ear.resumeSession(origin, routeKey))
+      if (!live || generation !== connectGeneration.current) return
+      if (result.ok) {
+        setToken('')
+        setRuntime('checking')
+        setIdentity(result.value)
+      } else if (result.error !== 'disconnected') {
+        setError(result.error)
+      }
+      setConnecting(false)
+      setResumingSession(false)
+    }
+    void resume(targetOrigin, currentRouteKey)
+    return () => { live = false }
+  }, [configured, targetOrigin, currentScope, currentRouteKey, identity])
+
   useEffect(() => {
     if (offlinePreview || configured === null) return
     if (!configured) {
@@ -473,15 +516,20 @@ function App() {
     let current = true
     setCatalog(null)
     if (identity && runtime !== 'ready' && runtime !== 'unsupported') return
-    void moduleRequest(window.earModules.views()).then(result => {
+    async function loadCatalog() {
+      if (identity && runtime === 'ready') await window.ear.bootstrapControls().catch(() => {})
+      if (!current) return
+      const result = await moduleRequest(window.earModules.views())
       if (current) setCatalog(result)
-    })
+    }
+    void loadCatalog()
     return () => { current = false }
   }, [configured, identity, catalogRevision, runtime])
 
   useEffect(() => {
     if (offlinePreview) return
     return window.ear.onSessionExpired(() => {
+      connectGeneration.current += 1
       setToken('')
       setIdentity(null)
       setReceipt(null)
@@ -489,21 +537,23 @@ function App() {
       setError('unauthorized')
       setPage('summary')
       setConnecting(false)
+      setResumingSession(false)
       resetAdmin()
     })
   }, [resetAdmin])
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const targetOrigin = network?.activeOrigin ?? null
-    if (!targetOrigin) {
+    if (connecting) return
+    if (!targetOrigin || !currentRouteKey) {
       setError('unconfigured')
       return
     }
     const generation = ++connectGeneration.current
     setError(null)
     setConnecting(true)
-    const result = await read(window.ear.connect(token, targetOrigin))
+    const shouldRemember = sessionInfoReady ? (rememberToken && encryptionAvailable) : undefined
+    const result = await read(window.ear.connect(token, targetOrigin, shouldRemember, currentRouteKey))
     if (generation !== connectGeneration.current) return
 
     if (result.ok) {
@@ -517,6 +567,9 @@ function App() {
   }
 
   async function disconnect() {
+    const generation = ++connectGeneration.current
+    resumedRouteRef.current = currentRouteKey
+    setError(null)
     setConnecting(true)
     setUploadToken('')
     setIdentity(null)
@@ -526,9 +579,9 @@ function App() {
     try {
       await window.ear.disconnect()
     } catch {
-      setError('connection')
+      if (generation === connectGeneration.current) setError('connection')
     } finally {
-      setConnecting(false)
+      if (generation === connectGeneration.current) setConnecting(false)
     }
   }
 
@@ -681,9 +734,14 @@ function App() {
             <p className="muted">本机录音与手机 EarLink 互联默认已开启。如需使用令牌登录云端查看转写、分析笔记与应用，请在网络设置中切换为 EarLink 云端连接、HTTPS 域名或 SSH 本机隧道。</p>
             <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>配置网络与云端连接</button><button type="button" onClick={openConnections}>管理 EarLink 设备</button></div>
           </> : configured === false && network?.mode === 'earlink_cloud' ? <>
-            <h2>尚未完成 EarLink 云端网关配对</h2>
-            <p className="muted">当前已选择 EarLink 云端连接（免域名）。请前往网络设置粘贴一次服务器网关配对码（earlink-pair:...），绑定成功后即可直接使用账号令牌登录。</p>
-            <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>前往配对云端网关</button><button type="button" onClick={openConnections}>管理 EarLink 设备与中继</button></div>
+            {linkStatus.state === 'starting' || linkStatus.cloudGateway?.state === 'ready' ? <>
+              <h2>正在建立 EarLink 云端连接</h2>
+              <p className="muted" role="status">正在启动本机 EarLink 加密隧道并连接云端网关，请稍候…</p>
+            </> : <>
+              <h2>尚未完成 EarLink 云端网关配对</h2>
+              <p className="muted">当前已选择 EarLink 云端连接（免域名）。请前往网络设置粘贴一次服务器网关配对码（earlink-pair:...），绑定成功后即可直接使用账号令牌登录。</p>
+              <div className="connection-actions"><button type="button" className="primary" onClick={openNetworkSettings}>前往配对云端网关</button><button type="button" onClick={openConnections}>管理 EarLink 设备与中继</button></div>
+            </>}
           </> : <>
             <h2>登录 EAR</h2>
             {configured === null && <p className="muted" role="status">正在检查服务配置…</p>}
@@ -704,7 +762,14 @@ function App() {
               <label htmlFor="token">账号令牌</label>
               <input id="token" type="password" required autoComplete="off" spellCheck={false}
                 value={token} onChange={event => setToken(event.target.value)} disabled={connecting} />
-              <p className="muted">关闭窗口后需要重新输入令牌。</p>
+              <label className="remember-login">
+                <input type="checkbox" checked={encryptionAvailable && rememberToken}
+                  disabled={connecting || !encryptionAvailable} onChange={event => setRememberToken(event.target.checked)} />
+                <span>记住登录状态（使用系统加密凭据保存，下次启动自动登录）</span>
+              </label>
+              {!encryptionAvailable && <p className="muted">当前系统环境不支持加密凭据存储，关闭窗口后需重新输入令牌。</p>}
+              {encryptionAvailable && !rememberToken && <p className="muted">未勾选记住登录：关闭窗口后需要重新输入令牌。</p>}
+              {resumingSession && <p className="muted" role="status">正在恢复登录状态…</p>}
               {error && <p className="error" role="alert">{message[error]}</p>}
               <button className="primary" type="submit" disabled={connecting}>{connecting ? '正在登录…' : '使用令牌登录'}</button>
             </form>}

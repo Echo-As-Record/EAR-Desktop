@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, safeStorage, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { channels, networkRouteKey, type NetworkSettings } from '../shared/ear.js'
+import { channels, cloudScopeKey, networkRouteKey, type Identity, type NetworkSettings, type Result } from '../shared/ear.js'
 import { earLinkChannels } from '../shared/earlink.js'
 import { desktopActivityChannels } from '../shared/desktop-activity.js'
 import { confirmedMeetingCaptureEvent, meetingChannels, type MeetingPromptChoice } from '../shared/meeting.js'
@@ -17,6 +17,8 @@ import { probeMeeting, requestMeetingProbePermission } from './meeting-probe.js'
 import { MeetingPrompt } from './meeting-prompt.js'
 import { configuration as mcpConfiguration, executablePath as mcpExecutable } from './mcp.js'
 import { CloudSync, cloudHelper } from './cloud-sync.js'
+import { BootstrapMarkerStore, bootstrapAccountControls } from './cloud-bootstrap.js'
+import { SavedSessionStore } from './saved-session.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
@@ -38,7 +40,7 @@ function stopTransfers(id: number) {
   transfers.delete(id)
 }
 
-const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
+const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView; authenticatedScope: string | null }>()
 const previewViews = new Map<number, ModuleView>()
 const initialPreview = previewApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
 const offlinePreview = Boolean(initialPreview) || process.argv.includes('--ear-offline-preview')
@@ -64,9 +66,22 @@ const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
 let networkStore: NetworkSettingsStore | undefined
 let appliedRouteKey: string | undefined
+let savedSessions: SavedSessionStore | undefined
+let bootstrapMarkers: BootstrapMarkerStore | undefined
+const bootstraps = new Map<string, ReturnType<typeof bootstrapAccountControls>>()
+const readyAccounts = new WeakMap<EarSession, number>()
 
 function networkSettingsStore(): NetworkSettingsStore {
   return networkStore ??= new NetworkSettingsStore(join(app.getPath('userData'), 'network-settings.json'), cloudOrigin)
+}
+
+function savedSessionsStore(): SavedSessionStore {
+  return savedSessions ??= new SavedSessionStore(join(app.getPath('userData'), 'saved-sessions.json'), {
+    isAvailable: () => safeStorage.isEncryptionAvailable() &&
+      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+    encrypt: token => safeStorage.encryptString(token),
+    decrypt: ciphertext => safeStorage.decryptString(ciphertext),
+  })
 }
 
 function effectiveIngestOrigin(activeOrigin: string | null): string | null {
@@ -89,6 +104,7 @@ function applyNetworkSnapshot(next: NetworkSettings): void {
     recordings?.setIngestOrigin(effectiveIngestOrigin(nextOrigin))
     for (const [id, entry] of sessions) {
       stopTransfers(id)
+      entry.authenticatedScope = null
       entry.view.setOrigin(nextOrigin)
       entry.business.setOrigin(nextOrigin)
       entry.admin.setOrigin(nextOrigin)
@@ -276,29 +292,105 @@ ipcMain.handle(channels.saveNetworkSettings, (event, input: unknown) => {
   applyNetworkSnapshot(next)
   return result
 })
-ipcMain.handle(channels.connect, async (event, token: unknown, expectedOrigin: unknown) => {
-  const { business, admin, view } = windowSession(event)
-  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin) {
-    return { ok: false, error: business.origin ? 'conflict' : 'unconfigured' }
+async function connectWindowAccount(
+  event: IpcMainInvokeEvent,
+  rawToken: unknown,
+  expectedOrigin: unknown,
+  expectedRouteKey?: unknown,
+): Promise<{ result: Result<Identity>; scope: string | null }> {
+  const entry = windowSession(event)
+  const { business, admin, view } = entry
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin || !scope ||
+      typeof expectedRouteKey !== 'string' || expectedRouteKey !== routeKey) {
+    return { result: { ok: false, error: business.origin && scope ? 'conflict' : 'unconfigured' }, scope: null }
   }
+  entry.authenticatedScope = null
   view.clear()
   admin.disconnect()
   const id = event.sender.id
   stopTransfers(id)
-  const connection = business.connect(token, 'account')
+  const connection = business.connect(rawToken, 'account')
   const expectedGen = business.generation
   const result = await connection
-  if (result.ok && business.generation === expectedGen &&
-      business.account === result.value.subject && !event.sender.isDestroyed()) {
+  if (result.ok) {
+    if (business.generation !== expectedGen || business.account !== result.value.subject ||
+        event.sender.isDestroyed() || networkRouteKey(networkSettingsStore().current()) !== routeKey) {
+      business.disconnect()
+      return { result: { ok: false, error: 'disconnected' }, scope: null }
+    }
+    entry.authenticatedScope = scope
     const command = earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged)
-    if (command) {
+    if (command && scope) {
       try {
         transfers.set(id, new CloudSync(join(app.getPath('userData'), 'cloud-sync'), business,
-          recordingStore(event), cloudHelper(command)))
+          recordingStore(event), cloudHelper(command), scope))
       } catch { failedQueues.add(id) }
     }
   }
+  return { result, scope }
+}
+
+ipcMain.handle(channels.connect, async (event, token: unknown, expectedOrigin: unknown, remember: unknown, expectedRouteKey: unknown) => {
+  const business = sessionFor(event)
+  const connection = connectWindowAccount(event, token, expectedOrigin, expectedRouteKey)
+  const generation = business.generation
+  const { result, scope } = await connection
+  if (result.ok && typeof token === 'string' && business.generation === generation && scope) {
+    if (remember === true) savedSessionsStore().save(scope, token.trim())
+    else if (remember === false) {
+      try { savedSessionsStore().forget(scope, false) } catch { /* keep the active manual session */ }
+    }
+  }
   return result
+})
+ipcMain.handle(channels.savedSession, event => {
+  windowSession(event)
+  return savedSessionsStore().status(cloudScopeKey(networkSettingsStore().current()))
+})
+ipcMain.handle(channels.resumeSession, async (event, expectedOrigin: unknown, expectedRouteKey: unknown) => {
+  const business = sessionFor(event)
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin || !scope ||
+      typeof expectedRouteKey !== 'string' || expectedRouteKey !== routeKey) {
+    return { ok: false, error: business.origin && scope ? 'conflict' : 'unconfigured' }
+  }
+  const store = savedSessionsStore()
+  const savedToken = store.load(scope)
+  if (!savedToken) return { ok: false, error: 'unauthorized' }
+  const { result } = await connectWindowAccount(event, savedToken, expectedOrigin, routeKey)
+  if (!result.ok && ['unauthorized', 'forbidden', 'invalid_token'].includes(result.error) && store.load(scope) === savedToken) {
+    try { store.forget(scope) } catch { /* report the original login failure */ }
+  }
+  return result
+})
+
+ipcMain.handle(channels.bootstrapControls, event => {
+  const entry = windowSession(event)
+  const api = entry.business
+  const generation = api.generation
+  const scope = entry.authenticatedScope
+  const account = api.account
+  if (!account || !scope || readyAccounts.get(api) !== generation) return { bootstrapped: false, enabled: [] }
+  const key = JSON.stringify([event.sender.id, generation, scope, account])
+  const active = bootstraps.get(key)
+  if (active) return active
+
+  bootstrapMarkers ??= new BootstrapMarkerStore(join(app.getPath('userData'), 'cloud-bootstrap.json'))
+  const request = bootstrapAccountControls({
+    account,
+    controls: s => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.controls(s) : Promise.resolve({ ok: false, error: 'disconnected' }),
+    // Never continue writing with a different session or unready runtime after an awaited request.
+    saveControl: (s, id, change) => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.saveControl(s, id, change) : Promise.resolve({ ok: false, error: 'disconnected' }),
+  }, bootstrapMarkers, scope).finally(() => bootstraps.delete(key))
+  bootstraps.set(key, request)
+  return request
 })
 ipcMain.handle('cloud:originals', (event, filter, before) => sessionFor(event).originals(filter, before))
 ipcMain.handle('cloud:original', (event, id) => sessionFor(event).original(id))
@@ -324,13 +416,25 @@ ipcMain.handle('cloud:delete', (event, id) => sessionFor(event).deleteOriginal(i
   })
   return choice.response === 1
 }))
-ipcMain.handle(channels.runtime, (event, initialize: unknown) => sessionFor(event).runtime(initialize === true))
+ipcMain.handle(channels.runtime, async (event, initialize: unknown) => {
+  const api = sessionFor(event)
+  const generation = api.generation
+  const result = await api.runtime(initialize === true)
+  if (api.generation === generation) {
+    if (result.ok && result.value === 'ready') readyAccounts.set(api, generation)
+    else readyAccounts.delete(api)
+  }
+  return result
+})
 ipcMain.handle(channels.disconnect, event => {
-  const { business, admin, view } = windowSession(event)
+  const entry = windowSession(event)
+  const scopeToForget = entry.authenticatedScope
+  entry.authenticatedScope = null
   stopTransfers(event.sender.id)
-  view.clear()
-  business.disconnect()
-  admin.disconnect()
+  entry.view.clear()
+  entry.business.disconnect()
+  entry.admin.disconnect()
+  try { savedSessionsStore().forget(scopeToForget) } catch { /* in-memory session is already cleared */ }
 })
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
   sessionFor(event).records(kind, cursor, day))
@@ -352,12 +456,21 @@ ipcMain.handle(updaterChannels.install, (event, expectedVersion: unknown, expect
   updatesFor(event).install(expectedVersion, expectedChannel))
 
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
-ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown, expectedOrigin: unknown) => {
+ipcMain.handle(moduleChannels.adminConnect, async (event, token: unknown, expectedOrigin: unknown) => {
   const { admin } = windowSession(event)
-  if (typeof expectedOrigin !== 'string' || !admin.origin || admin.origin !== expectedOrigin) {
-    return { ok: false, error: admin.origin ? 'conflict' : 'unconfigured' }
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !admin.origin || admin.origin !== expectedOrigin || !scope) {
+    return { ok: false, error: admin.origin && scope ? 'conflict' : 'unconfigured' }
   }
-  return admin.connect(token, 'admin')
+  const expectedGen = admin.generation
+  const result = await admin.connect(token, 'admin')
+  if (result.ok && (admin.generation !== expectedGen || networkRouteKey(networkSettingsStore().current()) !== routeKey)) {
+    admin.disconnect()
+    return { ok: false, error: 'disconnected' }
+  }
+  return result
 })
 ipcMain.handle(moduleChannels.adminDisconnect, event => {
   const { admin } = windowSession(event)
@@ -398,6 +511,13 @@ ipcMain.handle(recordingChannels.cloudStatus, event => {
   if (failedQueues.has(event.sender.id)) return { unreadable: true, paired: false, pairing: false, revoked: false, tasks: [] }
   return transfers.get(event.sender.id)?.status() ?? null
 })
+ipcMain.handle(recordingChannels.cloudCopyId, event => {
+  sessionFor(event)
+  const id = transfers.get(event.sender.id)?.currentEndpointId()
+  if (!id || !/^[0-9a-f]{64}$/.test(id)) return false
+  clipboard.writeText(id)
+  return true
+})
 ipcMain.handle(recordingChannels.cloudPair, event => {
   const transfer = transferFor(event)
   assertNotInstallingUpdate()
@@ -437,10 +557,13 @@ ipcMain.handle(recordingChannels.start, event => {
 })
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
 ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
-ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => {
+ipcMain.handle(recordingChannels.upload, async (event, id: unknown, token: unknown) => {
   const store = recordingStore(event)
   assertNotInstallingUpdate()
   if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端队列，已暂停上传。')
+  const activeTransfer = transfers.get(event.sender.id)
+  if (activeTransfer) await activeTransfer.waitReady()
+  assertNotInstallingUpdate()
   if (typeof id === 'string' && transfers.get(event.sender.id)?.has(id)) {
     throw new Error('这段录音已加入云端传输队列。')
   }
@@ -629,13 +752,20 @@ function openWindow(): void {
       if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
     })
     const business = new EarSession(origin, fetch, () => {
+      const entry = sessions.get(contentsId)
+      const expiredScope = entry?.authenticatedScope ?? null
+      if (entry) entry.authenticatedScope = null
       stopTransfers(contentsId)
       view.clear()
       admin.disconnect()
+      try { savedSessionsStore().forget(expiredScope) }
+      catch { /* still expire the active window session */ }
       if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
     })
-    sessions.set(contentsId, { business, admin, view })
+    sessions.set(contentsId, { business, admin, view, authenticatedScope: null })
     function clearWindowAccount() {
+      const entry = sessions.get(contentsId)
+      if (entry) entry.authenticatedScope = null
       stopTransfers(contentsId)
       business.disconnect()
       admin.disconnect()

@@ -31,7 +31,12 @@ const ear: EarBridge = {
     ipcRenderer.on(channel, notify)
     return () => { ipcRenderer.removeListener(channel, notify) }
   },
-  connect: (token, expectedOrigin) => ipcRenderer.invoke('ear:connect', token, expectedOrigin),
+  connect: (token, expectedOrigin, remember, expectedRouteKey) =>
+    ipcRenderer.invoke('ear:connect', token, expectedOrigin, remember, expectedRouteKey),
+  savedSession: () => ipcRenderer.invoke('ear:saved-session'),
+  resumeSession: (expectedOrigin, expectedRouteKey) =>
+    ipcRenderer.invoke('ear:resume-session', expectedOrigin, expectedRouteKey),
+  bootstrapControls: () => ipcRenderer.invoke('cloud:bootstrap-defaults'),
   disconnect: () => ipcRenderer.invoke('ear:disconnect'),
   onSessionExpired: listener => {
     const channel = 'ear:session-expired'
@@ -87,6 +92,7 @@ contextBridge.exposeInMainWorld('earModules', modules)
 const recording: RecordingBridge = {
   cloudStatus: () => ipcRenderer.invoke('recording:cloud-status'),
   cloudPair: () => ipcRenderer.invoke('recording:cloud-pair'),
+  cloudCopyId: () => ipcRenderer.invoke('recording:cloud-copy-id'),
   cloudSend: id => ipcRenderer.invoke('recording:cloud-send', id),
   list: () => ipcRenderer.invoke('recording:list'),
   importM4a: () => ipcRenderer.invoke('recording:import-m4a'),

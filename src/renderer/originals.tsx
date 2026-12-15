@@ -95,7 +95,8 @@ function Processing({ id, onState }: { id: string; onState: (state: Original['st
     <div className="cloud-actions"><strong>处理进度</strong>
       <button onClick={() => reload(n => n + 1)}>更新进度</button></div>
     {error && <p role="alert">{error}</p>}
-    {progress && <p>{status(progress.state)}{!job && (progress.state === 'accepted' ? ' · 等待交接' : ' · 暂无关联任务')}</p>}
+    {progress && <p>{status(progress.state)}{!job && (progress.state === 'accepted' ? ' · 等待交接'
+      : progress.state === 'dispatched' ? ' · 暂无关联任务（上传时未开启「录音预处理」，仅作为原件归档）' : ' · 暂无关联任务')}</p>}
     {job && <>
       <Task label="录音引用" task={job} />
       {job.processors.map(task => <Task key={task.phase} label={task.phase === 'speech' ? '语音转写' : '环境音'} task={task} />)}

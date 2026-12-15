@@ -136,6 +136,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px 
   background: var(--surface);
 }
 .connection > p { margin-top: 0.75rem; }
+.remember-login { display: flex; align-items: flex-start; gap: 0.5rem; }
+.remember-login input { flex: none; }
 form { display: grid; gap: 0.5rem; margin-top: 1rem; }
 .primary { color: #fff; border-color: var(--button-primary); background: var(--button-primary); }
 .primary:not(:disabled):hover { background: var(--button-primary-hover); }
@@ -649,6 +651,8 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 
 .cloud-transfer { margin-block: 1rem; padding: .9rem; border: 1px solid var(--line); border-radius: 8px; font-size: .86rem; }
 .cloud-transfer p { margin: .4rem 0 .7rem; line-height: 1.5; }
+.cloud-device-id { display: grid; gap: .4rem; margin-top: .7rem; }
+.cloud-device-id code { overflow-wrap: anywhere; }
 
 .network-settings-panel {
   display: grid;

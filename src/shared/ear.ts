@@ -20,6 +20,22 @@ export function networkRouteKey(settings: Pick<NetworkSettings, 'mode' | 'active
   return `${settings.mode}|${settings.activeOrigin ?? ''}|${settings.mode === 'earlink_cloud' ? (settings.activeGatewayId ?? '') : ''}`
 }
 
+export function cloudScopeKey(settings: Pick<NetworkSettings, 'mode' | 'activeOrigin' | 'activeGatewayId'>): string | null {
+  if (!settings.activeOrigin) return null
+  if (settings.mode === 'earlink_cloud') {
+    return typeof settings.activeGatewayId === 'string' && /^[0-9a-f]{64}$/i.test(settings.activeGatewayId)
+      ? 'earlink-gateway://' + settings.activeGatewayId.toLowerCase()
+      : null
+  }
+  return settings.activeOrigin
+}
+
+export interface SavedSessionInfo {
+  encryptionAvailable: boolean
+  hasSavedSession: boolean
+  rememberPreference: boolean
+}
+
 export interface NetworkUpdate {
   mode: NetworkMode
   sshUrl?: string
@@ -104,6 +120,9 @@ export const channels = {
   noteCitation: 'ear:note-citation',
   requestRecordingNote: 'ear:request-recording-note',
   connect: 'ear:connect',
+  savedSession: 'ear:saved-session',
+  resumeSession: 'ear:resume-session',
+  bootstrapControls: 'cloud:bootstrap-defaults',
   sessionExpired: 'ear:session-expired',
   disconnect: 'ear:disconnect',
   records: 'ear:records',
@@ -121,7 +140,10 @@ export interface EarBridge extends CloudBridge, McpBridge {
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
   noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
-  connect(token: string, expectedOrigin: string): Promise<Result<Identity>>
+  connect(token: string, expectedOrigin: string, remember?: boolean, expectedRouteKey?: string): Promise<Result<Identity>>
+  savedSession(): Promise<SavedSessionInfo>
+  resumeSession(expectedOrigin: string, expectedRouteKey?: string): Promise<Result<Identity>>
+  bootstrapControls(): Promise<{ bootstrapped: boolean; enabled: string[] }>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void
   records(kind: RecordKind, cursor: string | null, day: DayRange): Promise<Result<EarPage>>

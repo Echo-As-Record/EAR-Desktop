@@ -145,6 +145,7 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
 }) {
   const [cloud, setCloud] = useState<CloudState | null | undefined>()
   const [cloudError, setCloudError] = useState('')
+  const [copiedCloudId, setCopiedCloudId] = useState(false)
   const [busy, setBusy] = useState(false)
   const generation = useRef(0)
   useEffect(() => {
@@ -164,6 +165,14 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     return () => { generation.current++; clearTimeout(timer) }
   }, [subject, visible])
 
+  useEffect(() => { setCopiedCloudId(false) }, [cloud?.endpointId, subject, visible])
+
+  async function copyCloudId() {
+    const current = generation.current
+    const copied = await window.earRecording.cloudCopyId().catch(() => false)
+    if (current === generation.current) setCopiedCloudId(copied)
+  }
+
   async function transfer(id?: string) {
     const current = generation.current
     setBusy(true)
@@ -171,12 +180,16 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     try {
       if (id) await window.earRecording.cloudSend(id)
       else await window.earRecording.cloudPair()
-      const state = await window.earRecording.cloudStatus()
-      if (current === generation.current) setCloud(state)
     } catch (error) {
       if (current === generation.current) setCloudError(detail(error, '无法连接 EarLink，请检查网络和本机录音后重试。'))
     } finally {
-      if (current === generation.current) setBusy(false)
+      if (current === generation.current) {
+        const state = await window.earRecording.cloudStatus().catch(() => undefined)
+        if (current === generation.current) {
+          if (state !== undefined) setCloud(state)
+          setBusy(false)
+        }
+      }
     }
   }
   const tasks = new Map(cloud?.tasks.map(task => [task.id, task]))
@@ -352,6 +365,18 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
               <button disabled={busy || cloud.pairing || !!cloud.sending} onClick={() => void transfer()}>
                 {cloud.pairing ? '正在配对…' : cloud.paired ? '更新配对' : '配对这台电脑'}
               </button>
+              {cloud.endpointId && <div className="cloud-device-id">
+                <details open={cloud.needsRelayApproval}>
+                  <summary>云端传输设备 ID</summary>
+                  <code>{cloud.endpointId}</code>
+                </details>
+                <div className="connection-actions">
+                  <button type="button" onClick={() => void copyCloudId()}>{copiedCloudId ? '已复制传输 ID' : '复制传输设备 ID'}</button>
+                  {cloud.needsRelayApproval && <button type="button" onClick={() => void window.earLink.openRelayAdmin().catch(() => {})}>
+                    打开中继审批页
+                  </button>}
+                </div>
+              </div>}
             </>}
           {cloudError && <p role="alert" className="error">{cloudError}</p>}
         </section>}

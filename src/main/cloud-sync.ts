@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { lstat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { receipt } from './cloud-contract.js'
@@ -21,6 +21,34 @@ type Task = {
   attempts: number
 }
 type Queue = { binding?: Binding; tasks: Record<string, Task> }
+
+const noFollow = 'O_NOFOLLOW' in constants ? constants.O_NOFOLLOW : 0
+
+function readRegularJsonFile(file: string): unknown {
+  const linkStat = lstatSync(file)
+  if (!linkStat.isFile() || linkStat.size > 4 * 1024 * 1024) throw new Error('Invalid queue file')
+  const fd = openSync(file, constants.O_RDONLY | noFollow)
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw new Error('Invalid queue file')
+    return JSON.parse(readFileSync(fd, 'utf8'))
+  } finally {
+    closeSync(fd)
+  }
+}
+
+function legacyLoopbackPredecessors(account: string, candidates: Set<string>): Set<string> {
+  const matched = new Set<string>()
+  if (!candidates.size) return matched
+  for (let port = 1; port <= 65535; port++) {
+    const hash = createHash('sha256').update(JSON.stringify([`http://127.0.0.1:${port}`, account])).digest('hex')
+    if (candidates.has(hash)) {
+      matched.add(hash)
+      if (matched.size === candidates.size) break
+    }
+  }
+  return matched
+}
 
 function validQueue(queue: Queue) {
   if (!queue?.tasks || typeof queue.tasks !== 'object' || Array.isArray(queue.tasks)) return false
@@ -65,27 +93,80 @@ export class CloudSync {
   private readonly stop = new AbortController()
   private readonly profile: string
   private readonly file: string
+  private readonly scopeOrigin: string
+  private readonly initPromise: Promise<void>
   private queue: Queue
+  private attemptedEndpointId?: string
+  private needsRelayApproval = false
   private pairing = false
   private preparing = new Set<string>()
   private sending?: string
   private timer?: NodeJS.Timeout
   private revoked = false
 
-  constructor(root: string, private api: EarSession, private recordings: Recordings, private helper: Helper) {
-    if (!api.origin || !api.account) throw new Error('请先登录。')
-    const key = createHash('sha256').update(JSON.stringify([api.origin, api.account])).digest('hex')
+  constructor(private readonly root: string, private api: EarSession, private recordings: Recordings, private helper: Helper,
+    scopeOrigin: string | null = api.origin) {
+    const origin = api.origin
+    const account = api.account
+    if (!origin || !account || !scopeOrigin) throw new Error('请先登录。')
+    this.scopeOrigin = scopeOrigin
+    const key = createHash('sha256').update(JSON.stringify([scopeOrigin, account])).digest('hex')
     this.profile = join(root, key)
     mkdirSync(this.profile, { recursive: true, mode: 0o700 })
     this.file = join(this.profile, 'queue.json')
+    let hadQueueFile = true
     try {
-      this.queue = JSON.parse(readFileSync(this.file, 'utf8'))
+      this.queue = readRegularJsonFile(this.file) as Queue
       if (!validQueue(this.queue)) throw new Error()
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('无法读取云端传输队列。')
       this.queue = { tasks: {} }
+      hadQueueFile = false
     }
-    this.schedule()
+    const eligibleForLoopbackMigration = !hadQueueFile &&
+      /^earlink-gateway:\/\/[0-9a-f]{64}$/.test(this.scopeOrigin) &&
+      /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(origin)
+    this.initPromise = eligibleForLoopbackMigration ? this.adoptExistingPairing(account) : Promise.resolve()
+    if (!eligibleForLoopbackMigration) this.schedule()
+  }
+
+  waitReady(): Promise<void> {
+    return this.initPromise
+  }
+
+  private async adoptExistingPairing(account: string) {
+    const empty = () => !this.stop.signal.aborted && !this.queue.binding && !Object.keys(this.queue.tasks).length
+    try {
+      const siblingNames = new Set(
+        readdirSync(this.root, { withFileTypes: true })
+          .filter(entry => entry.isDirectory() && /^[0-9a-f]{64}$/.test(entry.name) && entry.name !== basename(this.profile))
+          .map(entry => entry.name),
+      )
+      const provenSameAccountLoopback = legacyLoopbackPredecessors(account, siblingNames)
+      const candidates = [...provenSameAccountLoopback].flatMap(name => {
+        const dir = join(this.root, name)
+        const file = join(dir, 'queue.json')
+        try {
+          const stat = lstatSync(file)
+          if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return []
+          const queue = readRegularJsonFile(file) as Queue
+          return validQueue(queue) && queue.binding ? [{ dir, file, queue, binding: queue.binding, mtimeMs: stat.mtimeMs }] : []
+        } catch { return [] }
+      }).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 16)
+
+      for (const { dir, file, queue, binding } of candidates) {
+        if (!empty()) return
+        const check = await this.api.checkDevice(binding.endpoint, binding.deviceId)
+        if (!check.ok || !check.value || !empty()) continue
+        const adopted = await this.helper({ op: 'adopt_identity', source_profile: dir, profile: this.profile,
+          endpoint: binding.endpoint }, this.stop.signal).catch(() => null)
+        if (adopted?.endpoint !== binding.endpoint || !empty()) continue
+        this.save(queue)
+        try { renameSync(file, file + '.migrated') } catch { /* destination queue is already authoritative */ }
+        break
+      }
+    } catch { /* a legacy profile is optional; allow manual pairing */ }
+    finally { this.schedule() }
   }
 
   close() {
@@ -95,6 +176,11 @@ export class CloudSync {
 
   private save(queue: Queue) {
     this.stop.signal.throwIfAborted()
+    try {
+      if (!lstatSync(this.file).isFile()) throw new Error()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('无法保存传输队列，请检查磁盘。')
+    }
     const temporary = this.file + '.' + randomUUID()
     try {
       writeFileSync(temporary, JSON.stringify(queue), { flag: 'wx', mode: 0o600, flush: true })
@@ -110,10 +196,18 @@ export class CloudSync {
     return this.preparing.has(id) || Object.hasOwn(this.queue.tasks, id)
   }
 
+  currentEndpointId(): string | null {
+    return this.attemptedEndpointId ?? this.queue.binding?.endpoint ?? null
+  }
+
   status(): CloudState {
+    const endpointId = this.currentEndpointId()
+    const bindingMatches = !this.attemptedEndpointId || this.queue.binding?.endpoint === this.attemptedEndpointId
     return {
-      paired: !!this.queue.binding && !this.revoked, pairing: this.pairing,
+      paired: !!this.queue.binding && !this.revoked && bindingMatches, pairing: this.pairing,
       revoked: this.revoked, sending: this.sending,
+      ...(endpointId ? { endpointId } : {}),
+      ...(this.needsRelayApproval ? { needsRelayApproval: true } : {}),
       tasks: Object.entries(this.queue.tasks).map(([id, task]) => ({
         id, state: task.state, receipt: task.receipt?.id,
       })),
@@ -121,17 +215,21 @@ export class CloudSync {
   }
 
   async pair() {
+    await this.initPromise
+    this.stop.signal.throwIfAborted()
     if (this.pairing || this.sending || this.preparing.size) throw new Error('正在配对或传输，请稍后再试。')
     this.pairing = true
+    this.needsRelayApproval = false
     clearTimeout(this.timer)
     try {
       const { endpoint } = await this.helper({ op: 'identity', profile: this.profile }, this.stop.signal)
       if (typeof endpoint !== 'string' || !/^[0-9a-f]{64}$/.test(endpoint)) throw new Error('无法读取系统钥匙串中的设备身份。')
+      this.attemptedEndpointId = endpoint
       this.stop.signal.throwIfAborted()
       const pending = Object.values(this.queue.tasks).some(task => !task.receipt)
-      if (this.queue.binding && pending && this.queue.binding.endpoint !== endpoint) {
+      if (this.queue.binding && this.queue.binding.endpoint !== endpoint) {
         this.revoked = true
-        throw new Error('本机身份已变化，待传任务已暂停。请恢复原设备密钥后重新配对。')
+        if (pending) throw new Error('本机身份已变化，待传任务已暂停。请恢复原设备密钥后重新配对。')
       }
       const result = await this.api.pairDesktop(endpoint)
       if (!result.ok) throw new Error('请确认个人空间已就绪，且服务器允许新设备配对。')
@@ -141,10 +239,16 @@ export class CloudSync {
         throw new Error('设备身份已变化，原有待传任务已暂停。')
       }
       this.stop.signal.throwIfAborted()
-      const peer = await this.helper({ op: 'pair', profile: this.profile, endpoint, invite }, this.stop.signal)
-      if (typeof peer.id !== 'string' || !/^[0-9a-f]{64}$/.test(peer.id)) throw new Error('云端配对失败，请核对中继和网络后重试。')
+      const peer = await this.helper({ op: 'pair', profile: this.profile, endpoint, invite }, this.stop.signal).catch(() => null)
+      this.stop.signal.throwIfAborted()
+      if (typeof peer?.id !== 'string' || !/^[0-9a-f]{64}$/.test(peer.id)) {
+        this.needsRelayApproval = true
+        throw new Error('云端配对握手未完成。若中继启用了白名单审批，请复制下方云端传输设备 ID 前往中继管理页审批后再点「配对这台电脑」。')
+      }
+      this.needsRelayApproval = false
       const { id, relay, relay_quic_port, addrs } = peer
       this.save({ ...this.queue, binding: { endpoint, deviceId, peer: { id, relay, relay_quic_port, addrs } } })
+      this.attemptedEndpointId = endpoint
       this.revoked = false
     } finally {
       this.pairing = false
@@ -153,6 +257,8 @@ export class CloudSync {
   }
 
   async enqueue(id: string) {
+    await this.initPromise
+    this.stop.signal.throwIfAborted()
     const binding = this.queue.binding
     if (!binding || this.revoked || this.pairing) throw new Error('请先配对这台电脑。')
     const { row, path } = this.recordings.cloudSource(id)
