@@ -439,6 +439,8 @@ ipcMain.handle(channels.bootstrapControls, event => {
     account,
     controls: s => api.generation === generation && readyAccounts.get(api) === generation
       ? api.controls(s) : Promise.resolve({ ok: false, error: 'disconnected' }),
+    control: (s, id) => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.control(s, id) : Promise.resolve({ ok: false, error: 'disconnected' }),
     // Never continue writing with a different session or unready runtime after an awaited request.
     saveControl: (s, id, change) => api.generation === generation && readyAccounts.get(api) === generation
       ? api.saveControl(s, id, change) : Promise.resolve({ ok: false, error: 'disconnected' }),
@@ -507,6 +509,14 @@ ipcMain.handle(channels.readAutomaticNote, (event, receipt: unknown, expectedArt
 ipcMain.handle(channels.noteCitation, (event, artifact: unknown, version: unknown, index: unknown, receipt: unknown) =>
   sessionFor(event).noteCitation(artifact, version, index, receipt))
 ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
+ipcMain.handle(channels.extractDayActivity, (event, day: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.extractDayActivity(day) : { ok: false, error: 'disconnected' }
+})
+ipcMain.handle(channels.activityExtractionStatus, (event, feedbackId: unknown, day: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.activityExtractionStatus(feedbackId, day) : { ok: false, error: 'disconnected' }
+})
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
 ipcMain.handle(updaterChannels.status, event => updatesFor(event).status())

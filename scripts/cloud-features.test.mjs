@@ -318,3 +318,96 @@ test('summarizeOriginalProgress tracks stage weights, tones, active polling and 
   assert.equal(formatElapsedSeconds(65.9), '1:05')
   assert.equal(formatElapsedSeconds(3661), '1:01:01')
 })
+
+test('extractDayActivity submits day intervals under wide scope, preserves request_id on retry, and falls back for legacy servers', async () => {
+  const fid1 = '0199f0a0-0009-7aaa-9bbb-000000000011'
+  const fid2 = '0199f0a0-0009-7aaa-9bbb-000000000022'
+  const runId = '0199f0a0-0009-7aaa-9bbb-000000000033'
+  const day1 = { start: '2026-10-23T00:00:00Z', end: '2026-10-24T00:00:00Z' }
+  const day2 = { start: '2026-10-24T00:00:00Z', end: '2026-10-25T00:00:00Z' }
+  const fields = {
+    allow_model_calls: { type: 'boolean', label: 'Allow', description: '', apply: 'live', default: false },
+    window_start: { type: 'string', label: 'Start', description: '', apply: 'live', default: '1970-01-01T00:00:00Z' },
+    window_end: { type: 'string', label: 'End', description: '', apply: 'live', default: '2099-12-31T23:59:59Z' },
+  }
+  let legacyServer = false
+  let failNextSubmit = true
+  let revision = 2
+  let values = { allow_model_calls: false, window_start: '1970-01-01T00:00:00Z', window_end: '2099-12-31T23:59:59Z' }
+  const puts = []
+  const submits = []
+
+  const makeDetail = () => {
+    const wide = values.window_end === '2099-12-31T23:59:59Z'
+    const projectTask = values.allow_model_calls && (!legacyServer || !wide)
+    return {
+      id: 'activity',
+      scope: 'account',
+      category: 'extraction',
+      name: '活动提取',
+      description: '',
+      revision,
+      enabled: true,
+      ready: true,
+      readiness: 'module_ready',
+      effective_enabled: true,
+      switch_owner: 'activity_notes',
+      has_fields: true,
+      fields,
+      values,
+      apply_status: 'bound_module_read',
+      restart_required: false,
+      effective_revision: null,
+      ...(projectTask ? { manual_task: { kind: 'extract', global_revision: 1, interval: { start: values.window_start, end: values.window_end } } } : {}),
+    }
+  }
+
+  const user = await session((url, options) => {
+    if (url.pathname === '/v1/settings/module-controls/activity') {
+      if (options.method === 'GET') return Response.json(makeDetail())
+      const body = JSON.parse(options.body)
+      puts.push(body)
+      revision++
+      values = body.values
+      return Response.json(makeDetail())
+    }
+    if (url.pathname === '/v1/settings/module-controls/activity/actions/submit') {
+      const body = JSON.parse(options.body)
+      submits.push(body)
+      if (failNextSubmit) {
+        failNextSubmit = false
+        return new Response('unavailable', { status: 503 })
+      }
+      const fid = body.interval.start === day1.start ? fid1 : fid2
+      return Response.json({ status: 'accepted', business_status: 'pending', integration: 'existing_command', feedback_id: fid, root_feedback_id: fid }, { status: 202 })
+    }
+    if (url.pathname === `/v1/feedback/${fid1}/status`) {
+      return Response.json({ feedback_id: fid1, integration: 'existing_command', completion_source: 'extraction_run', run_id: runId, status: 'succeeded' })
+    }
+    assert.fail('unexpected path ' + url.pathname)
+  })
+
+  // First attempt enables wide standing scope, encounters transient 503, and keeps requestId.
+  const first = await user.extractDayActivity(day1)
+  assert.deepEqual(first, { ok: true, value: { status: 'submission_unknown', feedbackId: null, interval: day1 } })
+  assert.equal(puts.length, 1)
+  assert.equal(puts[0].values.window_end, '2099-12-31T23:59:59Z')
+  assert.equal(submits.length, 1)
+
+  // Retry reuses the exact same UUIDv7 request_id and no longer sends a second PUT.
+  const recovered = await user.extractDayActivity(day1)
+  assert.deepEqual(recovered, { ok: true, value: { status: 'pending', feedbackId: fid1, interval: day1 } })
+  assert.equal(puts.length, 1)
+  assert.equal(submits.length, 2)
+  assert.equal(submits[1].request_id, submits[0].request_id)
+
+  const done = await user.activityExtractionStatus(fid1, day1)
+  assert.deepEqual(done, { ok: true, value: { status: 'succeeded', feedbackId: fid1, interval: day1 } })
+
+  // Against a legacy exact-window server, Day 2 falls back cleanly to exact 24h day authorization.
+  legacyServer = true
+  values = { allow_model_calls: false, window_start: '', window_end: '' }
+  const legacyRun = await user.extractDayActivity(day2)
+  assert.deepEqual(legacyRun, { ok: true, value: { status: 'pending', feedbackId: fid2, interval: day2 } })
+  assert.deepEqual(values, { allow_model_calls: true, window_start: day2.start, window_end: day2.end })
+})

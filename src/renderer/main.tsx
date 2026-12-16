@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { createRoot } from 'react-dom/client'
 import { AnalysisNote } from './analysis-note.js'
 import { NoteEvidence } from './note-evidence.js'
-import { cloudScopeKey, networkRouteKey, type AccountModelStatus, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type TraySettingsInfo, type WeekCoverage } from '../shared/ear.js'
+import { cloudScopeKey, networkRouteKey, type AccountModelStatus, type ActivityExtractionStatus, type CoverageTrack, type DayRange, type EarBridge, type EarPage, type EarRecord, type Failure, type Identity, type NetworkSettings, type RuntimeState, type RecordKind, type Result, type TraySettingsInfo, type WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleBridge } from '../shared/modules.js'
 import { dayRange, localDay, monday } from './calendar.js'
 import {
@@ -55,7 +55,22 @@ const message: Record<Failure, string> = {
   disconnected: '连接已关闭，请重新连接。',
   conflict: '服务端记录已更新，请刷新后重试。',
   invalid_input: '请求中的值无效。',
+  activity_disabled: '请先在「设置 → 云端模块」中开启「活动与笔记」。',
 }
+
+const activityExtractionLabels: Record<ActivityExtractionStatus, string> = {
+  pending: '提取请求已收件，等待执行…',
+  queued: '提取任务已排队…',
+  running: '正在调用大模型提取活动与笔记…',
+  retry_wait: '等待服务重试…',
+  waiting_attribution: '等待归属处理…',
+  blocked: '提取受阻（请检查个人分析大模型配置或模块授权）',
+  failed: '提取任务失败',
+  succeeded: '提取已完成，分析笔记已刷新',
+  submission_unknown: '未能确认收件，可手动重试同一请求',
+}
+
+const terminalActivityStates = new Set<ActivityExtractionStatus>(['blocked', 'failed', 'succeeded'])
 
 async function read<T>(operation: Promise<Result<T>>): Promise<Result<T>> {
   try {
@@ -92,11 +107,12 @@ function CoverageBar({ track, index }: { track: CoverageTrack; index: number }) 
   </span>
 }
 
-function DayFeed({ kind, range, date, refreshRevision }: {
+function DayFeed({ kind, range, date, refreshRevision, headerExtra }: {
   kind: RecordKind
   range: DayRange
   date: Date
   refreshRevision: number
+  headerExtra?: React.ReactNode
 }) {
   const [page, setPage] = useState<EarPage>({ items: [], nextCursor: null })
   const [loading, setLoading] = useState(true)
@@ -170,6 +186,7 @@ function DayFeed({ kind, range, date, refreshRevision }: {
     <header className="reader-heading">
       <h2 id="reading-date"><span>{headingDate.format(date)}</span>{' '}
         <span className="reader-weekday">{headingWeekday.format(date)}</span></h2>
+      {headerExtra}
     </header>
     <div className="reader-scroll" ref={scrollArea} tabIndex={0} role="region" aria-label="当天记录">
       {error?.cursor === null && retry}
@@ -198,7 +215,15 @@ function DayFeed({ kind, range, date, refreshRevision }: {
   </section>
 }
 
-function Timeline({ showModelBanner, openModelSettings, dismissModelBanner }: {
+type DayExtractionEntry = {
+  status: ActivityExtractionStatus | null
+  feedbackId: string | null
+  busy: boolean
+  error: Failure | null
+}
+
+function Timeline({ canExtractActivity, showModelBanner, openModelSettings, dismissModelBanner }: {
+  canExtractActivity: boolean
   showModelBanner: boolean
   openModelSettings: () => void
   dismissModelBanner: () => void
@@ -207,13 +232,123 @@ function Timeline({ showModelBanner, openModelSettings, dismissModelBanner }: {
   const [kind, setKind] = useState<RecordKind>('artifact')
   const [refreshRevision, setRefreshRevision] = useState(0)
   const [coverage, setCoverage] = useState<{ week: number; result: Result<WeekCoverage> } | null>(null)
+  const [extractions, setExtractions] = useState<Record<string, DayExtractionEntry>>({})
+  const mounted = useRef(true)
+  const inFlightPolls = useRef(new Set<string>())
+  const refreshedFeedbackIds = useRef(new Set<string>())
+
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
 
   const week = monday(selected).getTime()
   const days = useMemo(() => Array.from({ length: 7 }, (_, index) => localDay(new Date(week), index)), [week])
   const ranges = useMemo(() => days.map(dayRange), [days])
   const selectedIndex = days.findIndex(day => day.getTime() === selected.getTime())
+  const selectedRange = ranges[selectedIndex]!
+  const selectedRangeKey = `${selectedRange.start}/${selectedRange.end}`
+  const selectedExtraction = extractions[selectedRangeKey]
   const currentCoverage = coverage?.week === week ? coverage.result : null
   const sourceCoverage = currentCoverage?.ok ? currentCoverage.value.timeline : null
+
+  const pollExtractionStatus = useCallback(async (feedbackId: string, range: DayRange, key: string) => {
+    if (inFlightPolls.current.has(feedbackId)) return
+    inFlightPolls.current.add(feedbackId)
+    try {
+      const res = await read(window.ear.activityExtractionStatus(feedbackId, range))
+      if (!mounted.current) return
+      setExtractions(prev => {
+        const existing = prev[key]
+        if (!existing || existing.feedbackId !== feedbackId) return prev
+        if (existing.status !== null && terminalActivityStates.has(existing.status)) {
+          return existing.busy ? { ...prev, [key]: { ...existing, busy: false } } : prev
+        }
+        if (!res.ok) return { ...prev, [key]: { ...existing, busy: false, error: res.error } }
+        return {
+          ...prev,
+          [key]: {
+            status: res.value.status,
+            feedbackId,
+            busy: false,
+            error: null,
+          },
+        }
+      })
+    } finally {
+      inFlightPolls.current.delete(feedbackId)
+    }
+  }, [])
+
+  useEffect(() => {
+    const fid = selectedExtraction?.feedbackId
+    if (selectedExtraction?.status === 'succeeded' && fid && !refreshedFeedbackIds.current.has(fid)) {
+      refreshedFeedbackIds.current.add(fid)
+      setRefreshRevision(revision => revision + 1)
+    }
+  }, [selectedExtraction?.feedbackId, selectedExtraction?.status])
+
+  useEffect(() => {
+    if (!canExtractActivity || !selectedExtraction?.feedbackId || !selectedExtraction.status) return
+    if (terminalActivityStates.has(selectedExtraction.status)) return
+    const fid = selectedExtraction.feedbackId
+    const range = selectedRange
+    const key = selectedRangeKey
+    const timer = window.setInterval(() => {
+      void pollExtractionStatus(fid, range, key)
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [canExtractActivity, pollExtractionStatus, selectedExtraction?.feedbackId, selectedExtraction?.status, selectedRange, selectedRangeKey])
+
+  async function triggerDayExtraction() {
+    if (!canExtractActivity || selectedExtraction?.busy) return
+    const range = selectedRange
+    const key = selectedRangeKey
+    if (selectedExtraction?.feedbackId && selectedExtraction.status && !terminalActivityStates.has(selectedExtraction.status)) {
+      setExtractions(prev => ({ ...prev, [key]: { ...prev[key]!, busy: true, error: null } }))
+      await pollExtractionStatus(selectedExtraction.feedbackId, range, key)
+      return
+    }
+    const isUnknownRetry = selectedExtraction?.status === 'submission_unknown'
+    if (!isUnknownRetry && !window.confirm(`确认将 ${headingDate.format(selected)} 当天已入库的录音转写发送给当前账号配置的大模型，生成活动与分析笔记？`)) {
+      return
+    }
+    setExtractions(prev => ({
+      ...prev,
+      [key]: {
+        status: prev[key]?.status ?? null,
+        feedbackId: prev[key]?.feedbackId ?? null,
+        busy: true,
+        error: null,
+      },
+    }))
+    const res = await read(window.ear.extractDayActivity(range))
+    if (!mounted.current) return
+    if (!res.ok) {
+      setExtractions(prev => ({
+        ...prev,
+        [key]: {
+          status: prev[key]?.status ?? null,
+          feedbackId: prev[key]?.feedbackId ?? null,
+          busy: false,
+          error: res.error,
+        },
+      }))
+      return
+    }
+    setExtractions(prev => ({
+      ...prev,
+      [key]: {
+        status: res.value.status,
+        feedbackId: res.value.feedbackId,
+        busy: false,
+        error: null,
+      },
+    }))
+    if (res.value.feedbackId) {
+      void pollExtractionStatus(res.value.feedbackId, range, key)
+    }
+  }
 
   useEffect(() => {
     let current = true
@@ -276,7 +411,28 @@ function Timeline({ showModelBanner, openModelSettings, dismissModelBanner }: {
         </div>
       </aside>}
       <DayFeed key={selected.getTime() + kind} date={selected} kind={kind} range={ranges[selectedIndex]}
-        refreshRevision={refreshRevision} />
+        refreshRevision={refreshRevision}
+        headerExtra={kind === 'artifact' && canExtractActivity ? <div className="day-extract-bar">
+          {selectedExtraction?.status && <span className="day-extract-status muted" role="status">
+            {activityExtractionLabels[selectedExtraction.status]}
+          </span>}
+          {selectedExtraction?.error && <span className="day-extract-status error" role="alert">
+            {selectedExtraction.error === 'conflict' ? '当天已有提取任务在队列中或设置已更新。' : message[selectedExtraction.error]}
+          </span>}
+          {(!selectedExtraction?.feedbackId || (selectedExtraction.status !== null && !terminalActivityStates.has(selectedExtraction.status))) && <button
+            type="button"
+            className="day-extract-button"
+            disabled={selectedExtraction?.busy}
+            onClick={() => void triggerDayExtraction()}>
+            {selectedExtraction?.busy
+              ? '正在处理…'
+              : selectedExtraction?.feedbackId
+                ? '刷新提取状态'
+                : selectedExtraction?.status === 'submission_unknown'
+                  ? '重试确认提取'
+                  : '提取当天活动与笔记'}
+          </button>}
+        </div> : undefined} />
     </div>
   </div>
 }
@@ -800,6 +956,7 @@ function App() {
           {runtime === 'uninitialized' && <button className="primary" onClick={() => checkRuntime(true)}>初始化个人空间</button>}
           {runtime !== 'checking' && <button onClick={() => checkRuntime(false)}>重新检查</button>}
         </section> : (offlinePreview || identity) ? <Timeline key={identity?.subject}
+          canExtractActivity={!offlinePreview && identity?.role === 'user' && runtime === 'ready'}
           showModelBanner={accountModel?.ok === true && !accountModel.value.configured && dismissedModelBanner !== modelGeneration}
           openModelSettings={openModelSettings} dismissModelBanner={() => setDismissedModelBanner(modelGeneration)} /> : <section className="connection">
           {configured === false && network?.mode === 'earlink' ? <>
