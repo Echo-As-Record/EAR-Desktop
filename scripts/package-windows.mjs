@@ -154,6 +154,14 @@ export function validateBakedCloudConfig(config, { connectionOrigin, requireApiU
       throw new Error('Baked cloud origins do not match EAR_DESKTOP_API_URL / EAR_DESKTOP_INGEST_URL.')
     }
   }
+  // Preserve older two-field manifests, and validate the transport in newer builds.
+  if (Object.hasOwn(config, 'dialogueTransport')) {
+    const { dialogueTransport } = config
+    if (dialogueTransport !== 'api' && !(dialogueTransport === 'earlink' && origin)) {
+      throw new Error('Invalid dialogueTransport or missing EAR API origin.')
+    }
+    return { origin, ingestOrigin, dialogueTransport }
+  }
   return { origin, ingestOrigin }
 }
 

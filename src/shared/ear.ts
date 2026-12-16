@@ -169,9 +169,13 @@ export const channels = {
   sessionExpired: 'ear:session-expired',
   disconnect: 'ear:disconnect',
   records: 'ear:records',
+  application: 'ear:application',
   weekCoverage: 'ear:week-coverage',
   transcript: 'ear:transcript',
 } as const
+
+export interface ApplicationRow { id: string; title: string; detail: string; at: string | null }
+export interface ApplicationPage { items: ApplicationRow[]; nextCursor: string | null }
 
 export interface EarBridge extends CloudBridge, McpBridge {
   runtime(initialize: boolean): Promise<Result<RuntimeState>>
@@ -196,6 +200,7 @@ export interface EarBridge extends CloudBridge, McpBridge {
   bootstrapControls(): Promise<{ bootstrapped: boolean; enabled: string[] }>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void
+  application(app: string, cursor: string | null, range?: DayRange): Promise<Result<ApplicationPage>>
   records(kind: RecordKind, cursor: string | null, day: DayRange): Promise<Result<EarPage>>
   weekCoverage(days: DayRange[]): Promise<Result<WeekCoverage>>
   transcript(id: string): Promise<Result<EarRecord>>

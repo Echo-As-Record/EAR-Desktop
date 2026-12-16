@@ -11,8 +11,12 @@ function configuredOrigin(name) {
 }
 
 const origin = configuredOrigin('EAR_DESKTOP_API_URL')
+const dialogueTransport = process.env.EAR_DESKTOP_DIALOGUE_TRANSPORT?.trim() || 'api'
+if (!['api', 'earlink'].includes(dialogueTransport) || (dialogueTransport === 'earlink' && !origin)) {
+  throw new Error('Choose api or earlink. EarLink requires EAR_DESKTOP_API_URL.')
+}
 const ingestOrigin = configuredOrigin('EAR_DESKTOP_INGEST_URL')
-await writeFile(new URL('../dist/main/ear-cloud.json', import.meta.url), JSON.stringify({ origin, ingestOrigin }))
+await writeFile(new URL('../dist/main/ear-cloud.json', import.meta.url), JSON.stringify({ origin, ingestOrigin, dialogueTransport }))
 
 const defaultRelay = 'https://relay.mythlink.cn:30000'
 const relayVariable = 'EAR_DESKTOP_EARLINK_RELAY_URL'

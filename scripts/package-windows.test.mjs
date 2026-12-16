@@ -364,6 +364,20 @@ test('stageInstalledElectronDist verifies version and removes default_app.asar',
   })
 })
 
+test('baked dialogue transport survives packaging on both platforms', () => {
+  for (const dialogueTransport of ['api', 'earlink']) {
+    const config = { origin: api, ingestOrigin: null, dialogueTransport }
+    assert.deepEqual(validateBakedCloudConfig(config, {
+      connectionOrigin, requireApiUrl: true, env: { EAR_DESKTOP_API_URL: api },
+    }), config)
+  }
+  for (const dialogueTransport of ['earlink', 'unknown', null]) {
+    assert.throws(() => validateBakedCloudConfig({
+      origin: null, ingestOrigin: null, dialogueTransport,
+    }, { connectionOrigin }), /dialogueTransport/)
+  }
+})
+
 test('validateBakedCloudConfig accepts null or canonical HTTPS origins', () => {
   for (const config of [
     { origin: null, ingestOrigin: null },

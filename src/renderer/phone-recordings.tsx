@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { EarLinkRecording, EarLinkStatus } from '../shared/earlink.js'
 import { CaptureBack } from './capture-overview.js'
-import { examplePhoneId, PeerBadge } from './connections.js'
+import { PeerBadge } from './connections.js'
 import { Icon } from './icon.js'
 import { offlinePreview } from './offline-preview.js'
 import { displayDuration } from './recording.js'
@@ -10,23 +10,12 @@ const shortTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2
 const shortDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium' })
 const detailedTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
-function previewRecordings(): EarLinkRecording[] {
-  const today = new Date()
-  return [[16, 0, 292], [14, 32, 738], [10, 14, 206]].map(([hour, minute, duration], index) => {
-    const startedAtMs = new Date(today.getFullYear(), today.getMonth(), today.getDate(), hour, minute).valueOf()
-    return {
-      id: String(index), endpointId: examplePhoneId, peerName: '小米 14 Pro',
-      startedAtMs, endedAtMs: startedAtMs + duration * 1_000, receivedAtMs: startedAtMs + (duration + 8) * 1_000,
-    }
-  })
-}
-
 export function recordingKey(recording: EarLinkRecording): string {
   return recording.endpointId + ':' + recording.id
 }
 
 export function usePhoneRecordings() {
-  const [items, setItems] = useState<EarLinkRecording[] | null>(() => offlinePreview ? previewRecordings() : null)
+  const [items, setItems] = useState<EarLinkRecording[] | null>(null)
   const [arrival, setArrival] = useState<EarLinkRecording | null>(null)
   const [error, setError] = useState('')
   const seen = useRef(new Set<string>())

@@ -1,4 +1,6 @@
+import { UploadNotice } from './auto-upload.js'
 import { McpSettings } from './mcp-settings.js'
+import { Dialogues } from './dialogues.js'
 import { NetworkSettingsPanel } from './network-settings.js'
 import { UpdatePromptDialog, UpdateSettingsPanel } from './update-settings.js'
 import { Originals } from './originals.js'
@@ -24,9 +26,9 @@ import { Icon } from './icon.js'
 import { Applications, categoryIcons, categoryLabels, HostedModule, moduleIcon, moduleRequest } from './applications.js'
 import { AppOrganizationDialog, AppSidebar, useAppOrganization, type AppId, type AppLink, type OrganizationEditor } from './app-organization.js'
 import { ModuleSettingsPanel, useModuleAdmin } from './module-settings.js'
-import { createPreviewTimeline, offlinePreview } from './offline-preview.js'
-import { ApplicationPreview } from './application-preview.js'
-import { previewApps } from '../shared/preview-apps.js'
+import { offlinePreview } from './offline-preview.js'
+import { AccountApplication } from './account-application.js'
+import { builtInApps } from '../shared/preview-apps.js'
 import { MeetingSourcePicker, useMeetingCapture } from './meeting-capture.js'
 import { useMeetingAutomation } from './meeting-automation.js'
 import { describeMeeting, MeetingButton, MeetingView } from './meeting-view.js'
@@ -39,7 +41,7 @@ declare global {
   interface Window { ear: EarBridge; earModules: ModuleBridge }
 }
 
-const timeline = offlinePreview ? createPreviewTimeline() : window.ear
+const timeline = window.ear
 
 const message: Record<Failure, string> = {
   invalid_token: '请输入 43 位账号令牌。',
@@ -122,14 +124,18 @@ function DayFeed({ kind, range, date, refreshRevision, headerExtra }: {
   const request = useRef({ id: 0, pending: false })
   const loadedCursors = useRef(new Set<string>())
 
-  const load = useCallback(async (cursor: string | null) => {
-    if (request.current.pending) return
+  const load = useCallback(async (cursor: string | null, background = false) => {
+    if (request.current.pending && background) return
     const id = ++request.current.id
     request.current.pending = true
-    setLoading(true)
-    setError(null)
+    if (!background) {
+      setLoading(true)
+      setError(null)
+    }
     const result = await read(timeline.records(kind, cursor, range))
     if (request.current.id !== id) return
+    request.current.pending = false
+    if (background && (!result.ok || document.hidden || scrollArea.current?.scrollTop)) return
 
     if (!result.ok) {
       setError({ reason: result.error, cursor })
@@ -149,7 +155,6 @@ function DayFeed({ kind, range, date, refreshRevision, headerExtra }: {
         })
       }
     }
-    request.current.pending = false
     setLoading(false)
   }, [kind, range])
 
@@ -160,6 +165,22 @@ function DayFeed({ kind, range, date, refreshRevision, headerExtra }: {
       request.current.pending = false
     }
   }, [load, refreshRevision])
+
+  useEffect(() => {
+    if (offlinePreview || kind !== 'artifact' || loading || error) return
+    // Keep a paginated snapshot stable while the reader is browsing older entries.
+    function refresh() {
+      if (!document.hidden && !scrollArea.current?.scrollTop && !loadedCursors.current.size) {
+        void load(null, true)
+      }
+    }
+    const timer = window.setInterval(refresh, 30_000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [kind, load, loading, error])
 
   useEffect(() => {
     const root = scrollArea.current
@@ -462,7 +483,7 @@ function AccountMenu({ identity, connecting, onConnect, onDisconnect }: {
         <Icon name="sign-out" />退出登录
       </button> : <>
         <button type="button" disabled={connecting} onClick={() => run(onConnect)}>
-          <Icon name="sign-in" />{offlinePreview ? '模拟登录' : '登录'}
+          <Icon name="sign-in" />登录
         </button>
         <button type="button" disabled><Icon name="person-add" />注册 <span className="muted">暂未开放</span></button>
       </>}
@@ -512,7 +533,7 @@ function Settings({ configured, identity, network }: {
           {mode && <span>· {mode}</span>}
           {network?.activeOrigin && <code>{network.activeOrigin}</code>}
         </dd></div>
-        <div><dt>本机录音</dt><dd>{offlinePreview ? '模拟录音 · 关闭后清空' : '录音保存在本机'}</dd></div>
+        <div><dt>本机录音</dt><dd>录音保存在本机</dd></div>
       </dl>
     </section>
     {trayInfo?.supported && <section className="settings-group" aria-labelledby="tray-settings-heading">
@@ -553,8 +574,8 @@ function App() {
   const [page, setPage] = useState<Page>(() => {
     if (!offlinePreview) return 'summary'
     const view = new URLSearchParams(window.location.search).get('app')
-    const preview = previewApps.find(item => item.view === view)
-    return preview ? `module:${preview.id}` : 'summary'
+    const preview = builtInApps.find(item => item.view === view)
+    return preview ? `module:${preview.id}` : 'applications'
   })
   const [microphone, setMicrophone] = useState<MicrophoneStatus>({
     phase: 'idle', available: null, uploadAvailable: false, problem: null,
@@ -621,12 +642,14 @@ function App() {
   const meetingAutomation = useMeetingAutomation(meeting)
   const activity = useDesktopActivity(page === 'capture' && captureSource === 'activity')
   const sources = captureOrder.filter(source => {
+    if (source === 'dialogues') return !offlinePreview
     if (source === 'meeting') return meeting.available
     if (source === 'activity') return activity.status.available
     return true
   })
   const visibleCapture = captureSource !== 'overview' && sources.includes(captureSource) ? captureSource : 'overview'
   const statuses = {
+    dialogues: { label: '本机会话', tone: 'muted' as const },
     earlink: describeReceiver(linkStatus), microphone: describeMicrophone(microphone),
     meeting: describeMeeting(meeting), activity: describeActivity(activity.status),
   }
@@ -803,17 +826,8 @@ function App() {
   }
 
   function openLogin() {
-    if (offlinePreview) {
-      setIdentity({ subject: '示例账号', role: 'user' })
-      return
-    }
     setPage('summary')
-    requestAnimationFrame(() => document.getElementById('token')?.focus())
-  }
-
-  function signOut() {
-    if (offlinePreview) setIdentity(null)
-    else void disconnect()
+    requestAnimationFrame(() => document.getElementById(configured ? 'token' : 'ear-address')?.focus())
   }
 
   function openCapture(source: CaptureView) {
@@ -849,15 +863,17 @@ function App() {
   const modules = catalog?.ok ? catalog.value : []
   const navigable = modules.filter(item => item.frontend && item.enabled !== false)
   const otherModules = navigable.filter(item => item.category !== 'application')
+  const cloudApps = navigable.filter(item => item.category === 'application')
+  const builtIns = offlinePreview ? builtInApps : builtInApps.filter(app => !modules.some(item => item.id === app.id))
   const appLinks: AppLink[] = [
-    ...navigable.filter(item => item.category === 'application').map((item): AppLink => ({
+    ...cloudApps.map((item): AppLink => ({
       id: `module:${item.id}`, name: item.frontend?.label ?? item.name, icon: moduleIcon(item),
     })),
-    ...(offlinePreview ? previewApps.map((item): AppLink => ({ id: `module:${item.id}`, name: item.name, icon: item.icon })) : []),
+    ...builtIns.map((item): AppLink => ({ id: `module:${item.id}`, name: item.name, icon: item.icon })),
   ]
   const selectedModule = page.startsWith('module:') ? navigable.find(item => item.id === page.slice(7)) : undefined
-  const selectedPreview = offlinePreview ? previewApps.find(item => page === `module:${item.id}`) : undefined
-  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule && !selectedPreview)
+  const selectedApp = builtIns.find(item => page === `module:${item.id}`)
+  const workbench = page === 'applications' || (page.startsWith('module:') && !selectedModule && !selectedApp)
 
   async function setReceiving(enabled: boolean) {
     if (receiverApplying.current) return
@@ -865,8 +881,7 @@ function App() {
     setReceiverBusy(true)
     setReceiverError('')
     try {
-      if (offlinePreview) setLinkStatus(previous => ({ ...previous, receivingEnabled: enabled }))
-      else setLinkStatus(await window.earLink.setReceivingEnabled(enabled))
+      setLinkStatus(await window.earLink.setReceivingEnabled(enabled))
     } catch {
       setReceiverError('无法更改手机录音接收状态，请重试。')
     } finally {
@@ -887,7 +902,7 @@ function App() {
     <aside className="app-sidebar">
       <nav className="app-navigation" aria-label="主导航">
         <span className="sidebar-brand">EAR</span>
-        <button type="button" className="sidebar-item" aria-current={page === 'summary' ? 'page' : undefined}
+        {!offlinePreview && <><button type="button" className="sidebar-item" aria-current={page === 'summary' ? 'page' : undefined}
           onClick={() => setPage('summary')}><Icon name="notebook" />总结</button>
         <div className="sidebar-group">
           <button type="button" className="sidebar-item" onClick={openOverview}
@@ -912,6 +927,7 @@ function App() {
             </button>,
           )}
         </div>
+        </>}
         {identity && !offlinePreview && <button type="button" className="sidebar-item"
           aria-current={page === 'originals' ? 'page' : undefined} onClick={() => openOriginal(null)}>
           <Icon name="cloud" />云端原件
@@ -930,7 +946,7 @@ function App() {
           </>}
         </div>
       </nav>
-      <div className="sidebar-footer">
+      {!offlinePreview && <div className="sidebar-footer">
         <button type="button" className="sidebar-item" aria-current={page === 'settings' && settingsSection === 'general' ? 'page' : undefined}
           onClick={openSettings}><Icon name="settings-gear" />设置</button>
         {page === 'settings' && <button type="button" className="sidebar-item source-item settings-source"
@@ -943,13 +959,13 @@ function App() {
         {meeting.phase === 'recording' && !captureExpanded && <button type="button" className="sidebar-item" onClick={() => openCapture('meeting')}>
           <Icon name="record-small" />会议录制中
         </button>}
-        {offlinePreview && <p className="preview-badge">离线预览 · 示例数据</p>}
-        <AccountMenu identity={identity} connecting={connecting} onConnect={openLogin} onDisconnect={signOut} />
-      </div>
+        <AccountMenu identity={identity} connecting={connecting} onConnect={openLogin} onDisconnect={() => void disconnect()} />
+      </div>}
     </aside>
     <div className="app-main">
+      {identity && !offlinePreview && <UploadNotice key={identity.subject} />}
       {identity && error && <p className="settings-error error" role="alert">{message[error]}</p>}
-      <div className="app-page summary-page" hidden={page !== 'summary'}>
+      {!offlinePreview && <div className="app-page summary-page" hidden={page !== 'summary'}>
         {identity && !offlinePreview && runtime !== 'ready' && runtime !== 'unsupported' ? <section className="connection">
           <h2>个人空间</h2>
           <p role="status">{{ unavailable: '个人空间暂不可访问，请稍后重新检查或联系管理员。', standby: '个人环境正在准备，尚未开通，请稍后重新检查。', checking: '正在检查个人空间…', pending: '正在初始化，完成后自动进入总结。', blocked: '初始化受阻，请联系实例管理员。', uninitialized: '首次使用前，请初始化你的个人数据环境。', error: '暂时无法获取个人空间状态。' }[runtime]}</p>
@@ -1005,11 +1021,11 @@ function App() {
             </form>}
           </>}
         </section>}
-      </div>
+      </div>}
       {identity && !offlinePreview && page === 'originals' && <div className="app-page">
         <Originals key={identity.subject + '/' + receipt} receipt={receipt} />
       </div>}
-      <div className="app-page capture-page" hidden={page !== 'capture'}>
+      {!offlinePreview && <div className="app-page capture-page" hidden={page !== 'capture'}>
         <RecordingPanel onOriginal={openOriginal} visible={page === 'capture' && visibleCapture === 'microphone'}
           observe={page === 'capture' || page === 'settings' && settingsSection === 'general'}
           control={microphoneControl} onStatus={setMicrophone} onOverview={openOverview}
@@ -1017,6 +1033,7 @@ function App() {
         {visibleCapture === 'overview' && <CaptureOverview sources={sources} statuses={statuses} onOpen={openCapture}
           errors={[receiverError, microphone.problem?.message, meeting.problem?.message, activity.error]}
           controls={{
+            dialogues: <button type="button" onClick={() => openCapture('dialogues')}>选择对话</button>,
             earlink: <ReceivingSwitch {...receiver} />,
             microphone: <MicrophoneButton status={microphone} onToggle={() => microphoneControl.current?.toggle()} />,
             meeting: <MeetingButton meeting={meeting} />,
@@ -1029,11 +1046,12 @@ function App() {
             <PhoneReceiveControls status={statuses.earlink} receiver={receiver} />
             {receiverError && <p className="error recording-message" role="alert">{receiverError}</p>}
           </>} />}
+        {page === 'capture' && visibleCapture === 'dialogues' && <Dialogues key={identity?.subject} onOverview={openOverview} />}
         {page === 'capture' && visibleCapture === 'meeting' && <MeetingView meeting={meeting} automation={meetingAutomation} onOverview={openOverview} />}
         {page === 'capture' && visibleCapture === 'activity' && <DesktopActivityView activity={activity} onOverview={openOverview} />}
-      </div>
+      </div>}
       {workbench && <div className="app-page">
-        <Applications modules={modules} catalog={catalog} preview={offlinePreview}
+        <Applications apps={cloudApps} builtIns={builtIns} catalog={catalog} offline={offlinePreview}
           onModule={id => setPage(`module:${id}`)}
           pinned={organization.pinned} onOrganize={id => {
             const app = appLinks.find(item => item.id === id)
@@ -1044,16 +1062,17 @@ function App() {
             if (admin.identity && !admin.shared) void admin.refresh()
           }} onSettings={openSettings} />
       </div>}
-      {selectedPreview && <ApplicationPreview key={selectedPreview.id} app={selectedPreview}
-        covered={editor !== null || updatePromptOpen} onBack={() => setPage('applications')} />}
+      {selectedApp && <AccountApplication
+        key={JSON.stringify([selectedApp.id, identity?.subject])} app={selectedApp}
+        configured={!!configured} signedIn={!!identity} onLogin={offlinePreview ? undefined : openLogin} onBack={() => setPage('applications')} />}
       {selectedModule && <div className="app-page hosted-page">
         <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null || updatePromptOpen} onBack={() => setPage('applications')} />
       </div>}
-      <div className="app-page" hidden={page !== 'settings'}>
+      {!offlinePreview && <div className="app-page" hidden={page !== 'settings'}>
         {viewingConnections && <EarLinkConnections status={linkStatus} onStatus={setLinkStatus} />}
         {viewingMcp && <div className="settings-page">
           <h2 className="page-title">MCP</h2>
-          <McpSettings key={identity?.subject ?? 'signed-out'} configured={configured} signedIn={!!identity} preview={offlinePreview} />
+          <McpSettings key={identity?.subject ?? 'signed-out'} configured={configured} signedIn={!!identity} />
         </div>}
         <div hidden={viewingConnections || viewingMcp}>
           <div className="settings-page module-settings-page">
@@ -1065,13 +1084,13 @@ function App() {
                 onReload={() => { setModelStatus(null); setModelRequest(n => n + 1) }} />}
             {identity && !offlinePreview && page === 'settings' && settingsSection === 'general' &&
               <CloudControls key={`cloud-controls:${identity.subject}`} admin={identity.role === 'admin'} changed={() => refreshCatalog(n => n + 1)} />}
-            <ModuleSettingsPanel key={`module-settings:${identity?.subject ?? 'signed-out'}`} admin={admin} modules={modules} preview={offlinePreview} configured={configured}
+            <ModuleSettingsPanel key={`module-settings:${identity?.subject ?? 'signed-out'}`} admin={admin} modules={modules} configured={configured}
               uploadAvailable={microphone.uploadAvailable} uploadToken={uploadToken} onUploadToken={setUploadToken}
               onCapture={() => openCapture('microphone')} />
           </div>
           <Settings configured={configured} identity={identity} network={network} />
         </div>
-      </div>
+      </div>}
     </div>
     {arrival && <aside className="receipt-toast">
       <Icon name="check" />

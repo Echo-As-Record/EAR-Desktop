@@ -1,6 +1,5 @@
 import { BrowserWindow, WebContentsView, session } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { pathToFileURL } from 'node:url'
 import type { ViewBounds } from '../shared/modules.js'
 
 export class ModuleView {
@@ -26,10 +25,6 @@ export class ModuleView {
     if (!allowed(target.href)) return false
     const hosted = target.pathname === '/results/' && target.searchParams.get('view') === 'module'
     return this.open(target, bounds, allowed, hosted ? authorize : undefined)
-  }
-
-  showPreview(file: string, bounds: unknown): Promise<boolean> {
-    return this.open(pathToFileURL(file), bounds, () => false)
   }
 
   private async open(target: URL, bounds: unknown, allowed: (url: string) => boolean, authorize?: () => string | null): Promise<boolean> {

@@ -4,6 +4,7 @@ import { Icon } from './icon.js'
 import type { MicrophoneStatus } from './recording.js'
 
 export const captureSources = {
+  dialogues: { name: 'AI 对话', icon: 'comment-discussion', heading: 'dialogue-heading', hint: '选取 Codex、Claude Code 或其他助手的对话' },
   earlink: { name: '手机录音', icon: 'device-mobile', heading: 'earlink-recordings-heading', hint: '接收手机补传' },
   meeting: { name: '会议录制', icon: 'device-camera-video', heading: 'meeting-heading', hint: '选择窗口或屏幕录制' },
   activity: { name: '桌面操作', icon: 'pulse', heading: 'activity-heading', hint: '记录前台应用和使用时段' },

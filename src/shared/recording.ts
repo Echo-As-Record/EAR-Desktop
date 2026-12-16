@@ -57,6 +57,6 @@ export interface RecordingBridge {
   importM4a(): Promise<boolean>
   start(): Promise<void>
   append(samples: ArrayBuffer): Promise<void>
-  finish(): Promise<void>
+  finish(complete?: boolean): Promise<void>
   upload(id: string, token: string): Promise<void>
 }
