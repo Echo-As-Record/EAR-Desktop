@@ -59,6 +59,8 @@ const ear: EarBridge = {
   readAutomaticNote: (receipt, expectedArtifactId) => ipcRenderer.invoke('ear:read-automatic-note', receipt, expectedArtifactId),
   noteCitation: (artifact, version, index, receipt) => ipcRenderer.invoke('ear:note-citation', artifact, version, index, receipt),
   requestRecordingNote: id => ipcRenderer.invoke('ear:request-recording-note', id),
+  extractDayActivity: day => ipcRenderer.invoke('ear:extract-day-activity', day),
+  activityExtractionStatus: (feedbackId, day) => ipcRenderer.invoke('ear:activity-extraction-status', feedbackId, day),
   transcript: id => ipcRenderer.invoke('ear:transcript', id),
 }
 

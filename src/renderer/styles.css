@@ -718,3 +718,7 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
 .update-prompt-dialog .update-prompt-note { margin-top: 0.35rem; font-size: 0.84rem; }
 .update-prompt-progress { margin-block: 0.75rem 0.35rem; }
 .update-prompt-dialog .app-organizer-actions { margin-top: 0.95rem; }
+.reader-heading { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.day-extract-bar { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.day-extract-status { font-size: 0.85rem; }
+.day-extract-button { font-size: 0.85rem; padding: 0.35rem 0.75rem; }

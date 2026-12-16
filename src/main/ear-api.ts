@@ -1,9 +1,10 @@
 import type { McpCheck } from '../shared/mcp.js'
 import { probeMcp } from './mcp.js'
+import { randomBytes } from 'node:crypto'
 import { open, unlink } from 'node:fs/promises'
 import type { Change, Original, OriginalFilter, OriginalPage, Part, Scope } from '../shared/cloud.js'
 import * as contract from './cloud-contract.js'
-import type { AccountModelStatus, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { AccountModelStatus, ActivityExtractionProgress, ActivityExtractionStatus, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
@@ -55,6 +56,49 @@ export function sshTunnelOrigin(value: string): string | null {
 
 const feedbackIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_MANUAL_EXTRACT_MS = 24 * 60 * 60 * 1000
+const DEFAULT_ACTIVITY_SCOPE_START = '1970-01-01T00:00:00Z'
+const DEFAULT_ACTIVITY_SCOPE_END = '2099-12-31T23:59:59Z'
+const activityRunStates: readonly ActivityExtractionStatus[] = [
+  'pending', 'queued', 'running', 'retry_wait', 'waiting_attribution', 'blocked', 'failed', 'succeeded',
+]
+
+function newUuidV7(): string {
+  const bytes = randomBytes(16)
+  let now = Date.now()
+  for (let i = 5; i >= 0; i--, now = Math.floor(now / 256)) bytes[i] = now % 256
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+function clampExtractDay(day: DayRange): DayRange {
+  const startMs = Date.parse(day.start)
+  const endMs = Date.parse(day.end)
+  if (endMs - startMs <= MAX_MANUAL_EXTRACT_MS) return { start: day.start, end: day.end }
+  return {
+    start: day.start,
+    end: new Date(startMs + MAX_MANUAL_EXTRACT_MS).toISOString().replace('.000Z', 'Z'),
+  }
+}
+
+function scopeCoversInterval(scope: unknown, target: DayRange): scope is { global_revision: number; interval: { start: string; end: string } } {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return false
+  const task = scope as Record<string, unknown>
+  if (task.kind !== 'extract' || typeof task.global_revision !== 'number' || !Number.isSafeInteger(task.global_revision) || task.global_revision < 1) {
+    return false
+  }
+  const iv = task.interval
+  if (!iv || typeof iv !== 'object' || Array.isArray(iv)) return false
+  const { start, end } = iv as Record<string, unknown>
+  if (typeof start !== 'string' || typeof end !== 'string') return false
+  try {
+    return instant(start) <= instant(target.start) && instant(target.end) <= instant(end)
+  } catch {
+    return false
+  }
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -191,6 +235,23 @@ export class EarSession {
   }
   private active: Active | null = null
   private probing?: Active
+  private dayExtractTickets = new Map<string, Map<string, { requestId: string; feedbackId: string | null; busy: boolean; postAttempted: boolean }>>()
+
+  private dayTicketsFor(active: Active) {
+    const scope = JSON.stringify([active.origin, active.subject])
+    let entries = this.dayExtractTickets.get(scope)
+    if (!entries) {
+      if (this.dayExtractTickets.size >= 64) {
+        for (const [key, map] of this.dayExtractTickets) {
+          if (map.size === 0) { this.dayExtractTickets.delete(key); break }
+        }
+      }
+      if (this.dayExtractTickets.size >= 64) throw new EarError('conflict')
+      entries = new Map()
+      this.dayExtractTickets.set(scope, entries)
+    }
+    return entries
+  }
 
   async checkMcp(executable: string): Promise<McpCheck> {
     const active = this.active
@@ -677,6 +738,131 @@ export class EarSession {
       } finally {
         if (admissions.get(id) === 'checking') admissions.delete(id)
       }
+    })
+  }
+
+  async extractDayActivity(day: unknown): Promise<Result<ActivityExtractionProgress>> {
+    if (!dayRange(day)) return { ok: false, error: 'invalid_input' }
+    const interval = clampExtractDay(day)
+    const key = `${interval.start}/${interval.end}`
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const tickets = this.dayTicketsFor(active)
+      let entry = tickets.get(key)
+      if (entry?.busy) throw new EarError('conflict')
+      if (entry?.feedbackId) {
+        return { status: 'pending', feedbackId: entry.feedbackId, interval }
+      }
+      if (!entry) {
+        if (tickets.size >= 256) throw new EarError('conflict')
+        entry = { requestId: newUuidV7(), feedbackId: null, busy: true, postAttempted: false }
+        tickets.set(key, entry)
+      } else {
+        entry.busy = true
+      }
+      let postStartedThisCall = false
+      try {
+        const controlPath = '/v1/settings/module-controls/activity'
+        let raw = object(await this.get(active, controlPath, signal, undefined, 'GET', 200, 512 << 10))
+        let detail = contract.detail(raw, 'account', 'activity')
+        if (!detail.effective) {
+          if (!entry.postAttempted) tickets.delete(key)
+          throw new EarError('activity_disabled')
+        }
+        if (!scopeCoversInterval(raw.manual_task, interval)) {
+          // Prefer a wide standing authorization scope (new decoupled server); if an older
+          // server rejects or omits manual_task on >24h scopes, fall back to the exact 24h day.
+          const wideValues = {
+            ...detail.values,
+            allow_model_calls: true,
+            ...(detail.fields.window_start?.type === 'string' ? { window_start: DEFAULT_ACTIVITY_SCOPE_START } : {}),
+            ...(detail.fields.window_end?.type === 'string' ? { window_end: DEFAULT_ACTIVITY_SCOPE_END } : {}),
+          }
+          try {
+            raw = object(await this.get(active, controlPath, signal, {
+              enabled: detail.enabled,
+              expected_revision: detail.revision,
+              values: contract.validateValues(detail.fields, wideValues),
+            }, 'PUT', 200, 512 << 10))
+            detail = contract.detail(raw, 'account', 'activity')
+          } catch (wideErr) {
+            if (!(wideErr instanceof EarError && wideErr.code === 'invalid_input')) throw wideErr
+          }
+          if (!scopeCoversInterval(raw.manual_task, interval)) {
+            const exactValues = {
+              ...detail.values,
+              allow_model_calls: true,
+              ...(detail.fields.window_start?.type === 'string' ? { window_start: interval.start } : {}),
+              ...(detail.fields.window_end?.type === 'string' ? { window_end: interval.end } : {}),
+            }
+            raw = object(await this.get(active, controlPath, signal, {
+              enabled: detail.enabled,
+              expected_revision: detail.revision,
+              values: contract.validateValues(detail.fields, exactValues),
+            }, 'PUT', 200, 512 << 10))
+            detail = contract.detail(raw, 'account', 'activity')
+          }
+        }
+        if (!scopeCoversInterval(raw.manual_task, interval)) {
+          if (!entry.postAttempted) tickets.delete(key)
+          throw new EarError('invalid_response')
+        }
+        signal.throwIfAborted()
+        entry.postAttempted = true
+        postStartedThisCall = true
+        const submitBody = {
+          request_id: entry.requestId,
+          confirm: true,
+          expected_revision: detail.revision,
+          global_revision: raw.manual_task.global_revision,
+          interval,
+        }
+        const ack = object(await this.get(active, controlPath + '/actions/submit', signal, submitBody, 'POST', 202))
+        if (ack.status !== 'accepted' || typeof ack.feedback_id !== 'string' || !feedbackIdPattern.test(ack.feedback_id)) {
+          throw new EarError('invalid_response')
+        }
+        entry.feedbackId = ack.feedback_id
+        return { status: 'pending', feedbackId: ack.feedback_id, interval }
+      } catch (error) {
+        if (!entry.postAttempted) {
+          tickets.delete(key)
+          throw error
+        }
+        if (postStartedThisCall && error instanceof EarError && ['unauthorized', 'forbidden', 'conflict', 'invalid_input', 'not_found', 'activity_disabled'].includes(error.code)) {
+          tickets.delete(key)
+          throw error
+        }
+        // Keep entry.requestId intact so a user retry recovers the same reservation without minting a second UUID.
+        return { status: 'submission_unknown', feedbackId: null, interval }
+      } finally {
+        entry.busy = false
+      }
+    })
+  }
+
+  async activityExtractionStatus(feedbackId: unknown, day: unknown): Promise<Result<ActivityExtractionProgress>> {
+    if (typeof feedbackId !== 'string' || !feedbackIdPattern.test(feedbackId) || !dayRange(day)) {
+      return { ok: false, error: 'invalid_input' }
+    }
+    const interval = clampExtractDay(day)
+    const key = `${interval.start}/${interval.end}`
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const data = object(await this.get(active, `/v1/feedback/${feedbackId}/status`, signal, undefined, 'GET', 200))
+      const status = activityRunStates.find(s => s === data.status)
+      if (data.feedback_id !== feedbackId || data.integration !== 'existing_command' || !status) {
+        throw new EarError('invalid_response')
+      }
+      if (status === 'pending') {
+        if (data.completion_source !== null) throw new EarError('invalid_response')
+      } else if (data.completion_source !== 'extraction_run' || typeof data.run_id !== 'string' || !feedbackIdPattern.test(data.run_id)) {
+        throw new EarError('invalid_response')
+      }
+      if (status === 'blocked' || status === 'failed' || status === 'succeeded') {
+        const tickets = this.dayExtractTickets.get(JSON.stringify([active.origin, active.subject]))
+        if (tickets?.get(key)?.feedbackId === feedbackId) tickets.delete(key)
+      }
+      return { status, feedbackId, interval }
     })
   }
 

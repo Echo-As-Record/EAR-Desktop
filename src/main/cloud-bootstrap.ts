@@ -33,13 +33,16 @@ export class BootstrapMarkerStore {
 }
 
 const order = ['raw_materials', 'recording_upload', 'location_upload', 'sequential_records', 'activity_notes']
+const DEFAULT_ACTIVITY_WINDOW_START = '1970-01-01T00:00:00Z'
+const DEFAULT_ACTIVITY_WINDOW_END = '2099-12-31T23:59:59Z'
+
 function priority(id: string): number {
   const index = order.indexOf(id)
   return index === -1 ? order.length : index
 }
 
 export async function bootstrapAccountControls(
-  api: Pick<EarSession, 'account' | 'controls' | 'saveControl'>,
+  api: Pick<EarSession, 'account' | 'controls' | 'saveControl'> & Partial<Pick<EarSession, 'control'>>,
   store: BootstrapMarkerStore, scopeKey: string | null,
 ): Promise<{ bootstrapped: boolean; enabled: string[] }> {
   const account = api.account
@@ -73,6 +76,44 @@ export async function bootstrapAccountControls(
     if (!saved.ok && (saved.error === 'forbidden' || saved.error === 'not_found')) continue
     hadRetryableOrUnknownFailure = true
   }
+
+  if (
+    !hadConflict &&
+    enabled.includes('activity_notes') &&
+    typeof api.control === 'function' &&
+    res.value.some(item => item.id === 'activity' && item.owner === 'activity_notes' && item.hasFields)
+  ) {
+    const detail = await api.control('account', 'activity')
+    if (detail.ok) {
+      const current = detail.value
+      const needsModelCalls = current.fields.allow_model_calls?.type === 'boolean' && current.values.allow_model_calls === false
+      const needsStart = current.fields.window_start?.type === 'string' && !current.values.window_start
+      const needsEnd = current.fields.window_end?.type === 'string' && !current.values.window_end
+      if (current.enabled && (needsModelCalls || needsStart || needsEnd)) {
+        const nextValues = {
+          ...current.values,
+          ...(needsModelCalls ? { allow_model_calls: true } : {}),
+          ...(needsStart ? { window_start: DEFAULT_ACTIVITY_WINDOW_START } : {}),
+          ...(needsEnd ? { window_end: DEFAULT_ACTIVITY_WINDOW_END } : {}),
+        }
+        const savedActivity = await api.saveControl('account', 'activity', {
+          enabled: current.enabled,
+          revision: current.revision,
+          values: nextValues,
+        })
+        if (savedActivity.ok) {
+          enabled.push('activity')
+        } else if (savedActivity.error === 'conflict') {
+          hadConflict = true
+        } else if (!['forbidden', 'not_found', 'invalid_input'].includes(savedActivity.error)) {
+          hadRetryableOrUnknownFailure = true
+        }
+      }
+    } else if (!['forbidden', 'not_found'].includes(detail.error)) {
+      hadRetryableOrUnknownFailure = true
+    }
+  }
+
   if (enabled.length || hadConflict || !hadRetryableOrUnknownFailure) store.mark(scopeKey, account)
   return { bootstrapped: enabled.length > 0, enabled }
 }

@@ -123,8 +123,25 @@ export interface UploadProgress {
   manualNote: RecordingNoteProgress | null
 }
 
+export type ActivityExtractionStatus =
+  | 'pending'
+  | 'queued'
+  | 'running'
+  | 'retry_wait'
+  | 'waiting_attribution'
+  | 'blocked'
+  | 'failed'
+  | 'succeeded'
+  | 'submission_unknown'
+
+export interface ActivityExtractionProgress {
+  status: ActivityExtractionStatus
+  feedbackId: string | null
+  interval: DayRange
+}
+
 export type Failure = 'invalid_token' | 'unconfigured' | 'unauthorized' | 'forbidden' | 'not_found'
-  | 'connection' | 'redirect' | 'server' | 'progress_unavailable' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input'
+  | 'connection' | 'redirect' | 'server' | 'progress_unavailable' | 'invalid_response' | 'disconnected' | 'conflict' | 'invalid_input' | 'activity_disabled'
 
 export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 
@@ -143,6 +160,8 @@ export const channels = {
   readAutomaticNote: 'ear:read-automatic-note',
   noteCitation: 'ear:note-citation',
   requestRecordingNote: 'ear:request-recording-note',
+  extractDayActivity: 'ear:extract-day-activity',
+  activityExtractionStatus: 'ear:activity-extraction-status',
   connect: 'ear:connect',
   savedSession: 'ear:saved-session',
   resumeSession: 'ear:resume-session',
@@ -169,6 +188,8 @@ export interface EarBridge extends CloudBridge, McpBridge {
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
   noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
+  extractDayActivity(day: DayRange): Promise<Result<ActivityExtractionProgress>>
+  activityExtractionStatus(feedbackId: string, day: DayRange): Promise<Result<ActivityExtractionProgress>>
   connect(token: string, expectedOrigin: string, remember?: boolean, expectedRouteKey?: string): Promise<Result<Identity>>
   savedSession(): Promise<SavedSessionInfo>
   resumeSession(expectedOrigin: string, expectedRouteKey?: string): Promise<Result<Identity>>

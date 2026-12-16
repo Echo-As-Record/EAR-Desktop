@@ -199,3 +199,58 @@ test('bootstrap retries after transient failures only if nothing was enabled', a
   assert.deepEqual(await bootstrapAccountControls(api, store, origin), { bootstrapped: true, enabled: ['raw_materials'] })
   assert.ok(store.has(origin, 'alice'))
 })
+
+test('bootstrap initializes activity allow_model_calls and default maximal scope after enabling activity_notes', async t => {
+  const store = new BootstrapMarkerStore(await fixture(t, 'markers.json'))
+  const writes = []
+  const api = {
+    account: 'mys',
+    async controls() {
+      return ok([
+        control('activity_notes'),
+        control('activity', { owner: 'activity_notes', hasFields: true }),
+      ])
+    },
+    async control(scope, id) {
+      assert.equal(scope, 'account')
+      assert.equal(id, 'activity')
+      return ok({
+        id: 'activity',
+        enabled: true,
+        revision: 2,
+        hasFields: true,
+        fields: {
+          allow_model_calls: { type: 'boolean', label: '', description: '', apply: 'live' },
+          window_start: { type: 'string', label: '', description: '', apply: 'live' },
+          window_end: { type: 'string', label: '', description: '', apply: 'live' },
+        },
+        values: { allow_model_calls: false, window_start: '', window_end: '' },
+        applyStatus: 'bound_module_read',
+      })
+    },
+    async saveControl(scope, id, change) {
+      assert.equal(scope, 'account')
+      writes.push({ id, change })
+      return ok(control(id, { enabled: true, revision: change.revision + 1 }))
+    },
+  }
+  assert.deepEqual(await bootstrapAccountControls(api, store, origin), {
+    bootstrapped: true,
+    enabled: ['activity_notes', 'activity'],
+  })
+  assert.deepEqual(writes, [
+    { id: 'activity_notes', change: { enabled: true, revision: 1 } },
+    {
+      id: 'activity',
+      change: {
+        enabled: true,
+        revision: 2,
+        values: {
+          allow_model_calls: true,
+          window_start: '1970-01-01T00:00:00Z',
+          window_end: '2099-12-31T23:59:59Z',
+        },
+      },
+    },
+  ])
+})
