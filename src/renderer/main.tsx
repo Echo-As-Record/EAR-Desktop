@@ -1,6 +1,6 @@
 import { McpSettings } from './mcp-settings.js'
 import { NetworkSettingsPanel } from './network-settings.js'
-import { UpdateSettingsPanel } from './update-settings.js'
+import { UpdatePromptDialog, UpdateSettingsPanel } from './update-settings.js'
 import { Originals } from './originals.js'
 import { CloudControls } from './cloud-controls.js'
 import { AccountModelPanel } from './account-model-settings.js'
@@ -480,6 +480,7 @@ function App() {
     sourceList.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' })
   }, [page, visibleCapture, captureExpanded])
   const [editor, setEditor] = useState<OrganizationEditor | null>(null)
+  const [updatePromptOpen, setUpdatePromptOpen] = useState(false)
   const organization = useAppOrganization()
   const [completed, setCompleted] = useState<string[]>([])
   const [catalog, setCatalog] = useState<Result<CloudModule[]> | null>(null)
@@ -721,6 +722,11 @@ function App() {
 
   return <main className="application">
     {!offlinePreview && <EarLinkRelayApproval />}
+    {!offlinePreview && <UpdatePromptDialog
+      offline={offlinePreview}
+      suppressDownloadedAutoOpen={page === 'settings' && settingsSection === 'general'}
+      onOpenChange={setUpdatePromptOpen}
+    />}
     <MeetingSourcePicker meeting={meeting} />
     <aside className="app-sidebar">
       <nav className="app-navigation" aria-label="主导航">
@@ -882,9 +888,9 @@ function App() {
           }} onSettings={openSettings} />
       </div>}
       {selectedPreview && <ApplicationPreview key={selectedPreview.id} app={selectedPreview}
-        covered={editor !== null} onBack={() => setPage('applications')} />}
+        covered={editor !== null || updatePromptOpen} onBack={() => setPage('applications')} />}
       {selectedModule && <div className="app-page hosted-page">
-        <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null} onBack={() => setPage('applications')} />
+        <HostedModule key={selectedModule.id} item={selectedModule} covered={editor !== null || updatePromptOpen} onBack={() => setPage('applications')} />
       </div>}
       <div className="app-page" hidden={page !== 'settings'}>
         {viewingConnections && <EarLinkConnections status={linkStatus} onStatus={setLinkStatus} />}

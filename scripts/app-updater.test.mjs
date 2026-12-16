@@ -320,3 +320,134 @@ test('AppUpdateService blocks installation while recording and commits before qu
   await nextImmediate()
   assert.deepEqual(updater.calls, [['onCommitInstall'], ['quitAndInstall', false, true]])
 })
+
+test('AppUpdateService.checkOnStartup runs at most once and respects autoCheck / manual check', async t => {
+  const { service, updater } = createService(t, { currentVersion: '0.1.0-dev.4.1' })
+  const first = await service.checkOnStartup()
+  assert.equal(first.phase, 'available')
+  assert.equal(first.checkSource, 'startup')
+  assert.equal(first.availableVersion, '0.1.1-dev.5.1')
+  const callCountAfterFirst = updater.calls.length
+  assert.ok(callCountAfterFirst > 0)
+
+  // Calling checkOnStartup again (even after switching channels) must not re-fire automatically.
+  const switched = service.setChannel('stable')
+  assert.equal(switched.checkSource, undefined)
+  updater.updateInfo = candidate('0.1.1')
+  const second = await service.checkOnStartup()
+  assert.equal(second.phase, 'idle')
+  assert.equal(updater.calls.length, callCountAfterFirst)
+
+  // Manual check sets checkSource to 'manual'.
+  const manual = await service.check()
+  assert.equal(manual.phase, 'available')
+  assert.equal(manual.checkSource, 'manual')
+
+  // Disabled via autoCheck: false (e.g. EAR_DISABLE_STARTUP_UPDATE_CHECK=1).
+  const disabled = createService(t, { currentVersion: '0.1.0-dev.4.1', autoCheck: false })
+  assert.equal((await disabled.service.checkOnStartup()).phase, 'idle')
+  assert.deepEqual(disabled.updater.calls, [])
+
+  // Already checked manually before startup trigger fires.
+  const prechecked = createService(t, { currentVersion: '0.1.0-dev.4.1' })
+  prechecked.updater.updateInfo = candidate('0.1.0-dev.4.1')
+  assert.equal((await prechecked.service.check()).phase, 'not-available')
+  const manualCalls = prechecked.updater.calls.length
+  assert.equal((await prechecked.service.checkOnStartup()).phase, 'not-available')
+  assert.equal(prechecked.updater.calls.length, manualCalls)
+})
+
+test('update prompt dialog state machine prompts on startup updates and stays silent on manual checks & background errors', async () => {
+  const {
+    acceptUpdatePrompt,
+    beginRetryUpdatePrompt,
+    dismissUpdatePrompt,
+    initialUpdatePromptMemory,
+    reconcileUpdatePromptMemory,
+    shouldShowUpdatePrompt,
+  } = await import('../dist/shared/updater.js')
+
+  const baseStatus = {
+    revision: 1,
+    currentVersion: '0.1.1-dev.5.1',
+    channel: 'dev',
+    defaultChannel: 'dev',
+    phase: 'idle',
+    checkSource: 'startup',
+    availableVersion: null,
+    downloadedVersion: null,
+    progressPercent: null,
+    transferredBytes: null,
+    totalBytes: null,
+    checkedAtMs: null,
+    message: null,
+  }
+
+  let memory = initialUpdatePromptMemory()
+
+  // Silent during startup idle, checking, not-available, and background network error.
+  for (const phase of ['development', 'unsupported', 'idle', 'checking', 'not-available', 'error']) {
+    assert.equal(shouldShowUpdatePrompt({ ...baseStatus, phase, message: 'err' }, memory), false, phase)
+  }
+
+  // Available update from startup check triggers prompt, while manual check from Settings does not ambush with a modal.
+  const availableV6 = { ...baseStatus, phase: 'available', availableVersion: '0.1.1-dev.6.1' }
+  assert.equal(shouldShowUpdatePrompt(availableV6, memory), true)
+  assert.equal(shouldShowUpdatePrompt({ ...availableV6, checkSource: 'manual' }, memory), false)
+
+  // Dismissing ("暂不更新") remembers multiple dismissed versions across channel switches, while newer v7 still prompts.
+  let dismissed = dismissUpdatePrompt(availableV6, memory)
+  const stableV2 = { ...baseStatus, channel: 'stable', phase: 'available', availableVersion: '0.1.2' }
+  assert.equal(shouldShowUpdatePrompt(stableV2, dismissed), true)
+  dismissed = dismissUpdatePrompt(stableV2, dismissed)
+  assert.equal(shouldShowUpdatePrompt(availableV6, dismissed), false)
+  assert.equal(shouldShowUpdatePrompt(stableV2, dismissed), false)
+
+  const availableV7 = { ...baseStatus, phase: 'available', availableVersion: '0.1.1-dev.7.1' }
+  assert.equal(shouldShowUpdatePrompt(availableV7, dismissed), true)
+
+  // Accepting ("立即更新") keeps modal open through downloading -> downloaded -> installing.
+  memory = acceptUpdatePrompt(availableV7, dismissed)
+  const downloadingV7 = { ...availableV7, phase: 'downloading', progressPercent: 42 }
+  assert.equal(shouldShowUpdatePrompt(downloadingV7, memory), true)
+
+  // Clicking "后台下载" hides downloading progress AND suppresses background download errors, then re-prompts once downloaded.
+  memory = dismissUpdatePrompt(downloadingV7, memory)
+  assert.equal(shouldShowUpdatePrompt(downloadingV7, memory), false)
+  assert.equal(shouldShowUpdatePrompt({ ...baseStatus, phase: 'error', message: '后台断网' }, memory), false)
+  const downloadedV7 = {
+    ...downloadingV7,
+    phase: 'downloaded',
+    downloadedVersion: '0.1.1-dev.7.1',
+    progressPercent: 100,
+  }
+  assert.equal(shouldShowUpdatePrompt(downloadedV7, memory, { suppressDownloadedAutoOpen: true }), true)
+
+  // Dismissing downloaded ("稍后重启") hides it.
+  const deferredInstall = dismissUpdatePrompt(downloadedV7, memory)
+  assert.equal(shouldShowUpdatePrompt(downloadedV7, deferredInstall), false)
+
+  // Unrelated newer target invalidates stale activeFlowKey so an unrelated error does not pop a modal.
+  const staleFlow = acceptUpdatePrompt(availableV6, initialUpdatePromptMemory())
+  const reconciledNewTarget = reconcileUpdatePromptMemory(availableV7, staleFlow)
+  assert.equal(reconciledNewTarget.activeFlowKey, null)
+  assert.equal(shouldShowUpdatePrompt({ ...baseStatus, phase: 'error' }, reconciledNewTarget), false)
+
+  // Active foreground download failure surfaces error and allows retry; closing during retry keeps result closed.
+  const activeMem = acceptUpdatePrompt(availableV7, initialUpdatePromptMemory())
+  const failedDownload = { ...baseStatus, phase: 'error', message: '网络中断' }
+  assert.equal(shouldShowUpdatePrompt(failedDownload, activeMem), true)
+  const retrying = beginRetryUpdatePrompt(activeMem)
+  const checkingRetry = { ...baseStatus, phase: 'checking', checkSource: 'manual' }
+  assert.equal(shouldShowUpdatePrompt(checkingRetry, retrying), true)
+  const closedDuringRetry = dismissUpdatePrompt(checkingRetry, retrying)
+  assert.equal(shouldShowUpdatePrompt({ ...availableV7, checkSource: 'manual' }, closedDuringRetry), false)
+
+  // If user keeps retry modal open, retry finding available shows modal, and up-to-date closes cleanly.
+  const retryFound = reconcileUpdatePromptMemory({ ...availableV7, checkSource: 'manual' }, retrying)
+  assert.equal(shouldShowUpdatePrompt({ ...availableV7, checkSource: 'manual' }, retryFound), true)
+  const upToDate = { ...baseStatus, phase: 'not-available', checkSource: 'manual' }
+  memory = reconcileUpdatePromptMemory(upToDate, retrying)
+  assert.equal(memory.activeFlowKey, null)
+  assert.equal(shouldShowUpdatePrompt(upToDate, memory), false)
+})

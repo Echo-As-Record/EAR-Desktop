@@ -713,3 +713,8 @@ blockquote { border-inline-start: 3px solid var(--accent); margin-inline: 0; pad
   accent-color: var(--accent, #245bc4);
 }
 .update-settings-progress span { font-variant-numeric: tabular-nums; }
+.update-prompt-dialog { width: min(28rem, calc(100% - 2rem)); }
+.update-prompt-dialog > p { line-height: 1.55; margin-block: 0.65rem 0; }
+.update-prompt-dialog .update-prompt-note { margin-top: 0.35rem; font-size: 0.84rem; }
+.update-prompt-progress { margin-block: 0.75rem 0.35rem; }
+.update-prompt-dialog .app-organizer-actions { margin-top: 0.95rem; }

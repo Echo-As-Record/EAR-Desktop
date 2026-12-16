@@ -921,7 +921,10 @@ function openWindow(): void {
       void recordings?.finish(contentsId).catch(() => {})
     })
     contents.on('did-start-loading', () => { meetingPrompt?.close(window) })
-    contents.on('did-finish-load', () => { meetingMonitor?.start() })
+    contents.on('did-finish-load', () => {
+      meetingMonitor?.start()
+      void appUpdates?.checkOnStartup().catch(() => {})
+    })
     contents.once('destroyed', () => {
       stopTransfers(contentsId)
       business.disconnect()
@@ -984,6 +987,7 @@ void app.whenReady().then(() => {
       settingsFile: join(app.getPath('userData'), 'updater-settings.json'),
       currentVersion: app.getVersion(),
       isPackaged: app.isPackaged,
+      autoCheck: process.env.EAR_DISABLE_STARTUP_UPDATE_CHECK !== '1',
       canInstall: () => {
         if (recordings?.isBusy()) return '请等待本机录音、编码或上传完成后再安装更新。'
         if (meetings?.isBusy()) return '请先结束会议录制再安装更新。'

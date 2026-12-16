@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname } from 'node:path'
-import type { UpdateChannel, UpdatePhase, UpdateStatus } from '../shared/updater.js'
+import type { UpdateChannel, UpdateCheckSource, UpdatePhase, UpdateStatus } from '../shared/updater.js'
 
 const require = createRequire(import.meta.url)
 
@@ -180,6 +180,7 @@ interface AppUpdateOptions {
   settingsFile: string
   currentVersion: string
   isPackaged: boolean
+  autoCheck?: boolean
   platform?: NodeJS.Platform
   updater?: UpdaterDriver
   canInstall?: () => string | null
@@ -217,6 +218,7 @@ export class AppUpdateService {
   private checking: Promise<UpdateStatus> | undefined
   private downloading: Promise<UpdateStatus> | undefined
   private downloadedEventVersion: string | null = null
+  private startupChecked = false
 
   constructor(private readonly options: AppUpdateOptions) {
     this.settings = new UpdaterSettingsStore(options.settingsFile, options.currentVersion)
@@ -262,6 +264,7 @@ export class AppUpdateService {
   private change(patch: Partial<UpdateStatus>): UpdateStatus {
     this.state = { ...this.state, ...patch, revision: this.state.revision + 1 }
     if (!this.state.corrupted) delete this.state.corrupted
+    if (!this.state.checkSource) delete this.state.checkSource
     this.options.onChange?.(this.status())
     return this.status()
   }
@@ -288,13 +291,24 @@ export class AppUpdateService {
       message: null,
       ...(changed ? {
         ...clearedUpdate,
+        checkSource: undefined,
         phase: this.updater ? 'idle' : this.state.phase,
         checkedAtMs: null,
       } : {}),
     })
   }
 
-  check(): Promise<UpdateStatus> {
+  checkOnStartup(): Promise<UpdateStatus> {
+    if (this.startupChecked) return Promise.resolve(this.status())
+    this.startupChecked = true
+    if (this.options.autoCheck === false || !this.updater
+      || this.state.phase !== 'idle' || this.state.checkedAtMs !== null) {
+      return Promise.resolve(this.status())
+    }
+    return this.check('startup')
+  }
+
+  check(source: UpdateCheckSource = 'manual'): Promise<UpdateStatus> {
     if (this.checking) return this.checking
     const updater = this.updater
     if (!updater || this.downloading || this.state.phase === 'installing') {
@@ -343,7 +357,7 @@ export class AppUpdateService {
       }
     }).finally(() => { this.checking = undefined })
 
-    this.change({ ...clearedUpdate, phase: 'checking', message: null })
+    this.change({ ...clearedUpdate, phase: 'checking', checkSource: source, message: null })
     return this.checking
   }
 
