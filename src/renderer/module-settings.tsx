@@ -5,7 +5,7 @@ import { desktopRecording } from './desktop-recording.js'
 import { catalogMessage, categoryIcons, categoryLabels, ModuleIcon, moduleRequest } from './applications.js'
 import { Icon } from './icon.js'
 
-export function useModuleAdmin(allowed: boolean, account: Identity | null) {
+export function useModuleAdmin(allowed: boolean, account: Identity | null, activeOrigin: string | null = null) {
   const [identity, setIdentity] = useState<Identity | null>(null)
   const [settings, setSettings] = useState<Result<ModuleRevision[]> | null>(null)
   const generation = useRef(0)
@@ -28,10 +28,11 @@ export function useModuleAdmin(allowed: boolean, account: Identity | null) {
     if (run === generation.current) setSettings(result)
   }
 
-  async function connect(token: string) {
+  async function connect(token: string): Promise<Result<Identity>> {
     reset()
+    if (!activeOrigin) return { ok: false, error: 'unconfigured' }
     const run = generation.current
-    const result = await moduleRequest(window.earModules.adminConnect(token))
+    const result = await moduleRequest(window.earModules.adminConnect(token, activeOrigin))
     if (result.ok && run === generation.current) {
       setIdentity(result.value)
       void refresh()

@@ -217,3 +217,65 @@ test('relay checks expose the last result and saving restarts with the same devi
   assert.equal(restored.relay.url, checked)
   assert.equal(restored.relay.quicPort, 30001)
 })
+
+test('cloud gateway pairing, local_origin validation, and unpair update cloudGatewayOrigin', { timeout: 5_000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'ear-desktop-earlink-gateway-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const endpoint = 'a'.repeat(64)
+  const gatewayId = 'c'.repeat(64)
+  const fixture = join(root, 'helper.mjs')
+  await writeFile(fixture, `
+    import { createInterface } from 'node:readline'
+    let cloud_gateway = {
+      state: 'unpaired', endpoint_id: null, name: null, relay: null,
+      local_origin: null, connected: false, error: null,
+    }
+    const status = () => ({ endpoint_id: '${endpoint}', peers: [], cloud_gateway })
+    const send = value => console.log(JSON.stringify(value))
+    send({ method: 'ready', params: status() })
+    for await (const line of createInterface({ input: process.stdin })) {
+      const { id, method, params } = JSON.parse(line)
+      if (method === 'shutdown') break
+      if (method === 'gateway.pair') {
+        if (!params.invite.startsWith('earlink-pair:valid')) {
+          send({ id, error: { message: 'Invite invalid, expired or unavailable' } })
+          continue
+        }
+        cloud_gateway = {
+          state: 'ready', endpoint_id: '${gatewayId}', name: 'EAR Huawei Gateway',
+          relay: 'https://relay.mythlink.cn:30000', local_origin: 'http://127.0.0.1:51234',
+          connected: true, error: null,
+        }
+        send({ method: 'gateway.changed', params: cloud_gateway })
+      } else if (method === 'gateway.unpair') {
+        cloud_gateway = {
+          state: 'unpaired', endpoint_id: null, name: null, relay: null,
+          local_origin: null, connected: false, error: null,
+        }
+        send({ method: 'gateway.changed', params: cloud_gateway })
+      }
+      send({ id, result: status() })
+    }
+  `)
+  const ready = Promise.withResolvers()
+  let changes = 0
+  const link = new EarLinkService(root, () => ({ executable: process.execPath, args: [fixture] }), [], () => {
+    if (++changes === 2) ready.resolve()
+  })
+  t.after(() => link.stop())
+  link.start()
+  await ready.promise
+
+  assert.equal(link.cloudGatewayOrigin(), null)
+  await assert.rejects(link.pairGateway('not-an-invite'), /有效的 EarLink 网关配对码/)
+  await assert.rejects(link.pairGateway('earlink-pair:bad_token_1234567890'), /Invite invalid/)
+
+  const paired = await link.pairGateway('earlink-pair:valid_token_1234567890')
+  assert.equal(link.cloudGatewayOrigin(), 'http://127.0.0.1:51234')
+  assert.equal(paired.cloudGateway?.name, 'EAR Huawei Gateway')
+  assert.equal(link.knownDeviceId(gatewayId), gatewayId)
+
+  const unpaired = await link.unpairGateway()
+  assert.equal(link.cloudGatewayOrigin(), null)
+  assert.equal(unpaired.cloudGateway?.state, 'unpaired')
+})

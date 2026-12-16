@@ -1,9 +1,10 @@
 import type { McpCheck } from '../shared/mcp.js'
 import { probeMcp } from './mcp.js'
+import { randomBytes } from 'node:crypto'
 import { open, unlink } from 'node:fs/promises'
 import type { Change, Original, OriginalFilter, OriginalPage, Part, Scope } from '../shared/cloud.js'
 import * as contract from './cloud-contract.js'
-import type { ApplicationPage, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { ApplicationPage, AccountModelStatus, ActivityExtractionProgress, ActivityExtractionStatus, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
@@ -31,8 +32,73 @@ export function connectionOrigin(value: string): string | null {
   }
 }
 
+export const defaultSshTunnelOrigin = 'http://127.0.0.1:18187'
+
+export function loopbackHttpOrigin(value: string): string | null {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(value)
+  if (!match || Number(match[1]) > 65535) return null
+  return value
+}
+
+export function sshTunnelOrigin(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 1024) return null
+  const match = /^https?:\/\/(?:127\.0\.0\.1|\[::1\])(?::([1-9]\d{0,4}))?\/?$/i.exec(trimmed)
+  if (!match || (match[1] !== undefined && Number(match[1]) > 65535)) return null
+  try {
+    const url = new URL(trimmed)
+    if (url.pathname !== '/' || url.search || url.hash || url.username || url.password) return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
 const feedbackIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_MANUAL_EXTRACT_MS = 24 * 60 * 60 * 1000
+const DEFAULT_ACTIVITY_SCOPE_START = '1970-01-01T00:00:00Z'
+const DEFAULT_ACTIVITY_SCOPE_END = '2099-12-31T23:59:59Z'
+const activityRunStates: readonly ActivityExtractionStatus[] = [
+  'pending', 'queued', 'running', 'retry_wait', 'waiting_attribution', 'blocked', 'failed', 'succeeded',
+]
+
+function newUuidV7(): string {
+  const bytes = randomBytes(16)
+  let now = Date.now()
+  for (let i = 5; i >= 0; i--, now = Math.floor(now / 256)) bytes[i] = now % 256
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+function clampExtractDay(day: DayRange): DayRange {
+  const startMs = Date.parse(day.start)
+  const endMs = Date.parse(day.end)
+  if (endMs - startMs <= MAX_MANUAL_EXTRACT_MS) return { start: day.start, end: day.end }
+  return {
+    start: day.start,
+    end: new Date(startMs + MAX_MANUAL_EXTRACT_MS).toISOString().replace('.000Z', 'Z'),
+  }
+}
+
+function scopeCoversInterval(scope: unknown, target: DayRange): scope is { global_revision: number; interval: { start: string; end: string } } {
+  if (!scope || typeof scope !== 'object' || Array.isArray(scope)) return false
+  const task = scope as Record<string, unknown>
+  if (task.kind !== 'extract' || typeof task.global_revision !== 'number' || !Number.isSafeInteger(task.global_revision) || task.global_revision < 1) {
+    return false
+  }
+  const iv = task.interval
+  if (!iv || typeof iv !== 'object' || Array.isArray(iv)) return false
+  const { start, end } = iv as Record<string, unknown>
+  if (typeof start !== 'string' || typeof end !== 'string') return false
+  try {
+    return instant(start) <= instant(target.start) && instant(target.end) <= instant(end)
+  } catch {
+    return false
+  }
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
@@ -124,10 +190,68 @@ type Fetch = typeof fetch
 type Credentials = { origin: string; token: string }
 type Active = Credentials & { subject: string; role: 'user' | 'admin' }
 
+const accountModelPath = '/v1/settings/account-model'
+
+function parseAccountModel(value: unknown): AccountModelStatus {
+  const row = object(value)
+  const { revision, configured, base_url, model, has_api_key, approved_base_urls, allow_public_https = false } = row
+  if (!validVersion(revision) || typeof configured !== 'boolean' ||
+      (base_url !== null && typeof base_url !== 'string') || (model !== null && typeof model !== 'string') ||
+      typeof has_api_key !== 'boolean' || typeof allow_public_https !== 'boolean' ||
+      !Array.isArray(approved_base_urls) || !approved_base_urls.every(url => typeof url === 'string')) {
+    throw new EarError('invalid_response')
+  }
+  // Project only public status fields, even if the server adds private fields.
+  return { revision, configured, baseUrl: base_url, model, hasApiKey: has_api_key,
+    approvedBaseUrls: approved_base_urls, allowPublicHttps: allow_public_https }
+}
+
+function validModelBaseUrl(value: string): boolean {
+  if (!/^https:\/\/[^/]/u.test(value) || /[\s\\?#\u0000-\u001f\u007f]/u.test(value)) return false
+  try {
+    const url = new URL(value)
+    return !!url.hostname && !url.username && !url.password
+  } catch { return false }
+}
+
 export class EarSession {
-  private readonly noteAdmissions = new Map<string, 'checking' | 'pending' | 'submission_unknown'>()
+  private epoch = 0
+  private readonly noteAdmissions = new Map<string, Map<string, 'checking' | 'pending' | 'submission_unknown'>>()
+
+  private admissionsFor(active: Active) {
+    const scope = JSON.stringify([active.origin, active.subject])
+    let entries = this.noteAdmissions.get(scope)
+    if (!entries) {
+      if (this.noteAdmissions.size >= 64) {
+        for (const [key, map] of this.noteAdmissions) {
+          if (map.size === 0) { this.noteAdmissions.delete(key); break }
+        }
+      }
+      if (this.noteAdmissions.size >= 64) throw new EarError('conflict')
+      entries = new Map()
+      this.noteAdmissions.set(scope, entries)
+    }
+    return entries
+  }
   private active: Active | null = null
   private probing?: Active
+  private dayExtractTickets = new Map<string, Map<string, { requestId: string; feedbackId: string | null; busy: boolean; postAttempted: boolean }>>()
+
+  private dayTicketsFor(active: Active) {
+    const scope = JSON.stringify([active.origin, active.subject])
+    let entries = this.dayExtractTickets.get(scope)
+    if (!entries) {
+      if (this.dayExtractTickets.size >= 64) {
+        for (const [key, map] of this.dayExtractTickets) {
+          if (map.size === 0) { this.dayExtractTickets.delete(key); break }
+        }
+      }
+      if (this.dayExtractTickets.size >= 64) throw new EarError('conflict')
+      entries = new Map()
+      this.dayExtractTickets.set(scope, entries)
+    }
+    return entries
+  }
 
   async checkMcp(executable: string): Promise<McpCheck> {
     const active = this.active
@@ -145,12 +269,22 @@ export class EarSession {
   private moduleViews = new Map<string, string>()
 
   constructor(
-    readonly origin: string | null,
+    private currentOrigin: string | null,
     private readonly request: Fetch = fetch,
     private readonly onExpired: () => void = () => {},
   ) {}
 
+  get origin(): string | null { return this.currentOrigin }
+  get generation(): number { return this.epoch }
+
+  setOrigin(origin: string | null): void {
+    this.epoch++
+    this.disconnect()
+    this.currentOrigin = origin
+  }
+
   disconnect(): void {
+    this.epoch++
     this.moduleViews.clear()
     this.active = null
     this.lifetime.abort()
@@ -159,6 +293,7 @@ export class EarSession {
 
   async connect(token: unknown, role: 'user' | 'admin' | 'account' = 'user'): Promise<Result<Identity>> {
     this.disconnect()
+    const epoch = this.epoch
     if (!this.origin) return { ok: false, error: 'unconfigured' }
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token.trim())) {
       return { ok: false, error: 'invalid_token' }
@@ -171,7 +306,7 @@ export class EarSession {
         throw new EarError(identity.role === 'admin' || identity.role === 'user' ? 'forbidden' : 'invalid_response')
       }
       if (role === 'admin') await this.get(credentials, '/v1/settings/modules', signal)
-      if (signal.aborted) throw new EarError('disconnected')
+      if (signal.aborted || epoch !== this.epoch) throw new EarError('disconnected')
       this.active = { ...credentials, subject: identity.subject, role: identity.role }
       return { subject: identity.subject, role: identity.role }
     })
@@ -212,15 +347,64 @@ export class EarSession {
     })
   }
 
+  accountModel(): Promise<Result<AccountModelStatus>> {
+    return this.authorized(async (active, signal) =>
+      parseAccountModel(await this.get(active, accountModelPath, signal, undefined, 'GET', 200)))
+  }
+
+  saveAccountModel(change: unknown): Promise<Result<AccountModelStatus>> {
+    return this.authorized(async (active, signal) => {
+      const input = optionalObject(change)
+      if (!input || !validVersion(input.revision)) throw new EarError('invalid_input')
+      let body: object
+      if (input.clear === true) {
+        body = { clear: true, expected_revision: input.revision }
+      } else {
+        if (input.clear !== undefined || typeof input.baseUrl !== 'string' || typeof input.model !== 'string' ||
+            (input.apiKey !== undefined && typeof input.apiKey !== 'string')) throw new EarError('invalid_input')
+        const baseUrl = input.baseUrl.trim(), model = input.model.trim(), apiKey = input.apiKey?.trim()
+        if (!validModelBaseUrl(baseUrl) || !model || model.length > 128) throw new EarError('invalid_input')
+        body = { expected_revision: input.revision, base_url: baseUrl, model, ...(apiKey ? { api_key: apiKey } : {}) }
+      }
+      return parseAccountModel(await this.get(active, accountModelPath, signal, body, 'PUT', 200))
+    })
+  }
+
   pairDesktop(endpoint: string): Promise<Result<{ invite: string; deviceId: string }>> {
     return this.authorized(async (active, signal) => {
       const result = object(await this.get(active, '/v1/devices/invitations', signal,
         { device_type: 'desktop' }, 'POST', 201))
       if (typeof result.link !== 'string') throw new EarError('invalid_response')
       const link = new URL(result.link)
+      const version = link.searchParams.get('v')
+      const isLoopbackActive = sshTunnelOrigin(active.origin) !== null
+      const validServerOrigin = (candidate: string | null): boolean => {
+        if (candidate === null) return false
+        if (candidate === active.origin) return true
+        return isLoopbackActive && sshTunnelOrigin(candidate) !== null
+      }
+      if (version === '2') {
+        const keys = [...link.searchParams.keys()]
+        const origin = link.searchParams.get('origin')
+        const invite = link.searchParams.get('invite')
+        const deviceId = link.searchParams.get('device_id')
+        if (!result.link.startsWith('ear-device-pair:?') || result.link.includes('#') ||
+            link.protocol !== 'ear-device-pair:' || link.host || link.pathname || link.hash ||
+            new Set(keys).size !== keys.length ||
+            keys.some(key => !['v', 'invite', 'device_id', 'origin'].includes(key)) ||
+            (origin !== null && !validServerOrigin(origin)) ||
+            !deviceId || !/^desktop_[0-9a-f]{32}$/.test(deviceId) ||
+            !invite || !/^earlink-pair:[A-Za-z0-9+/=_-]{16,4096}$/.test(invite)) {
+          throw new EarError('invalid_response')
+        }
+        return { invite, deviceId }
+      }
+      if (version !== null) throw new EarError('invalid_response')
       const token = link.searchParams.get('token')
+      const v1Origin = link.searchParams.get('origin')
+      const validV1Origin = validServerOrigin(v1Origin) || (isLoopbackActive && v1Origin !== null && connectionOrigin(v1Origin) !== null)
       if (link.protocol !== 'ear-device-pair:' || link.host || link.pathname || link.hash ||
-          link.searchParams.size !== 2 || link.searchParams.get('origin') !== active.origin ||
+          link.searchParams.size !== 2 || !validV1Origin ||
           !token || !/^[A-Za-z0-9_-]{24,128}$/.test(token)) throw new EarError('invalid_response')
       const reply = object(await this.get({ origin: active.origin, token: '' }, '/v1/devices/redeem',
         signal, { token, endpoint_id: endpoint, name: 'EAR Desktop' }, 'POST', 200))
@@ -576,7 +760,7 @@ export class EarSession {
         }
         throw error
       })
-      const local = this.noteAdmissions.get(JSON.stringify([active.subject, id]))
+      const local = this.noteAdmissions.get(JSON.stringify([active.origin, active.subject]))?.get(id)
       if (active.role !== 'user' && progress.manualNote?.status === 'ready') progress.manualNote = null
       if (progress.manualNote?.status === 'ready' && (local === 'pending' || local === 'submission_unknown')) {
         progress.manualNote = { status: local }
@@ -654,32 +838,157 @@ export class EarSession {
     if (typeof id !== 'string' || !feedbackIdPattern.test(id)) return { ok: false, error: 'invalid_input' }
     return this.authorized(async (active, signal) => {
       if (active.role !== 'user') throw new EarError('forbidden')
-      const key = JSON.stringify([active.subject, id])
-      if (this.noteAdmissions.has(key) || this.noteAdmissions.size >= 1024) throw new EarError('conflict')
-      this.noteAdmissions.set(key, 'checking')
+      const admissions = this.admissionsFor(active)
+      if (admissions.has(id) || admissions.size >= 1024) throw new EarError('conflict')
+      admissions.set(id, 'checking')
       try {
         const { submission } = await this.recordingProgress(active, id, signal)
         if (!submission) throw new EarError('conflict')
         signal.throwIfAborted()
         // Once POST starts, an ambiguous response must not permit a new request ID.
-        this.noteAdmissions.set(key, 'submission_unknown')
+        admissions.set(id, 'submission_unknown')
         try {
           const ack = object(await this.get(active, '/v1/feedback', signal, submission, 'POST', 202))
           if (ack.status !== 'accepted' || typeof ack.feedback_id !== 'string' || !feedbackIdPattern.test(ack.feedback_id)) {
             throw new EarError('invalid_response')
           }
-          this.noteAdmissions.set(key, 'pending')
+          admissions.set(id, 'pending')
           return { status: 'pending' }
         } catch (error) {
           if (error instanceof EarError && ['unauthorized', 'forbidden', 'conflict', 'invalid_input', 'not_found'].includes(error.code)) {
-            this.noteAdmissions.delete(key)
+            admissions.delete(id)
             throw error
           }
           return { status: 'submission_unknown' }
         }
       } finally {
-        if (this.noteAdmissions.get(key) === 'checking') this.noteAdmissions.delete(key)
+        if (admissions.get(id) === 'checking') admissions.delete(id)
       }
+    })
+  }
+
+  async extractDayActivity(day: unknown): Promise<Result<ActivityExtractionProgress>> {
+    if (!dayRange(day)) return { ok: false, error: 'invalid_input' }
+    const interval = clampExtractDay(day)
+    const key = `${interval.start}/${interval.end}`
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const tickets = this.dayTicketsFor(active)
+      let entry = tickets.get(key)
+      if (entry?.busy) throw new EarError('conflict')
+      if (entry?.feedbackId) {
+        return { status: 'pending', feedbackId: entry.feedbackId, interval }
+      }
+      if (!entry) {
+        if (tickets.size >= 256) throw new EarError('conflict')
+        entry = { requestId: newUuidV7(), feedbackId: null, busy: true, postAttempted: false }
+        tickets.set(key, entry)
+      } else {
+        entry.busy = true
+      }
+      let postStartedThisCall = false
+      try {
+        const controlPath = '/v1/settings/module-controls/activity'
+        let raw = object(await this.get(active, controlPath, signal, undefined, 'GET', 200, 512 << 10))
+        let detail = contract.detail(raw, 'account', 'activity')
+        if (!detail.effective) {
+          if (!entry.postAttempted) tickets.delete(key)
+          throw new EarError('activity_disabled')
+        }
+        if (!scopeCoversInterval(raw.manual_task, interval)) {
+          // Prefer a wide standing authorization scope (new decoupled server); if an older
+          // server rejects or omits manual_task on >24h scopes, fall back to the exact 24h day.
+          const wideValues = {
+            ...detail.values,
+            allow_model_calls: true,
+            ...(detail.fields.window_start?.type === 'string' ? { window_start: DEFAULT_ACTIVITY_SCOPE_START } : {}),
+            ...(detail.fields.window_end?.type === 'string' ? { window_end: DEFAULT_ACTIVITY_SCOPE_END } : {}),
+          }
+          try {
+            raw = object(await this.get(active, controlPath, signal, {
+              enabled: detail.enabled,
+              expected_revision: detail.revision,
+              values: contract.validateValues(detail.fields, wideValues),
+            }, 'PUT', 200, 512 << 10))
+            detail = contract.detail(raw, 'account', 'activity')
+          } catch (wideErr) {
+            if (!(wideErr instanceof EarError && wideErr.code === 'invalid_input')) throw wideErr
+          }
+          if (!scopeCoversInterval(raw.manual_task, interval)) {
+            const exactValues = {
+              ...detail.values,
+              allow_model_calls: true,
+              ...(detail.fields.window_start?.type === 'string' ? { window_start: interval.start } : {}),
+              ...(detail.fields.window_end?.type === 'string' ? { window_end: interval.end } : {}),
+            }
+            raw = object(await this.get(active, controlPath, signal, {
+              enabled: detail.enabled,
+              expected_revision: detail.revision,
+              values: contract.validateValues(detail.fields, exactValues),
+            }, 'PUT', 200, 512 << 10))
+            detail = contract.detail(raw, 'account', 'activity')
+          }
+        }
+        if (!scopeCoversInterval(raw.manual_task, interval)) {
+          if (!entry.postAttempted) tickets.delete(key)
+          throw new EarError('invalid_response')
+        }
+        signal.throwIfAborted()
+        entry.postAttempted = true
+        postStartedThisCall = true
+        const submitBody = {
+          request_id: entry.requestId,
+          confirm: true,
+          expected_revision: detail.revision,
+          global_revision: raw.manual_task.global_revision,
+          interval,
+        }
+        const ack = object(await this.get(active, controlPath + '/actions/submit', signal, submitBody, 'POST', 202))
+        if (ack.status !== 'accepted' || typeof ack.feedback_id !== 'string' || !feedbackIdPattern.test(ack.feedback_id)) {
+          throw new EarError('invalid_response')
+        }
+        entry.feedbackId = ack.feedback_id
+        return { status: 'pending', feedbackId: ack.feedback_id, interval }
+      } catch (error) {
+        if (!entry.postAttempted) {
+          tickets.delete(key)
+          throw error
+        }
+        if (postStartedThisCall && error instanceof EarError && ['unauthorized', 'forbidden', 'conflict', 'invalid_input', 'not_found', 'activity_disabled'].includes(error.code)) {
+          tickets.delete(key)
+          throw error
+        }
+        // Keep entry.requestId intact so a user retry recovers the same reservation without minting a second UUID.
+        return { status: 'submission_unknown', feedbackId: null, interval }
+      } finally {
+        entry.busy = false
+      }
+    })
+  }
+
+  async activityExtractionStatus(feedbackId: unknown, day: unknown): Promise<Result<ActivityExtractionProgress>> {
+    if (typeof feedbackId !== 'string' || !feedbackIdPattern.test(feedbackId) || !dayRange(day)) {
+      return { ok: false, error: 'invalid_input' }
+    }
+    const interval = clampExtractDay(day)
+    const key = `${interval.start}/${interval.end}`
+    return this.authorized(async (active, signal) => {
+      if (active.role !== 'user') throw new EarError('forbidden')
+      const data = object(await this.get(active, `/v1/feedback/${feedbackId}/status`, signal, undefined, 'GET', 200))
+      const status = activityRunStates.find(s => s === data.status)
+      if (data.feedback_id !== feedbackId || data.integration !== 'existing_command' || !status) {
+        throw new EarError('invalid_response')
+      }
+      if (status === 'pending') {
+        if (data.completion_source !== null) throw new EarError('invalid_response')
+      } else if (data.completion_source !== 'extraction_run' || typeof data.run_id !== 'string' || !feedbackIdPattern.test(data.run_id)) {
+        throw new EarError('invalid_response')
+      }
+      if (status === 'blocked' || status === 'failed' || status === 'succeeded') {
+        const tickets = this.dayExtractTickets.get(JSON.stringify([active.origin, active.subject]))
+        if (tickets?.get(key)?.feedbackId === feedbackId) tickets.delete(key)
+      }
+      return { status, feedbackId, interval }
     })
   }
 

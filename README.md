@@ -74,13 +74,15 @@ EAR 的 macOS 和 Windows 客户端。EarRecorder 录音后可上传云端，也
 
 两种插件的数据保存在应用数据目录的 `local-captures`，分别为 `meetings` 和 `desktop-activity`，可离线回看。
 
+在 Apple Silicon Mac（`darwin-arm64`）上运行 `npm run package:mac` 可在 `release/macos` 生成 `EAR-Desktop-<version>-arm64.dmg` 与 `EAR-Desktop-<version>-arm64-mac.zip`，并用 `npm run verify:mac-package` 校验签名、架构切片、符号链接与辅助组件。未配置 Apple Developer ID 证书时安装包采用自签名（ad-hoc），首次打开若遇到 Gatekeeper 拦截，可在「系统设置 → 隐私与安全性」点击「仍要打开」，或执行 `xattr -cr "/Applications/EAR Desktop.app"`。
+
 ## Windows 录音与安装包
 
 「采集」也支持从系统文件选择框导入本机 M4A。导入后需手动选择「发送到云端」。收到回执后可点「查看原件与进度」。导入无需麦克风或 FFmpeg。
 
-Windows x64 复用「采集」里的桌面麦克风、录音列表和手动上传。Windows 录音依赖 FFmpeg。开发版可直接使用 `tools/ffmpeg/ffmpeg.exe`。也可把 `ffmpeg.exe` 所在目录加入 PATH，或在启动应用前将 `EAR_DESKTOP_FFMPEG_PATH` 设为该程序的绝对路径，然后重新打开应用。若系统禁用桌面应用麦克风访问，请在 Windows 隐私设置中检查麦克风权限。
+Windows x64 复用「采集」里的桌面麦克风、录音列表和手动上传。Windows 录音依赖 FFmpeg，安装包可内置 `resources/ffmpeg/ffmpeg.exe`；运行时按 `EAR_DESKTOP_FFMPEG_PATH` → 安装包内置 `resources/ffmpeg/ffmpeg.exe` → `PATH` 查找，显式设置的非空路径无效时不回退。若系统禁用桌面应用麦克风访问，请在 Windows 隐私设置中检查麦克风权限。
 
-在 PowerShell 中用 `$env:EAR_DESKTOP_API_URL = 'https://ear.example.org'` 设置读结果的构建地址，EarLink 发送复用该地址申请配对。只有兼容旧服务时才需要用 `$env:EAR_DESKTOP_INGEST_URL = 'https://ingest.example.org'` 设置独立的上传地址。把示例地址替换为测试实例后运行 `npm run dev`。运行 `npm run package:win` 生成 Windows x64 安装包，详见[打包和验收](docs/development.md#windows-x64-打包)。
+在 PowerShell 中用 `$env:EAR_DESKTOP_API_URL = 'https://ear.example.org'` 设置读结果的构建地址，EarLink 发送复用该地址申请配对。只有兼容旧服务时才需要用 `$env:EAR_DESKTOP_INGEST_URL = 'https://ingest.example.org'` 设置独立的上传地址。把示例地址替换为测试实例后运行 `npm run dev`。运行 `npm run package:win` 生成 Windows x64 安装包并用 `npm run verify:win-package` 验收，详见[打包和验收](docs/development.md#windows-x64-打包)。
 
 ## 手机录音同步
 

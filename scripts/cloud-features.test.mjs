@@ -5,6 +5,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { EarSession } from '../dist/main/ear-api.js'
+import {
+  formatElapsedSeconds,
+  isPendingWork,
+  summarizeOriginalProgress,
+  workStateLabel,
+} from '../dist/shared/cloud-progress.js'
 
 const origin = 'https://example.invalid'
 const token = 'x'.repeat(43)
@@ -155,4 +161,253 @@ test('global parameter writes check the definition, apply mode and version befor
   assert.equal(writes, 0)
   assert.equal((await save()).value.revision, 5)
   assert.equal(writes, 1)
+})
+
+test('summarizeOriginalProgress tracks stage weights, tones, active polling and archive-only items', () => {
+  const handoff = summarizeOriginalProgress({ state: 'accepted', job: null })
+  assert.equal(handoff.visible, true)
+  assert.equal(handoff.active, true)
+  assert.equal(handoff.shouldPoll, true)
+  assert.equal(handoff.tone, 'active')
+  assert.equal(handoff.percent, 12)
+  assert.equal(handoff.headline, '等待交接至预处理队列')
+  assert.equal(handoff.stages.length, 0)
+
+  const archived = summarizeOriginalProgress({ state: 'dispatched', job: null })
+  assert.equal(archived.visible, false)
+  assert.equal(archived.active, false)
+  assert.equal(archived.shouldPoll, false)
+  assert.match(archived.headline, /仅作为原件归档/)
+
+  const haltedAnchor = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'failed',
+      attempts: 1,
+      error: 'anchor failed',
+      processors: [
+        { phase: 'speech', state: 'queued', attempts: 0, error: null },
+        { phase: 'ambient', state: 'queued', attempts: 0, error: null },
+      ],
+    },
+  })
+  assert.equal(haltedAnchor.active, false)
+  assert.equal(haltedAnchor.shouldPoll, false)
+  assert.equal(haltedAnchor.tone, 'error')
+  assert.equal(haltedAnchor.percent, 0)
+  assert.equal(haltedAnchor.headline, '处理未全部完成（存在失败阶段）')
+  assert.equal(haltedAnchor.stages[1].tone, 'idle')
+  assert.equal(haltedAnchor.stages[1].pending, false)
+
+  const siblingRunningWithFailure = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'failed', attempts: 1, error: 'asr error' },
+        { phase: 'ambient', state: 'processing', attempts: 1, error: null },
+      ],
+    },
+  })
+  assert.equal(siblingRunningWithFailure.active, true)
+  assert.equal(siblingRunningWithFailure.shouldPoll, true)
+  assert.equal(siblingRunningWithFailure.tone, 'error')
+  assert.equal(siblingRunningWithFailure.headline, '正在处理：环境音（部分阶段失败）')
+
+  const acceptedWithCompletedJob = summarizeOriginalProgress({
+    state: 'accepted',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [],
+    },
+  })
+  assert.equal(acceptedWithCompletedJob.active, false)
+  assert.equal(acceptedWithCompletedJob.shouldPoll, true)
+  assert.equal(acceptedWithCompletedJob.percent, 100)
+
+  const running = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'processing', attempts: 1, error: null },
+        { phase: 'ambient', state: 'queued', attempts: 0, error: null },
+      ],
+    },
+  })
+  assert.equal(running.visible, true)
+  assert.equal(running.active, true)
+  assert.equal(running.tone, 'active')
+  assert.equal(running.completed, 1)
+  assert.equal(running.total, 3)
+  assert.equal(running.percent, 53)
+  assert.equal(running.headline, '正在处理：语音转写')
+  assert.deepEqual(running.stages.map(stage => [stage.label, stage.stateLabel, stage.tone]), [
+    ['录音引用', '已完成', 'success'],
+    ['语音转写', '处理中', 'active'],
+    ['环境音', '排队中', 'idle'],
+  ])
+
+  const allQueued = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'queued',
+      attempts: 0,
+      error: null,
+      processors: [{ phase: 'speech', state: 'queued', attempts: 0, error: null }],
+    },
+  })
+  assert.equal(allQueued.active, true)
+  assert.equal(allQueued.percent, 8)
+  assert.equal(allQueued.stages[0].tone, 'active')
+  assert.equal(allQueued.stages[1].tone, 'idle')
+
+  const partialFailure = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'succeeded', attempts: 1, error: null },
+        { phase: 'ambient', state: 'failed', attempts: 2, error: 'ambient crash' },
+      ],
+    },
+  })
+  assert.equal(partialFailure.active, false)
+  assert.equal(partialFailure.tone, 'error')
+  assert.equal(partialFailure.completed, 2)
+  assert.equal(partialFailure.percent, 67)
+  assert.equal(partialFailure.stages[2].error, 'ambient crash')
+
+  const done = summarizeOriginalProgress({
+    state: 'dispatched',
+    job: {
+      id: randomUUID(),
+      state: 'succeeded',
+      attempts: 1,
+      error: null,
+      processors: [
+        { phase: 'speech', state: 'succeeded', attempts: 1, error: null },
+        { phase: 'ambient', state: 'succeeded', attempts: 1, error: null },
+      ],
+    },
+  })
+  assert.equal(done.active, false)
+  assert.equal(done.tone, 'success')
+  assert.equal(done.percent, 100)
+  assert.equal(done.headline, '全部处理已完成')
+
+  assert.equal(workStateLabel('committing'), '正在保存')
+  assert.equal(workStateLabel('unexpected'), '未知状态')
+  assert.equal(isPendingWork({ state: 'committing' }), true)
+  assert.equal(isPendingWork({ state: 'blocked' }), false)
+  assert.equal(formatElapsedSeconds(0), '0:00')
+  assert.equal(formatElapsedSeconds(65.9), '1:05')
+  assert.equal(formatElapsedSeconds(3661), '1:01:01')
+})
+
+test('extractDayActivity submits day intervals under wide scope, preserves request_id on retry, and falls back for legacy servers', async () => {
+  const fid1 = '0199f0a0-0009-7aaa-9bbb-000000000011'
+  const fid2 = '0199f0a0-0009-7aaa-9bbb-000000000022'
+  const runId = '0199f0a0-0009-7aaa-9bbb-000000000033'
+  const day1 = { start: '2026-10-23T00:00:00Z', end: '2026-10-24T00:00:00Z' }
+  const day2 = { start: '2026-10-24T00:00:00Z', end: '2026-10-25T00:00:00Z' }
+  const fields = {
+    allow_model_calls: { type: 'boolean', label: 'Allow', description: '', apply: 'live', default: false },
+    window_start: { type: 'string', label: 'Start', description: '', apply: 'live', default: '1970-01-01T00:00:00Z' },
+    window_end: { type: 'string', label: 'End', description: '', apply: 'live', default: '2099-12-31T23:59:59Z' },
+  }
+  let legacyServer = false
+  let failNextSubmit = true
+  let revision = 2
+  let values = { allow_model_calls: false, window_start: '1970-01-01T00:00:00Z', window_end: '2099-12-31T23:59:59Z' }
+  const puts = []
+  const submits = []
+
+  const makeDetail = () => {
+    const wide = values.window_end === '2099-12-31T23:59:59Z'
+    const projectTask = values.allow_model_calls && (!legacyServer || !wide)
+    return {
+      id: 'activity',
+      scope: 'account',
+      category: 'extraction',
+      name: '活动提取',
+      description: '',
+      revision,
+      enabled: true,
+      ready: true,
+      readiness: 'module_ready',
+      effective_enabled: true,
+      switch_owner: 'activity_notes',
+      has_fields: true,
+      fields,
+      values,
+      apply_status: 'bound_module_read',
+      restart_required: false,
+      effective_revision: null,
+      ...(projectTask ? { manual_task: { kind: 'extract', global_revision: 1, interval: { start: values.window_start, end: values.window_end } } } : {}),
+    }
+  }
+
+  const user = await session((url, options) => {
+    if (url.pathname === '/v1/settings/module-controls/activity') {
+      if (options.method === 'GET') return Response.json(makeDetail())
+      const body = JSON.parse(options.body)
+      puts.push(body)
+      revision++
+      values = body.values
+      return Response.json(makeDetail())
+    }
+    if (url.pathname === '/v1/settings/module-controls/activity/actions/submit') {
+      const body = JSON.parse(options.body)
+      submits.push(body)
+      if (failNextSubmit) {
+        failNextSubmit = false
+        return new Response('unavailable', { status: 503 })
+      }
+      const fid = body.interval.start === day1.start ? fid1 : fid2
+      return Response.json({ status: 'accepted', business_status: 'pending', integration: 'existing_command', feedback_id: fid, root_feedback_id: fid }, { status: 202 })
+    }
+    if (url.pathname === `/v1/feedback/${fid1}/status`) {
+      return Response.json({ feedback_id: fid1, integration: 'existing_command', completion_source: 'extraction_run', run_id: runId, status: 'succeeded' })
+    }
+    assert.fail('unexpected path ' + url.pathname)
+  })
+
+  // First attempt enables wide standing scope, encounters transient 503, and keeps requestId.
+  const first = await user.extractDayActivity(day1)
+  assert.deepEqual(first, { ok: true, value: { status: 'submission_unknown', feedbackId: null, interval: day1 } })
+  assert.equal(puts.length, 1)
+  assert.equal(puts[0].values.window_end, '2099-12-31T23:59:59Z')
+  assert.equal(submits.length, 1)
+
+  // Retry reuses the exact same UUIDv7 request_id and no longer sends a second PUT.
+  const recovered = await user.extractDayActivity(day1)
+  assert.deepEqual(recovered, { ok: true, value: { status: 'pending', feedbackId: fid1, interval: day1 } })
+  assert.equal(puts.length, 1)
+  assert.equal(submits.length, 2)
+  assert.equal(submits[1].request_id, submits[0].request_id)
+
+  const done = await user.activityExtractionStatus(fid1, day1)
+  assert.deepEqual(done, { ok: true, value: { status: 'succeeded', feedbackId: fid1, interval: day1 } })
+
+  // Against a legacy exact-window server, Day 2 falls back cleanly to exact 24h day authorization.
+  legacyServer = true
+  values = { allow_model_calls: false, window_start: '', window_end: '' }
+  const legacyRun = await user.extractDayActivity(day2)
+  assert.deepEqual(legacyRun, { ok: true, value: { status: 'pending', feedbackId: fid2, interval: day2 } })
+  assert.deepEqual(values, { allow_model_calls: true, window_start: day2.start, window_end: day2.end })
 })

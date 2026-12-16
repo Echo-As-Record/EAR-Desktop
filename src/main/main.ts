@@ -1,27 +1,33 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { X509Certificate } from 'node:crypto'
-import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { channels } from '../shared/ear.js'
+import { channels, cloudScopeKey, networkRouteKey, type Identity, type NetworkSettings, type Result } from '../shared/ear.js'
 import { earLinkChannels } from '../shared/earlink.js'
 import { desktopActivityChannels } from '../shared/desktop-activity.js'
 import { confirmedMeetingCaptureEvent, meetingChannels, type MeetingPromptChoice } from '../shared/meeting.js'
 import { moduleChannels } from '../shared/modules.js'
 import { uploadLabels, type UploadSource } from '../shared/auto-upload.js'
 import { recordingChannels } from '../shared/recording.js'
+import { updaterChannels } from '../shared/updater.js'
+import { AppUpdateService } from './app-updater.js'
 import { DesktopActivity } from './desktop-activity.js'
 import { Meetings } from './meetings.js'
 import { MeetingMonitor } from './meeting-monitor.js'
 import { probeMeeting, requestMeetingProbePermission } from './meeting-probe.js'
 import { MeetingPrompt } from './meeting-prompt.js'
 import { configuration as mcpConfiguration, executablePath as mcpExecutable } from './mcp.js'
-import { CloudSync, cloudHelper } from './cloud-sync.js'
+import { CloudSync, cloudHelper, hasPersistedPendingCapture } from './cloud-sync.js'
+import { BootstrapMarkerStore, bootstrapAccountControls } from './cloud-bootstrap.js'
+import { SavedSessionStore } from './saved-session.js'
 import { Recordings } from './recordings.js'
 import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { EarLinkService, earLinkCommand, earLinkRelayAdmin, relaySettingsArgs } from './earlink.js'
 import { ModuleView } from './module-view.js'
+import { NetworkSettingsStore } from './network-settings.js'
+import { TraySettingsStore, trayPlatform } from './tray-settings.js'
+import { trayIconPng } from './tray-icon.js'
 import { DialogueCapture } from './dialogue-capture.js'
 import { builtInApps } from '../shared/preview-apps.js'
 
@@ -50,7 +56,8 @@ function stopTransfers(id: number) {
   transfers.delete(id)
 }
 
-const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView; dialogues: DialogueCapture; configure(origin: string): boolean }>()
+const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView; dialogues: DialogueCapture; authenticatedScope: string | null }>()
+const previewViews = new Map<number, ModuleView>()
 const initialPreview = builtInApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
 const offlinePreview = Boolean(initialPreview) || process.argv.includes('--ear-offline-preview')
 const previewQuery = { mode: 'offline-preview', app: initialPreview?.view ?? '' }
@@ -78,33 +85,117 @@ function readCloudOrigin(key: string): string | null {
 
 const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
+let networkStore: NetworkSettingsStore | undefined
+let appliedRouteKey: string | undefined
+let savedSessions: SavedSessionStore | undefined
+let bootstrapMarkers: BootstrapMarkerStore | undefined
+const bootstraps = new Map<string, ReturnType<typeof bootstrapAccountControls>>()
+const readyAccounts = new WeakMap<EarSession, number>()
 
-// Only a development launcher bound to the exact built-in loopback origin can
-// provide a local session. Never forward its bearer to the renderer or helpers.
-function localDevelopmentAccount() {
-  const { EAR_DESKTOP_LOCAL_TOKEN: token, EAR_DESKTOP_LOCAL_ORIGIN: target, NODE_EXTRA_CA_CERTS: pem } = process.env
-  delete process.env.EAR_DESKTOP_LOCAL_TOKEN
-  if (app.isPackaged || offlinePreview || !cloudOrigin || target !== cloudOrigin || !pem ||
-      new URL(cloudOrigin).hostname !== '127.0.0.1' || !token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return
-  const pinned = new X509Certificate(readFileSync(pem))
-  if (!pinned.checkIP('127.0.0.1')) return
-  app.on('certificate-error', (event, _contents, url, error, certificate, callback) => {
-    if (error !== 'net::ERR_CERT_AUTHORITY_INVALID' || URL.parse(url)?.origin !== target) return
-    const now = Date.now()
-    if (now < Date.parse(pinned.validFrom) || now > Date.parse(pinned.validTo) ||
-        new X509Certificate(certificate.data).fingerprint256 !== pinned.fingerprint256) return
-    event.preventDefault()
-    callback(true)
-  })
-  return token
+function networkSettingsStore(): NetworkSettingsStore {
+  return networkStore ??= new NetworkSettingsStore(join(app.getPath('userData'), 'network-settings.json'), cloudOrigin)
 }
-const localAccount = localDevelopmentAccount()
+
+function savedSessionsStore(): SavedSessionStore {
+  return savedSessions ??= new SavedSessionStore(join(app.getPath('userData'), 'saved-sessions.json'), {
+    isAvailable: () => safeStorage.isEncryptionAvailable() &&
+      (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+    encrypt: token => safeStorage.encryptString(token),
+    decrypt: ciphertext => safeStorage.decryptString(ciphertext),
+  })
+}
+
+function effectiveIngestOrigin(activeOrigin: string | null): string | null {
+  return activeOrigin !== null && activeOrigin === cloudOrigin ? ingestOrigin : null
+}
+
+function broadcastNetworkSettings(next: NetworkSettings): void {
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (window.isDestroyed()) continue
+    const contents = window.webContents
+    if (contents.isDestroyed() || !sessions.has(contents.id)) continue
+    contents.send(channels.networkChanged, next)
+  }
+}
+
+function applyNetworkSnapshot(next: NetworkSettings): void {
+  const nextRouteKey = networkRouteKey(next)
+  if (appliedRouteKey !== undefined && nextRouteKey !== appliedRouteKey) {
+    const nextOrigin = next.activeOrigin
+    recordings?.setIngestOrigin(effectiveIngestOrigin(nextOrigin))
+    for (const [id, entry] of sessions) {
+      stopTransfers(id)
+      entry.authenticatedScope = null
+      entry.view.setOrigin(nextOrigin)
+      entry.business.setOrigin(nextOrigin)
+      entry.admin.setOrigin(nextOrigin)
+    }
+  }
+  appliedRouteKey = nextRouteKey
+  broadcastNetworkSettings(next)
+}
+
 let recordings: Recordings | undefined
 let earLink: EarLinkService | undefined
 let meetings: Meetings | undefined
 let meetingMonitor: MeetingMonitor | undefined
 let meetingPrompt: MeetingPrompt | undefined
 let desktopActivity: DesktopActivity | undefined
+let appUpdates: AppUpdateService | undefined
+let installingUpdate = false
+let quittingApp = false
+let tray: Tray | undefined
+let trayStore: TraySettingsStore | undefined
+
+function hasActiveWork(): boolean {
+  return Boolean(recordings?.isBusy() || meetings?.isBusy() || [...transfers.values()].some(transfer => {
+    if (transfer.isBusy()) return true
+    const status = transfer.status()
+    return status.tasks.some(task => task.state === 'queued' || task.state === 'retry')
+  }))
+}
+
+function showMainWindow(): void {
+  const window = BrowserWindow.getAllWindows().find(item => sessions.has(item.webContents.id) || previewViews.has(item.webContents.id))
+  if (!window) { openWindow(); return }
+  if (window.isMinimized()) window.restore()
+  window.show()
+  window.focus()
+}
+
+function refreshTrayMenu(): void {
+  if (!tray || !trayStore) return
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: '打开 EAR Desktop', click: showMainWindow },
+    { type: 'separator' },
+    { label: '关闭窗口时最小化到托盘', type: 'checkbox', checked: trayStore.closeToTray(), click: item => {
+      try { saveTraySettings(item.checked) }
+      catch { refreshTrayMenu() }
+    } },
+    { type: 'separator' },
+    { label: '退出 EAR Desktop', click: () => { quittingApp = true; app.quit() } },
+  ]))
+}
+
+function saveTraySettings(enabled: boolean) {
+  const status = trayStore?.setCloseToTray(enabled) ?? { supported: false, closeToTray: false }
+  refreshTrayMenu()
+  for (const window of BrowserWindow.getAllWindows()) {
+    const contents = window.webContents
+    if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(channels.traySettingsChanged, status)
+  }
+  return status
+}
+
+function assertNotInstallingUpdate(): void {
+  if (installingUpdate) throw new Error('正在安装更新，暂时无法开始录制或上传。')
+}
+
+function updatesFor(event: IpcMainInvokeEvent): AppUpdateService {
+  sessionFor(event)
+  if (!appUpdates) throw new Error('软件更新不可用。')
+  return appUpdates
+}
 
 function monitorFor(event: IpcMainInvokeEvent): MeetingMonitor {
   sessionFor(event)
@@ -197,7 +288,10 @@ function earLinkRelayArgs(root: string): { active: string[]; preferred?: string[
 
 function recordingStore(event: IpcMainInvokeEvent): Recordings {
   sessionFor(event)
-  return recordings ??= new Recordings(join(app.getPath('userData'), 'recordings'), ingestOrigin)
+  return recordings ??= new Recordings(
+    join(app.getPath('userData'), 'recordings'),
+    effectiveIngestOrigin(networkSettingsStore().current().activeOrigin),
+  )
 }
 
 function windowSession(event: IpcMainInvokeEvent) {
@@ -243,43 +337,137 @@ ipcMain.handle('dialogue:save', (event, ticket, ids) => windowSession(event).dia
 ipcMain.handle('dialogue:send', (event, ticket, ids) => windowSession(event).dialogues.send(ticket, ids))
 ipcMain.handle('dialogue:discard', (event, ticket) => windowSession(event).dialogues.discard(ticket))
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
-ipcMain.handle(channels.address, event => sessionFor(event).origin)
-ipcMain.handle(channels.configure, async (event, input: unknown) => {
-  const session = windowSession(event)
-  if (session.business.origin || typeof input !== 'string' || input.length > 2048) return null
-  const origin = connectionOrigin(input.trim())
-  const owner = BrowserWindow.fromWebContents(event.sender)
-  if (!origin || !owner) return null
-  const answer = await dialog.showMessageBox(owner, {
-    type: 'question', message: '连接此 EAR 服务？',
-    detail: origin + '\n仅在信任此地址时继续。登录令牌和你选择同步的内容将发送到此服务。仅本次窗口有效。',
-    buttons: ['取消', '使用此地址'], defaultId: 0, cancelId: 0,
-  })
-  if (answer.response !== 1 || owner.isDestroyed() || windowSession(event) !== session) return null
-  return session.configure(origin) ? origin : null
+ipcMain.handle(channels.traySettings, event => {
+  windowSession(event)
+  return trayStore?.status() ?? { supported: false, closeToTray: false }
 })
-ipcMain.handle(channels.localAccount, event => Boolean(localAccount && sessionFor(event).origin === cloudOrigin))
-ipcMain.handle(channels.connect, async (event, token: unknown) => {
-  const { business, admin, view, dialogues } = windowSession(event)
-  dialogues.discard()
+ipcMain.handle(channels.saveTraySettings, (event, enabled: unknown) => {
+  windowSession(event)
+  if (typeof enabled !== 'boolean') throw new Error('托盘设置无效。')
+  return saveTraySettings(enabled)
+})
+ipcMain.handle(channels.networkSettings, event => {
+  windowSession(event)
+  return networkSettingsStore().current()
+})
+ipcMain.handle(channels.saveNetworkSettings, (event, input: unknown) => {
+  windowSession(event)
+  const store = networkSettingsStore()
+  const previous = store.current()
+  const result = store.save(input)
+  if (!result.ok) return result
+
+  const next = result.value
+  if (next.mode === previous.mode && next.sshUrl === previous.sshUrl &&
+      next.domainUrl === previous.domainUrl && next.corrupted === previous.corrupted) return result
+
+  applyNetworkSnapshot(next)
+  return result
+})
+async function connectWindowAccount(
+  event: IpcMainInvokeEvent,
+  rawToken: unknown,
+  expectedOrigin: unknown,
+  expectedRouteKey?: unknown,
+): Promise<{ result: Result<Identity>; scope: string | null }> {
+  const entry = windowSession(event)
+  const { business, admin, view } = entry
+  entry.dialogues.discard()
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin || !scope ||
+      typeof expectedRouteKey !== 'string' || expectedRouteKey !== routeKey) {
+    return { result: { ok: false, error: business.origin && scope ? 'conflict' : 'unconfigured' }, scope: null }
+  }
+  entry.authenticatedScope = null
   view.clear()
   admin.disconnect()
   const id = event.sender.id
   stopTransfers(id)
-  const local = token === null && localAccount && business.origin === cloudOrigin
-  const result = await business.connect(local ? localAccount : token, local ? 'user' : 'account')
-  if (result.ok && business.account === result.value.subject && !event.sender.isDestroyed()) {
+  const connection = business.connect(rawToken, 'account')
+  const expectedGen = business.generation
+  const result = await connection
+  if (result.ok) {
+    if (business.generation !== expectedGen || business.account !== result.value.subject ||
+        event.sender.isDestroyed() || networkRouteKey(networkSettingsStore().current()) !== routeKey) {
+      business.disconnect()
+      return { result: { ok: false, error: 'disconnected' }, scope: null }
+    }
+    entry.authenticatedScope = scope
     const command = earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged)
-    if (command) {
+    if (command && scope) {
       try {
         transfers.set(id, new CloudSync(join(app.getPath('userData'), 'cloud-sync'), business,
-          recordingStore(event), cloudHelper(command), (settings, notice) => {
+          recordingStore(event), cloudHelper(command), scope, join(app.getPath('userData'), 'earlink'), (settings, notice) => {
             if (!event.sender.isDestroyed()) event.sender.send('uploads:changed', settings, notice)
           }, cloudConfig.dialogueTransport === 'earlink'))
       } catch { failedQueues.add(id) }
     }
   }
+  return { result, scope }
+}
+
+ipcMain.handle(channels.connect, async (event, token: unknown, expectedOrigin: unknown, remember: unknown, expectedRouteKey: unknown) => {
+  const business = sessionFor(event)
+  const connection = connectWindowAccount(event, token, expectedOrigin, expectedRouteKey)
+  const generation = business.generation
+  const { result, scope } = await connection
+  if (result.ok && typeof token === 'string' && business.generation === generation && scope) {
+    if (remember === true) savedSessionsStore().save(scope, token.trim())
+    else if (remember === false) {
+      try { savedSessionsStore().forget(scope, false) } catch { /* keep the active manual session */ }
+    }
+  }
   return result
+})
+ipcMain.handle(channels.savedSession, event => {
+  windowSession(event)
+  return savedSessionsStore().status(cloudScopeKey(networkSettingsStore().current()))
+})
+ipcMain.handle(channels.resumeSession, async (event, expectedOrigin: unknown, expectedRouteKey: unknown) => {
+  const business = sessionFor(event)
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !business.origin || business.origin !== expectedOrigin || !scope ||
+      typeof expectedRouteKey !== 'string' || expectedRouteKey !== routeKey) {
+    return { ok: false, error: business.origin && scope ? 'conflict' : 'unconfigured' }
+  }
+  const store = savedSessionsStore()
+  const savedToken = store.load(scope)
+  if (!savedToken) return { ok: false, error: 'unauthorized' }
+  const { result } = await connectWindowAccount(event, savedToken, expectedOrigin, routeKey)
+  if (!result.ok && ['unauthorized', 'forbidden', 'invalid_token'].includes(result.error) && store.load(scope) === savedToken) {
+    try { store.forget(scope) } catch { /* report the original login failure */ }
+  }
+  return result
+})
+
+ipcMain.handle(channels.bootstrapControls, event => {
+  const entry = windowSession(event)
+  const api = entry.business
+  const generation = api.generation
+  const scope = entry.authenticatedScope
+  const account = api.account
+  if (!account || !scope || readyAccounts.get(api) !== generation) return { bootstrapped: false, enabled: [] }
+  const key = JSON.stringify([event.sender.id, generation, scope, account])
+  const active = bootstraps.get(key)
+  if (active) return active
+
+  bootstrapMarkers ??= new BootstrapMarkerStore(join(app.getPath('userData'), 'cloud-bootstrap.json'))
+  const request = bootstrapAccountControls({
+    account,
+    controls: s => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.controls(s) : Promise.resolve({ ok: false, error: 'disconnected' }),
+    control: (s, id) => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.control(s, id) : Promise.resolve({ ok: false, error: 'disconnected' }),
+    // Never continue writing with a different session or unready runtime after an awaited request.
+    saveControl: (s, id, change) => api.generation === generation && readyAccounts.get(api) === generation
+      ? api.saveControl(s, id, change) : Promise.resolve({ ok: false, error: 'disconnected' }),
+  }, bootstrapMarkers, scope).finally(() => bootstraps.delete(key))
+  bootstraps.set(key, request)
+  return request
 })
 ipcMain.handle('cloud:originals', (event, filter, before) => sessionFor(event).originals(filter, before))
 ipcMain.handle('cloud:original', (event, id) => sessionFor(event).original(id))
@@ -305,14 +493,34 @@ ipcMain.handle('cloud:delete', (event, id) => sessionFor(event).deleteOriginal(i
   })
   return choice.response === 1
 }))
-ipcMain.handle(channels.runtime, (event, initialize: unknown) => sessionFor(event).runtime(initialize === true))
+ipcMain.handle(channels.runtime, async (event, initialize: unknown) => {
+  const api = sessionFor(event)
+  const generation = api.generation
+  const result = await api.runtime(initialize === true)
+  if (api.generation === generation) {
+    if (result.ok && result.value === 'ready') readyAccounts.set(api, generation)
+    else readyAccounts.delete(api)
+  }
+  return result
+})
+ipcMain.handle(channels.accountModel, event => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.accountModel() : { ok: false, error: 'disconnected' }
+})
+ipcMain.handle(channels.saveAccountModel, (event, change: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.saveAccountModel(change) : { ok: false, error: 'disconnected' }
+})
 ipcMain.handle(channels.disconnect, event => {
-  const { business, admin, view, dialogues } = windowSession(event)
-  dialogues.discard()
+  const entry = windowSession(event)
+  const scopeToForget = entry.authenticatedScope
+  entry.authenticatedScope = null
+  entry.dialogues.discard()
   stopTransfers(event.sender.id)
-  view.clear()
-  business.disconnect()
-  admin.disconnect()
+  entry.view.clear()
+  entry.business.disconnect()
+  entry.admin.disconnect()
+  try { savedSessionsStore().forget(scopeToForget) } catch { /* in-memory session is already cleared */ }
 })
 ipcMain.handle(channels.application, (event, app, cursor, range) => sessionFor(event).application(app, cursor, range))
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
@@ -324,12 +532,40 @@ ipcMain.handle(channels.readAutomaticNote, (event, receipt: unknown, expectedArt
 ipcMain.handle(channels.noteCitation, (event, artifact: unknown, version: unknown, index: unknown, receipt: unknown) =>
   sessionFor(event).noteCitation(artifact, version, index, receipt))
 ipcMain.handle(channels.requestRecordingNote, (event, id: unknown) => sessionFor(event).requestRecordingNote(id))
+ipcMain.handle(channels.extractDayActivity, (event, day: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.extractDayActivity(day) : { ok: false, error: 'disconnected' }
+})
+ipcMain.handle(channels.activityExtractionStatus, (event, feedbackId: unknown, day: unknown) => {
+  const api = sessionFor(event)
+  return readyAccounts.get(api) === api.generation ? api.activityExtractionStatus(feedbackId, day) : { ok: false, error: 'disconnected' }
+})
 ipcMain.handle(channels.transcript, (event, id: unknown) => sessionFor(event).transcript(id))
 
+ipcMain.handle(updaterChannels.status, event => updatesFor(event).status())
+ipcMain.handle(updaterChannels.setChannel, (event, channel: unknown) => updatesFor(event).setChannel(channel))
+ipcMain.handle(updaterChannels.check, event => updatesFor(event).check())
+ipcMain.handle(updaterChannels.download, (event, expectedVersion: unknown, expectedChannel: unknown) =>
+  updatesFor(event).download(expectedVersion, expectedChannel))
+ipcMain.handle(updaterChannels.install, (event, expectedVersion: unknown, expectedChannel: unknown) =>
+  updatesFor(event).install(expectedVersion, expectedChannel))
+
 ipcMain.handle(moduleChannels.views, event => sessionFor(event).views())
-ipcMain.handle(moduleChannels.adminConnect, (event, token: unknown) => {
+ipcMain.handle(moduleChannels.adminConnect, async (event, token: unknown, expectedOrigin: unknown) => {
   const { admin } = windowSession(event)
-  return admin.connect(token, 'admin')
+  const snapshot = networkSettingsStore().current()
+  const routeKey = networkRouteKey(snapshot)
+  const scope = cloudScopeKey(snapshot)
+  if (typeof expectedOrigin !== 'string' || !admin.origin || admin.origin !== expectedOrigin || !scope) {
+    return { ok: false, error: admin.origin && scope ? 'conflict' : 'unconfigured' }
+  }
+  const expectedGen = admin.generation
+  const result = await admin.connect(token, 'admin')
+  if (result.ok && (admin.generation !== expectedGen || networkRouteKey(networkSettingsStore().current()) !== routeKey)) {
+    admin.disconnect()
+    return { ok: false, error: 'disconnected' }
+  }
+  return result
 })
 ipcMain.handle(moduleChannels.adminDisconnect, event => {
   const { admin } = windowSession(event)
@@ -393,15 +629,85 @@ ipcMain.handle(recordingChannels.cloudStatus, event => {
   if (failedQueues.has(event.sender.id)) return { unreadable: true, paired: false, pairing: false, revoked: false, tasks: [] }
   return transfers.get(event.sender.id)?.status() ?? null
 })
-ipcMain.handle(recordingChannels.cloudPair, event => transferFor(event).pair())
+ipcMain.handle(recordingChannels.cloudCopyId, event => {
+  sessionFor(event)
+  const id = transfers.get(event.sender.id)?.currentEndpointId()
+  if (!id || !/^[0-9a-f]{64}$/.test(id)) return false
+  clipboard.writeText(id)
+  return true
+})
+ipcMain.handle(recordingChannels.cloudPair, event => {
+  const transfer = transferFor(event)
+  assertNotInstallingUpdate()
+  return transfer.pair()
+})
 ipcMain.handle(recordingChannels.cloudSend, (event, id: unknown) => {
   if (typeof id !== 'string') throw new Error('录音编号无效。')
+  assertNotInstallingUpdate()
   return transferFor(event).enqueue(id)
+})
+async function checkDeletableTransfer(event: IpcMainInvokeEvent, id: string): Promise<void> {
+  const cloudRoot = join(app.getPath('userData'), 'cloud-sync')
+  for (;;) {
+    windowSession(event)
+    assertNotInstallingUpdate()
+    if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端传输队列，暂时不能删除或替换录音。')
+    const transfer = transfers.get(event.sender.id)
+    if (transfer) {
+      await transfer.waitReady()
+      if (transfer !== transfers.get(event.sender.id)) continue
+      if (transfer.isTaskActive(id)) throw new Error('这段录音正在等待或执行云端传输，暂时不能删除。')
+    }
+    if (hasPersistedPendingCapture(cloudRoot, id, transfer?.profileDirectory())) {
+      throw new Error('这段录音在未登录或其它账号的离线队列中仍有待传任务，暂时不能删除。')
+    }
+    return
+  }
+}
+ipcMain.handle(recordingChannels.deleteLocal, async (event, id: unknown) => {
+  if (typeof id !== 'string') throw new Error('录音编号无效。')
+  await checkDeletableTransfer(event, id)
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (!window) return false
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning', buttons: ['取消', '删除本机录音'], defaultId: 0, cancelId: 0,
+    message: '删除这条本机录音？', detail: '本机音频文件将被永久删除；已上传到云端的原件与转写记录不会受影响。',
+  })
+  if (response !== 1) return false
+  await checkDeletableTransfer(event, id)
+  assertNotInstallingUpdate()
+  const transfer = transfers.get(event.sender.id)
+  if (transfer?.isTaskActive(id)) throw new Error('这段录音正在等待或执行云端传输，暂时不能删除。')
+  const deleted = await recordingStore(event).deleteRecording(id)
+  if (deleted && transfers.get(event.sender.id) === transfer) transfer?.forgetTask(id)
+  return deleted
+})
+ipcMain.handle(recordingChannels.cloudResend, async (event, id: unknown) => {
+  if (typeof id !== 'string') throw new Error('录音编号无效。')
+  await checkDeletableTransfer(event, id)
+  const transfer = transferFor(event)
+  await transfer.waitReady()
+  assertNotInstallingUpdate()
+  const status = transfer.status()
+  if (transferFor(event) !== transfer || !status.paired || status.pairing) throw new Error('请先配对这台电脑。')
+  if (transfer.isTaskActive(id)) throw new Error('这段录音已在传输队列中。')
+  const staged = await recordingStore(event).stageReplacementCapture(id)
+  try {
+    assertNotInstallingUpdate()
+    if (transferFor(event) !== transfer) throw new Error('登录状态已变化，请重新后再试。')
+    await transfer.enqueue(staged.nextId)
+  } catch (error) {
+    await staged.rollback()
+    throw error
+  }
+  await staged.commit()
+  if (transfers.get(event.sender.id) === transfer) transfer.forgetTask(id)
 })
 ipcMain.handle(recordingChannels.list, event => recordingStore(event).list())
 let selectingRecording = false
 ipcMain.handle(recordingChannels.importM4a, async event => {
   const store = recordingStore(event)
+  assertNotInstallingUpdate()
   const window = BrowserWindow.fromWebContents(event.sender)
   if (!window || selectingRecording) return false
   selectingRecording = true
@@ -411,6 +717,7 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
       filters: [{ name: 'M4A', extensions: ['m4a'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1 || window.isDestroyed()) return false
+    assertNotInstallingUpdate()
     await store.importM4a(selected.filePaths[0])
     return true
   } catch (error) {
@@ -419,6 +726,7 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
   } finally { selectingRecording = false }
 })
 ipcMain.handle(recordingChannels.start, event => {
+  assertNotInstallingUpdate()
   const id = event.sender.id
   recordingStore(event).start(id)
   automaticRecordings.delete(id)
@@ -435,9 +743,13 @@ ipcMain.handle(recordingChannels.finish, async (event, complete: unknown) => {
   try { await link.enqueue(recording) }
   catch { link.auto.report('microphone', '已保存到本机，未能加入上传队列。请检查配对后手动重试。', true) }
 })
-ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => {
+ipcMain.handle(recordingChannels.upload, async (event, id: unknown, token: unknown) => {
   const store = recordingStore(event)
+  assertNotInstallingUpdate()
   if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端队列，已暂停上传。')
+  const activeTransfer = transfers.get(event.sender.id)
+  if (activeTransfer) await activeTransfer.waitReady()
+  assertNotInstallingUpdate()
   if (typeof id === 'string' && transfers.get(event.sender.id)?.has(id)) {
     throw new Error('这段录音已加入云端传输队列。')
   }
@@ -465,6 +777,7 @@ ipcMain.handle(meetingChannels.select, async (event, id: unknown, systemAudio: u
 })
 ipcMain.handle(meetingChannels.start, (event, systemAudio: unknown, microphone: unknown) => {
   const store = meetingStore(event)
+  assertNotInstallingUpdate()
   automaticMeetingGrants.delete(event.sender.id)
   return store.start(event.sender.id, systemAudio, microphone)
 })
@@ -568,6 +881,8 @@ ipcMain.handle(earLinkChannels.openRelayAdmin, event => {
   return shell.openExternal(earLinkRelayAdmin)
 })
 ipcMain.handle(earLinkChannels.dismissRelayApproval, event => earLinkFor(event).dismissRelayApproval())
+ipcMain.handle(earLinkChannels.pairGateway, (event, invite: unknown) => earLinkFor(event).pairGateway(invite))
+ipcMain.handle(earLinkChannels.unpairGateway, event => earLinkFor(event).unpairGateway())
 
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
@@ -583,6 +898,7 @@ function openWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: offlinePreview || !tray,
     },
   })
 
@@ -607,42 +923,66 @@ function openWindow(): void {
     resolve(supportsMicrophone(process.platform) && permission === 'media' && 'mediaTypes' in details
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
   })
-  if (!offlinePreview) {
+  if (offlinePreview) {
     const contentsId = contents.id
-    function createSession(origin: string | null) {
-      const view = new ModuleView(window, origin)
-      const admin = new EarSession(origin, fetch, () => {
-        if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
-      })
-      const business = new EarSession(origin, fetch, () => {
-        dialogues.discard()
-        stopTransfers(contentsId)
-        view.clear()
-        admin.disconnect()
-        if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
-      })
-      const dialogues = new DialogueCapture(window, business,
-        cloudConfig.dialogueTransport === 'earlink' ? () => transfers.get(contentsId) : undefined)
-      return { business, admin, view, dialogues }
-    }
-    const session = {
-      ...createSession(cloudOrigin),
-      configure(origin: string) {
-        if (cloudOrigin || session.business.origin) return false
-        clearWindowAccount()
-        Object.assign(session, createSession(origin))
-        return true
-      },
-    }
-    sessions.set(contentsId, session)
-    function clearWindowAccount() {
-      session.dialogues.discard()
+    const view = new ModuleView(window, null)
+    previewViews.set(contentsId, view)
+    window.on('close', () => view.clear())
+    contents.once('destroyed', () => previewViews.delete(contentsId))
+  } else {
+    const contentsId = contents.id
+    const currentSettings = networkSettingsStore().current()
+    const origin = currentSettings.activeOrigin
+    appliedRouteKey ??= networkRouteKey(currentSettings)
+    const view = new ModuleView(window, origin)
+    const admin = new EarSession(origin, fetch, () => {
+      if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
+    })
+    const business = new EarSession(origin, fetch, () => {
+      const entry = sessions.get(contentsId)
+      const expiredScope = entry?.authenticatedScope ?? null
+      if (entry) entry.authenticatedScope = null
       stopTransfers(contentsId)
-      session.business.disconnect()
-      session.admin.disconnect()
-      session.view.clear()
+      view.clear()
+      admin.disconnect()
+      try { savedSessionsStore().forget(expiredScope) }
+      catch { /* still expire the active window session */ }
+      if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
+    })
+    const dialogues = new DialogueCapture(window, business,
+      cloudConfig.dialogueTransport === 'earlink' ? () => transfers.get(contentsId) : undefined)
+    sessions.set(contentsId, { business, admin, view, dialogues, authenticatedScope: null })
+    function clearWindowAccount() {
+      const entry = sessions.get(contentsId)
+      if (entry) entry.authenticatedScope = null
+      dialogues.discard()
+      stopTransfers(contentsId)
+      business.disconnect()
+      admin.disconnect()
+      view.clear()
     }
-    window.on('close', clearWindowAccount)
+    window.on('close', event => {
+      if (!quittingApp && !installingUpdate && tray && trayStore?.closeToTray()) {
+        event.preventDefault()
+        window.hide()
+        return
+      }
+      if (!installingUpdate && hasActiveWork()) {
+        // A tray-initiated quit can target a hidden window. Show it so the dialog is reachable.
+        window.show()
+        const choice = dialog.showMessageBoxSync(window, {
+          type: 'warning', buttons: ['保持后台运行', '仍然退出并中断'], defaultId: 0, cancelId: 0,
+          message: '当前正在录音或传输云端材料', detail: '现在退出将中断正在进行的录音或云端上传。',
+        })
+        if (choice === 0) {
+          event.preventDefault()
+          quittingApp = false
+          if (tray) window.hide()
+          return
+        }
+      }
+      clearWindowAccount()
+    })
     // A new document starts with an empty React session. Revoke the old
     // document's capabilities before it can hand them to the new renderer.
     contents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
@@ -651,7 +991,10 @@ function openWindow(): void {
       void recordings?.finish(contentsId).catch(() => {})
     })
     contents.on('did-start-loading', () => { meetingPrompt?.close(window) })
-    contents.on('did-finish-load', () => { meetingMonitor?.start() })
+    contents.on('did-finish-load', () => {
+      meetingMonitor?.start()
+      void appUpdates?.checkOnStartup().catch(() => {})
+    })
     contents.once('destroyed', () => {
       clearWindowAccount()
       sessions.delete(contentsId)
@@ -686,6 +1029,57 @@ function openWindow(): void {
 void app.whenReady().then(() => {
   nativeTheme.themeSource = 'light'
   if (!offlinePreview) {
+    if (trayPlatform) {
+      try {
+        const image = nativeImage.createFromBuffer(trayIconPng())
+        if (!image.isEmpty()) {
+          tray = new Tray(image)
+          tray.setToolTip('EAR Desktop')
+          tray.on('click', showMainWindow)
+          tray.on('double-click', showMainWindow)
+          tray.on('right-click', refreshTrayMenu)
+        }
+      } catch {
+        tray?.destroy()
+        tray = undefined
+      }
+    }
+    trayStore = new TraySettingsStore(join(app.getPath('userData'), 'tray-settings.json'), Boolean(tray))
+    try { refreshTrayMenu() }
+    catch {
+      tray?.destroy()
+      tray = undefined
+      trayStore = new TraySettingsStore(join(app.getPath('userData'), 'tray-settings.json'), false)
+    }
+    appUpdates = new AppUpdateService({
+      settingsFile: join(app.getPath('userData'), 'updater-settings.json'),
+      currentVersion: app.getVersion(),
+      isPackaged: app.isPackaged,
+      autoCheck: process.env.EAR_DISABLE_STARTUP_UPDATE_CHECK !== '1',
+      canInstall: () => {
+        if (recordings?.isBusy()) return '请等待本机录音、编码或上传完成后再安装更新。'
+        if (meetings?.isBusy()) return '请先结束会议录制再安装更新。'
+        for (const transfer of transfers.values()) {
+          if (transfer.isBusy()) {
+            return '请等待 EarLink 配对或上传完成后再安装更新。'
+          }
+        }
+        return null
+      },
+      onCommitInstall: () => {
+        installingUpdate = true
+        for (const id of [...transfers.keys()]) stopTransfers(id)
+      },
+      onChange: status => {
+        if (status.phase === 'error') installingUpdate = false
+        for (const window of BrowserWindow.getAllWindows()) {
+          const contents = window.webContents
+          if (!contents.isDestroyed() && sessions.has(contents.id)) {
+            contents.send(updaterChannels.changed, status)
+          }
+        }
+      },
+    })
     if (meetingAvailable) {
       meetingPrompt = new MeetingPrompt(respondToMeetingPrompt)
       meetingMonitor = new MeetingMonitor(join(app.getPath('userData'), 'local-captures', 'meeting-settings.json'), probeMeeting,
@@ -708,6 +1102,9 @@ void app.whenReady().then(() => {
     const relay = earLinkRelayArgs(linkRoot)
     earLink = new EarLinkService(linkRoot,
       () => earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged), relay.active, () => {
+        const route = earLink?.cloudGatewayRoute() ?? { origin: null, endpointId: null }
+        const updatedNetwork = networkSettingsStore().setTunnelOrigin(route.origin, route.endpointId)
+        if (updatedNetwork) applyNetworkSnapshot(updatedNetwork)
         for (const window of BrowserWindow.getAllWindows()) {
           const contents = window.webContents
           if (!contents.isDestroyed() && sessions.has(contents.id)) contents.send(earLinkChannels.changed)
@@ -716,18 +1113,16 @@ void app.whenReady().then(() => {
     earLink.start()
   }
   openWindow()
-  app.on('second-instance', () => {
-    const window = BrowserWindow.getAllWindows()[0]
-    if (!window) { openWindow(); return }
-    if (window.isMinimized()) window.restore()
-    window.focus()
-  })
+  app.on('second-instance', showMainWindow)
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 || !offlinePreview && !sessions.size) openWindow()
   })
 })
 
-app.once('before-quit', () => {
+app.on('before-quit', () => { quittingApp = true })
+
+app.once('will-quit', () => {
+  tray?.destroy()
   earLink?.stop()
   meetingMonitor?.stop()
   meetingPrompt?.close()

@@ -422,7 +422,7 @@ test('Electron: selected Codex evidence reaches isolated intake and cloud apps s
         content: [{ type: type === 'user_message' ? 'text' : 'Text', text: 'synthetic ' + type }],
       } },
     })).join('\n'))
-    await stageHiddenApp({ dist, appRoot, origin: null })
+    await stageHiddenApp({ dist, appRoot, origin })
     const app = await launchHiddenApp({ appRoot, profile, env: { ...clientEnv(),
       CODEX_HOME: home, CLAUDE_CONFIG_DIR: claude, EAR_DESKTOP_DIALOGUE_URL: origin, EAR_DESKTOP_DIALOGUE_SUBJECT: 'desktop-fixture',
       EAR_DESKTOP_DIALOGUE_TOKEN: 'synthetic-channel' } })
@@ -438,17 +438,12 @@ test('Electron: selected Codex evidence reaches isolated intake and cloud apps s
       const page = await app.firstWindow()
       page.setDefaultTimeout(6500)
       const button = name => page.getByRole('button', { name, exact: true })
-      const address = page.getByLabel('EAR 服务地址')
-      await address.fill('http://127.0.0.1')
-      await button('下一步').click()
-      await page.getByText(/请输入完整的 HTTPS/).waitFor()
-      assert.equal(await page.evaluate(() => window.ear.configure('https://example.invalid/v1/me')), null)
-      assert.equal(await page.getByLabel('账号令牌').count(), 0)
-      await address.fill(origin)
-      await button('下一步').click()
+      const { connectionOrigin } = await import(moduleUrl)
+      assert.equal(connectionOrigin('http://127.0.0.1'), null)
+      assert.equal(connectionOrigin('https://example.invalid/v1/me'), null)
       await page.getByLabel('账号令牌').fill(syntheticUserToken)
-      assert.equal(await page.evaluate(() => window.ear.address()), origin)
-      assert.equal(await page.evaluate(() => window.ear.configure('https://other.invalid')), null)
+      assert.equal(await page.evaluate(async () => (await window.ear.networkSettings()).activeOrigin), origin)
+      assert.equal(await page.evaluate(() => typeof window.ear.configure), 'undefined')
       await button('使用令牌登录').click()
       await button('分析笔记').waitFor()
       await page.locator('#capture-sources').getByRole('button', { name: /^AI 对话/ }).click()

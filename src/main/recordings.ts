@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import {
-  appendFileSync, mkdirSync, openAsBlob, openSync, closeSync, readFileSync, readdirSync,
+  appendFileSync, constants, mkdirSync, openAsBlob, openSync, closeSync, readFileSync, readdirSync,
   renameSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { createWriteStream } from 'node:fs'
-import { lstat, mkdtemp, open, rename, rmdir, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, open, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { maxImportBytes, readM4a } from './m4a-import.js'
 import { maxSamples, sampleRate, type LocalRecording, type RecordingList } from '../shared/recording.js'
@@ -103,13 +103,25 @@ function wavHeader(bytes: number): Buffer {
 export class Recordings {
   private active: { owner: number; recording: LocalRecording; bytes: number } | null = null
   private readonly uploading = new Set<string>()
+  private readonly editing = new Set<string>()
+  private finishingCount = 0
+  private importingCount = 0
   private readonly encode = recordingEncoder()
+
+  isBusy(): boolean {
+    return this.active !== null || this.finishingCount > 0 || this.importingCount > 0 ||
+      this.uploading.size > 0 || this.editing.size > 0
+  }
+
+  isBusyWith(id: string): boolean {
+    return this.active?.recording.id === id || this.uploading.has(id)
+  }
   readonly available = this.encode !== undefined
   readonly deviceId: string
 
   constructor(
     private readonly root: string,
-    private readonly ingestOrigin: string | null,
+    private ingestOrigin: string | null,
     private readonly request: typeof fetch = fetch,
   ) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -121,6 +133,8 @@ export class Recordings {
     }
     this.deviceId = readFileSync(identity, 'utf8')
   }
+
+  setIngestOrigin(origin: string | null): void { this.ingestOrigin = origin }
 
   private path(id: string, name: string): string { return join(this.root, id, name) }
 
@@ -152,7 +166,96 @@ export class Recordings {
     return { available: this.available, encoderMissing: process.platform === 'win32' && !this.available, uploadConfigured: this.ingestOrigin !== null, deviceId: this.deviceId, items }
   }
 
+  private beginEdit(id: string): void {
+    if (!captureId.test(id)) throw new Error('找不到这段录音。')
+    if (this.isBusyWith(id) || this.finishingCount > 0 || this.editing.has(id)) {
+      throw new Error('这段录音正在录制或上传，暂时不能删除。')
+    }
+    this.editing.add(id)
+  }
+
+  private async removeDirectory(id: string): Promise<boolean> {
+    const dir = join(this.root, id)
+    const trash = join(this.root, '.deleted-' + id + '-' + randomUUID())
+    try {
+      if (!(await lstat(dir)).isDirectory()) throw new Error('本机录音目录无效。')
+      await rename(dir, trash)
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return false
+      throw error
+    }
+    await rm(trash, { recursive: true, force: true })
+    return true
+  }
+
+  async deleteRecording(id: string): Promise<boolean> {
+    this.beginEdit(id)
+    try { return await this.removeDirectory(id) }
+    finally { this.editing.delete(id) }
+  }
+
+  async stageReplacementCapture(id: string): Promise<{
+    nextId: string
+    commit: () => Promise<void>
+    rollback: () => Promise<void>
+  }> {
+    this.beginEdit(id)
+    let handedOff = false
+    try {
+      if (!(await lstat(join(this.root, id))).isDirectory()) throw new Error('本机录音目录无效。')
+      const { recordId: _recordId, ...row } = this.read(id)
+      if (row.state !== 'saved') throw new Error('只能重新发送保存在本机的已完成录音。')
+
+      const source = this.path(id, audioName)
+      const before = await lstat(source).catch(() => null)
+      if (!before?.isFile()) throw new Error(unreadableAudio)
+      const nextId = randomUUID()
+      const staging = await mkdtemp(join(this.root, '.reissue-'))
+      try {
+        const input = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+        try {
+          const stat = await input.stat()
+          if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino) throw new Error(unreadableAudio)
+          await pipeline(input.createReadStream({ autoClose: false }),
+            createWriteStream(join(staging, audioName), { mode: 0o600, flags: 'wx', flush: true }))
+          const after = await input.stat()
+          if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs) throw new Error(unreadableAudio)
+        } finally { await input.close() }
+        await writeFile(join(staging, 'recording.json'), JSON.stringify({ ...row, id: nextId, state: 'saved' }),
+          { mode: 0o600, flag: 'wx', flush: true })
+        await rename(staging, join(this.root, nextId))
+      } catch (error) {
+        await unlink(join(staging, audioName)).catch(() => {})
+        await unlink(join(staging, 'recording.json')).catch(() => {})
+        await rmdir(staging).catch(() => {})
+        throw error
+      }
+      handedOff = true
+      return {
+        nextId,
+        commit: async () => {
+          try { await this.removeDirectory(id).catch(() => {}) }
+          finally { this.editing.delete(id) }
+        },
+        rollback: async () => {
+          try { await this.removeDirectory(nextId).catch(() => {}) }
+          finally { this.editing.delete(id) }
+        },
+      }
+    } finally {
+      if (!handedOff) this.editing.delete(id)
+    }
+  }
+
+  async reissueCaptureId(id: string): Promise<string> {
+    const staged = await this.stageReplacementCapture(id)
+    await staged.commit()
+    return staged.nextId
+  }
+
   async importM4a(source: string): Promise<void> {
+    this.importingCount++
+    try {
     const filename = basename(source)
     if (extname(filename).toLowerCase() !== '.m4a') throw new Error('请选择扩展名为 .m4a 的音频文件。')
     const input = await lstat(source).catch(() => null)
@@ -191,6 +294,9 @@ export class Recordings {
       await rmdir(staging).catch(() => {})
       throw error
     }
+    } finally {
+      this.importingCount--
+    }
   }
 
   start(owner: number): void {
@@ -214,30 +320,36 @@ export class Recordings {
   async finish(owner: number): Promise<string | undefined> {
     const active = this.active
     if (active?.owner !== owner) return
+    this.finishingCount++
     this.active = null
-    const row = active.recording
-    const input = this.path(row.id, 'capture.wav.part')
-    const bytes = statSync(input).size - 44
-    if (bytes < 32 || bytes % 2 !== 0) throw new Error('这段录音没有足够的音频。')
-    const fd = openSync(input, 'r+')
     try {
-      const header = wavHeader(bytes)
-      if (writeSync(fd, header, 0, header.length, 0) !== header.length) throw new Error('无法写入录音文件。')
-    } finally { closeSync(fd) }
+      const row = active.recording
+      const input = this.path(row.id, 'capture.wav.part')
+      const bytes = statSync(input).size - 44
+      if (bytes < 32 || bytes % 2 !== 0) throw new Error('这段录音没有足够的音频。')
+      const fd = openSync(input, 'r+')
+      try {
+        const header = wavHeader(bytes)
+        if (writeSync(fd, header, 0, header.length, 0) !== header.length) throw new Error('无法写入录音文件。')
+      } finally { closeSync(fd) }
 
-    const staging = this.path(row.id, 'encoding.m4a')
-    try {
-      if (!this.encode) throw new Error('Audio encoder unavailable')
-      await this.encode(input, staging)
-    } catch { throw new Error('无法编码 M4A，原始音频仍保存在本机。') }
-    renameSync(staging, this.path(row.id, audioName))
-    this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
-    // Once the M4A and its state exist, a cleanup failure must not report a failed save.
-    try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
-    return row.id
+      const staging = this.path(row.id, 'encoding.m4a')
+      try {
+        if (!this.encode) throw new Error('Audio encoder unavailable')
+        await this.encode(input, staging)
+      } catch { throw new Error('无法编码 M4A，原始音频仍保存在本机。') }
+      renameSync(staging, this.path(row.id, audioName))
+      this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
+      // Once the M4A and its state exist, a cleanup failure must not report a failed save.
+      try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
+      return row.id
+    } finally {
+      this.finishingCount--
+    }
   }
 
   cloudSource(id: string) {
+    if (this.editing.has(id)) throw new Error('这段录音正在更改，请稍后重试。')
     if (this.uploading.has(id)) throw new Error('这段录音正在上传。')
     const row = this.read(id)
     if (row.state !== 'saved') throw new Error('只能发送已保存在本机的录音。')
@@ -249,6 +361,7 @@ export class Recordings {
     if (typeof id !== 'string' || typeof token !== 'string' || !/^[!-~]{1,1024}$/.test(token.trim())) {
       throw new Error('请输入有效的上传令牌。')
     }
+    if (this.editing.has(id)) throw new Error('这段录音正在更改，请稍后重试。')
     const row = this.read(id)
     if (row.state === 'uploaded') return
     if (this.uploading.has(id)) throw new Error('正在上传这段录音，请稍候。')

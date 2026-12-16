@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { statSync } from 'node:fs'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { win32 } from 'node:path'
 import { promisify } from 'node:util'
 import { sampleRate } from '../shared/recording.js'
 
@@ -10,15 +10,39 @@ export function supportsMicrophone(platform: NodeJS.Platform): boolean {
   return platform === 'darwin' || platform === 'win32'
 }
 
-export function windowsEncoder(): string | undefined {
-  const configured = process.env.EAR_DESKTOP_FFMPEG_PATH?.trim()
-  const appEncoder = join(import.meta.dirname, '../../tools/ffmpeg/ffmpeg.exe')
-  const candidates = configured ? [configured] : [appEncoder, ...(process.env.PATH ?? '').split(delimiter)
-    .map(directory => directory.trim().replace(/^"|"$/g, ''))
-    .filter(isAbsolute)
-    .map(directory => join(directory, 'ffmpeg.exe'))]
+export function isWindowsQualifiedPath(value: string): boolean {
+  if (/^[\\/]{2}[.?][\\/]/.test(value)) return false
+  return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\/?*<>|.\s][^\\/?*<>|]*\\[^\\/?*<>|\s]+(?:\\|$)/.test(value)
+}
 
-  return candidates.find(file => isAbsolute(file) && statSync(file, { throwIfNoEntry: false })?.isFile())
+function isFile(file: string): boolean {
+  try {
+    return statSync(file, { throwIfNoEntry: false })?.isFile() === true
+  } catch {
+    return false
+  }
+}
+
+export function resolveWindowsEncoder(options?: { env?: NodeJS.ProcessEnv; resourcesPath?: string | null }): string | undefined {
+  const env = options?.env ?? process.env
+  const configured = env.EAR_DESKTOP_FFMPEG_PATH?.trim()
+  if (configured) return isWindowsQualifiedPath(configured) && isFile(configured) ? configured : undefined
+
+  const resources = options?.resourcesPath
+  if (resources && isWindowsQualifiedPath(resources)) {
+    const bundled = win32.join(resources, 'ffmpeg', 'ffmpeg.exe')
+    if (isFile(bundled)) return bundled
+  }
+
+  return (env.PATH ?? '').split(win32.delimiter)
+    .map(directory => directory.trim().replace(/^"|"$/g, ''))
+    .filter(isWindowsQualifiedPath)
+    .map(directory => win32.join(directory, 'ffmpeg.exe'))
+    .find(isFile)
+}
+
+export function windowsEncoder(): string | undefined {
+  return resolveWindowsEncoder({ env: process.env, resourcesPath: process.versions.electron ? process.resourcesPath : null })
 }
 
 export function recordingEncoder() {
