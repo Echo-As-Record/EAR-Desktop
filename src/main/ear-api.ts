@@ -3,7 +3,7 @@ import { probeMcp } from './mcp.js'
 import { open, unlink } from 'node:fs/promises'
 import type { Change, Original, OriginalFilter, OriginalPage, Part, Scope } from '../shared/cloud.js'
 import * as contract from './cloud-contract.js'
-import type { AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
+import type { ApplicationPage, AutomaticNoteDetail, CoverageTrack, DayRange, EarPage, EarRecord, Failure, Identity, RuntimeState, RecordKind, Result, WeekCoverage } from '../shared/ear.js'
 import type { CloudModule, ModuleRevision, ModuleSettings } from '../shared/modules.js'
 import { cloudModules, frontendPath, moduleId, ModuleResponseError, moduleRevisions, moduleSettings, revisionNumber, settingValues } from './module-api.js'
 
@@ -405,6 +405,131 @@ export class EarSession {
   }
 
 
+  private async dialogueRules(active: Active, signal: AbortSignal) {
+    const drafts = new Set<string>()
+    const hidden = new Set<string>()
+    const analyses = new Set<string>()
+    const cursors = new Set<string>()
+    const query = new URLSearchParams({ limit: '20' })
+    for (;;) {
+      const page = object(await this.get(active, '/v1/records/rule?' + query, signal))
+      if (!Array.isArray(page.items)) throw new EarError('invalid_response')
+      for (const raw of page.items) {
+        const rule = object(raw)
+        const scope = optionalObject(rule.payload)?.scope
+        if (typeof rule.id === 'string' && (scope === '桌面 AI 对话摘记' || scope === '桌面 AI 对话分析')) {
+          hidden.add(rule.id)
+          if (scope === '桌面 AI 对话摘记') drafts.add(rule.id)
+        } else if (typeof rule.id === 'string' && scope === '桌面 AI 对话分析（分段版）') {
+          analyses.add(rule.id)
+        }
+      }
+      const next = page.next_cursor
+      if (next === null) break
+      if (typeof next !== 'string' || !next || cursors.has(next) || cursors.size >= 100) {
+        throw new EarError('invalid_response')
+      }
+      cursors.add(next)
+      query.set('cursor', next)
+    }
+    return { hidden, analyses, drafts }
+  }
+
+  // The archive receipt is not an analysis receipt. Require a published artifact covering
+  // the user turn in the account's dialogue rule, never infer success from elapsed time.
+  async dialogueStage(at: string) {
+    const t = Date.parse(at)
+    if (!Number.isFinite(t)) return 'unknown'
+    const result = await this.authorized(async (active, signal) => {
+      const second = Math.floor(t / 1000) * 1000
+      const iso = (ms: number) => new Date(ms).toISOString().replace('.000Z', 'Z')
+      const query = new URLSearchParams({ limit: '20', start: iso(second), end: iso(second + 1000) })
+      const { drafts, analyses } = await this.dialogueRules(active, signal)
+      let found = false
+      for (let i = 0; i < 10; i++) {
+        const page = object(await this.get(active, '/v1/records/artifact?' + query, signal))
+        if (!Array.isArray(page.items)) throw new EarError('invalid_response')
+        for (const raw of page.items) {
+          const row = object(raw)
+          const p = object(row.payload)
+          if (row.status !== 'active' || row.writer !== 'extraction' || typeof p.rule_id !== 'string' ||
+            !Array.isArray(p.source_evidence_ids) || !p.source_evidence_ids.length ||
+            typeof p.body_md !== 'string' || !p.body_md.trim() ||
+            !(Date.parse(String(row.event_start)) <= t && Date.parse(String(row.event_end)) > t)) continue
+          if (analyses.has(p.rule_id)) return 'complete'
+          if (drafts.has(p.rule_id)) found = true
+        }
+        if (!page.next_cursor) break
+        query.set('cursor', String(page.next_cursor))
+      }
+      return found ? 'analyzing' : 'waiting'
+    })
+    return result.ok ? result.value : 'unknown'
+  }
+
+  // Resolve rule IDs per account. Never classify recordings by the wording of a note.
+  private async visibleNotes(active: Active, signal: AbortSignal, items: unknown[]) {
+    const hasSources = (payload: Record<string, unknown>) =>
+      typeof payload.rule_id === 'string' && Array.isArray(payload.source_evidence_ids) && payload.source_evidence_ids.length > 0
+    if (!items.some(x => hasSources(object(object(x).payload)))) return items
+    const { hidden, analyses } = await this.dialogueRules(active, signal)
+    return items.flatMap(raw => {
+      const row = object(raw)
+      const payload = object(row.payload)
+      const rule = payload.rule_id
+      if (!hasSources(payload) || typeof rule !== 'string') return [raw]
+      if (hidden.has(rule)) return []
+      if (!analyses.has(rule) || typeof payload.body_md !== 'string') return [raw]
+      const text = payload.body_md.split('\n\n').map(part =>
+        part.length > 120 ? part.split(/(?<=[。！？])\s*/u).filter(Boolean).join('\n\n') : part
+      ).join('\n\n')
+      return [{ ...row, payload: { ...payload, body_md: text } }]
+    })
+  }
+
+  async application(app: unknown, cursor: unknown, range?: DayRange): Promise<Result<ApplicationPage>> {
+    const kind = app === 'todo' ? 'action_suggestion' : app === 'weekly_report' ? 'artifact'
+      : app === 'person_memory' ? 'person' : null
+    const invalid = { ok: false, error: 'invalid_input' } as const
+    if (!kind || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 8192))) return invalid
+    const query = new URLSearchParams({ limit: '20' })
+    if (cursor) query.set('cursor', cursor)
+    if (kind === 'artifact') {
+      if (!range || !utcSecond(range.start) || !utcSecond(range.end)) return invalid
+      const span = Date.parse(range.end) - Date.parse(range.start)
+      if (!(span > 0 && span <= 170 * 3600000)) return invalid
+      query.set('start', range.start)
+      query.set('end', range.end)
+    }
+    return this.authorized(async (active, signal) => {
+      const page = object(await this.get(active, '/v1/records/' + kind + '?' + query,
+        signal, undefined, 'GET', 200, 2 * 1024 * 1024))
+      const nextCursor = page.next_cursor
+      if (!Array.isArray(page.items) || page.items.length > 20 || (nextCursor !== null &&
+          (typeof nextCursor !== 'string' || !nextCursor || nextCursor.length > 8192 || cursor === nextCursor))) {
+        throw new EarError('invalid_response')
+      }
+      const visible = kind === 'artifact' ? await this.visibleNotes(active, signal, page.items) : page.items
+      const items = visible.flatMap(value => {
+        const item = object(value)
+        const id = item.id
+        if (item.data_type !== kind || typeof id !== 'string' || !idPattern.test(id)) throw new EarError('invalid_response')
+        if (item.status !== 'active') return []
+        const payload = object(item.payload)
+        if (kind === 'action_suggestion' && payload.state !== 'pending') return []
+        const action = kind === 'action_suggestion' ? object(payload.action) : null
+        const title = action ? action.title : kind === 'person' ? payload.name : payload.body_md
+        if (typeof title !== 'string' || !title.trim()) return []
+        const detail = action ? (typeof action.notes === 'string' ? action.notes : '')
+          : kind === 'person' ? '关联参考 ' + (Array.isArray(payload.references) ? payload.references.length : 0) + ' 条'
+          : '来源证据 ' + (Array.isArray(payload.evidence_ids) ? payload.evidence_ids.length : 0) + ' 条'
+        const at = time((action ? action.due_at ?? action.start : item.event_start) ?? null)
+        return [{ id, title, detail, at }]
+      })
+      return { items, nextCursor }
+    })
+  }
+
   async records(kind: unknown, cursor: unknown, day: unknown): Promise<Result<EarPage>> {
     if ((kind !== 'transcript_segment' && kind !== 'artifact') || !dayRange(day)
       || (cursor !== null && (typeof cursor !== 'string' || cursor.length > 8192))) {
@@ -418,7 +543,8 @@ export class EarSession {
         || (page.next_cursor !== null && (typeof page.next_cursor !== 'string'
           || !page.next_cursor || page.next_cursor === cursor))) throw new EarError('invalid_response')
       if (page.items.length > 20) throw new EarError('invalid_response')
-      const items = page.items.map(item => record(item, kind))
+      const visible = kind === 'artifact' ? await this.visibleNotes(active, signal, page.items) : page.items
+      const items = visible.map(item => record(item, kind))
       if (kind === 'transcript_segment') await this.speakers(active, signal, items, page.items)
       return { items, nextCursor: page.next_cursor }
     })

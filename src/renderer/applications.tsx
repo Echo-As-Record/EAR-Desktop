@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { CloudModule, ModuleCategory, ViewBounds } from '../shared/modules.js'
 import type { Failure, Result } from '../shared/ear.js'
 import type { AppId } from './app-organization.js'
-import { previewApps } from '../shared/preview-apps.js'
+import { builtInApps, type BuiltInApp } from '../shared/preview-apps.js'
 import { Icon } from './icon.js'
 
 export const categoryLabels: Record<ModuleCategory, string> = {
@@ -26,7 +26,7 @@ export const categoryIcons: Record<ModuleCategory, string> = {
 }
 
 export const moduleIcon = (item: CloudModule): string =>
-  previewApps.find(app => item.id === app.id)?.icon ?? categoryIcons[item.category]
+  builtInApps.find(app => item.id === app.id)?.icon ?? categoryIcons[item.category]
 
 export function ModuleIcon({ icon, color }: { icon: string; color?: string }) {
   return <span className="module-icon" data-color={color ?? 'blue'}><Icon name={icon} /></span>
@@ -51,18 +51,17 @@ export async function moduleRequest<T>(request: Promise<Result<T>>): Promise<Res
   try { return await request } catch { return { ok: false, error: 'connection' } }
 }
 
-export function Applications({ modules, catalog, preview, pinned, onOrganize, onModule, onRefresh, onSettings }: {
-  modules: CloudModule[]
+export function Applications({ apps, builtIns, catalog, offline, pinned, onOrganize, onModule, onRefresh, onSettings }: {
+  apps: CloudModule[]
+  builtIns: readonly BuiltInApp[]
   catalog: Result<CloudModule[]> | null
-  preview: boolean
+  offline: boolean
   pinned: AppId[]
   onOrganize: (id: AppId) => void
   onModule: (id: string) => void
   onRefresh: () => void
   onSettings: () => void
 }) {
-  const apps = modules.filter(item => item.category === 'application' && item.frontend && item.enabled !== false)
-
   function organize(id: AppId, name: string) {
     return <button type="button" className="app-card-organize" title={`整理 ${name}`} aria-label={`整理 ${name}`}
       onClick={() => onOrganize(id)}><Icon name={pinned.includes(id) ? 'pinned' : 'ellipsis'} /></button>
@@ -71,14 +70,14 @@ export function Applications({ modules, catalog, preview, pinned, onOrganize, on
   return <div className="applications-page">
     <header className="applications-header">
       <div><h1>应用工作台</h1><p>从活动、产物和动作建议继续工作。</p></div>
-      <button type="button" onClick={onSettings}><Icon name="settings-gear" />模块设置</button>
+      {!offline && <div className="module-actions">
+        <button type="button" onClick={onRefresh} disabled={catalog === null}><Icon name="refresh" />刷新目录</button>
+        <button type="button" onClick={onSettings}><Icon name="settings-gear" />模块设置</button>
+      </div>}
     </header>
-    {!preview && <section aria-labelledby="connected-apps">
+    {!offline && (apps.length > 0 || !builtIns.length) && <section aria-labelledby="connected-apps">
       <div className="applications-section-heading">
         <h2 id="connected-apps">已接入应用</h2>
-        <button type="button" onClick={onRefresh} disabled={catalog === null}>
-          <Icon name="refresh" />刷新目录
-        </button>
       </div>
       {apps.length > 0 && <div className="application-cards">
         {apps.map(item => <div className="application-card-wrapper" key={item.id}>
@@ -90,19 +89,19 @@ export function Applications({ modules, catalog, preview, pinned, onOrganize, on
           {organize(`module:${item.id}`, item.frontend?.label ?? item.name)}
         </div>)}
       </div>}
-      {!apps.length && <div className="applications-empty" role="status">
+      {!apps.length && !builtIns.length && <div className="applications-empty" role="status">
         <ModuleIcon icon="plug" />
         <div><strong>{catalog === null ? '正在读取应用目录…' : '暂无可打开的云端应用'}</strong>
           <p>{catalog && !catalog.ok ? catalogMessage(catalog.error)
               : catalog ? '当前服务未发布可打开的应用视图。' : '正在查询 EAR 云端。'}</p></div>
       </div>}
     </section>}
-    {preview && <section aria-labelledby="sample-apps">
+    {builtIns.length > 0 && <section aria-labelledby="sample-apps">
       <div className="applications-section-heading">
-        <h2 id="sample-apps">应用</h2><span>合成数据</span>
+        <h2 id="sample-apps">内置应用</h2>
       </div>
       <div className="application-cards">
-        {previewApps.map(item => <div className="application-card-wrapper" key={item.id}>
+        {builtIns.map(item => <div className="application-card-wrapper" key={item.id}>
           <button type="button" className="application-card sample-card" onClick={() => onModule(item.id)}>
             <span className="application-card-top"><ModuleIcon icon={item.icon} color={item.color} /></span>
             <span className="application-card-copy"><strong>{item.name}</strong><small>{item.description}</small></span>
@@ -115,10 +114,9 @@ export function Applications({ modules, catalog, preview, pinned, onOrganize, on
   </div>
 }
 
-export function HostedModule({ item, covered, preview = false, onBack }: {
+export function HostedModule({ item, covered, onBack }: {
   item: CloudModule
   covered: boolean
-  preview?: boolean
   onBack: () => void
 }) {
   const target = useRef<HTMLDivElement>(null)
@@ -168,7 +166,6 @@ export function HostedModule({ item, covered, preview = false, onBack }: {
     <header className="hosted-module-bar">
       <button type="button" aria-label="返回应用工作台" onClick={onBack}><Icon name="arrow-left" /></button>
       <h1>{item.frontend?.label ?? item.name}</h1>
-      <span>{preview ? '合成数据' : 'EAR 云端页面'}</span>
     </header>
     <div className="hosted-module-target" ref={target}>
       {state === 'loading' && <p role="status">正在打开应用…</p>}

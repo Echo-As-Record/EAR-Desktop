@@ -1,11 +1,10 @@
-export const previewApps = [
+export const builtInApps = [
   { id: 'todo', view: 'todo', name: '待办', icon: 'checklist', color: 'blue',
-    source: '动作建议', description: '查看有截止时间和来源笔记的提醒待办。', assets: ['todo.js'] },
+    source: '动作建议', description: '查看待处理的动作建议和截止时间。' },
   { id: 'weekly_report', view: 'weekly-report', name: '周报', icon: 'notebook', color: 'violet',
-    source: '活动 · 产物', description: '按周回看活动和关联笔记。', assets: ['weekly-report.js'] },
+    source: '笔记', description: '按周回顾笔记和来源证据数量。' },
   { id: 'person_memory', view: 'person-memory', name: '人物记忆', icon: 'organization', color: 'teal',
-    source: '时序记录 · 活动', description: '回顾人物的活动、表达和发言证据。',
-    assets: ['person-memory.js', 'person-memory.css'] },
+    source: '人物', description: '查看已记录的人物和关联参考数量。' },
 ] as const
 
-export type PreviewApp = typeof previewApps[number]
+export type BuiltInApp = typeof builtInApps[number]

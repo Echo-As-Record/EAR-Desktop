@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { X509Certificate } from 'node:crypto'
 import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, nativeTheme, powerMonitor, screen, shell, systemPreferences, type DesktopCapturerSource, type IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -7,6 +8,7 @@ import { earLinkChannels } from '../shared/earlink.js'
 import { desktopActivityChannels } from '../shared/desktop-activity.js'
 import { confirmedMeetingCaptureEvent, meetingChannels, type MeetingPromptChoice } from '../shared/meeting.js'
 import { moduleChannels } from '../shared/modules.js'
+import { uploadLabels, type UploadSource } from '../shared/auto-upload.js'
 import { recordingChannels } from '../shared/recording.js'
 import { DesktopActivity } from './desktop-activity.js'
 import { Meetings } from './meetings.js'
@@ -20,7 +22,18 @@ import { supportsMicrophone } from './recording-encoder.js'
 import { EarSession, connectionOrigin } from './ear-api.js'
 import { EarLinkService, earLinkCommand, earLinkRelayAdmin, relaySettingsArgs } from './earlink.js'
 import { ModuleView } from './module-view.js'
-import { previewApps } from '../shared/preview-apps.js'
+import { DialogueCapture } from './dialogue-capture.js'
+import { builtInApps } from '../shared/preview-apps.js'
+
+// The former Windows remote launcher used a separate user-data directory.
+// Use the same instance lock as a normal launch when sharing the EarLink journal.
+if (process.platform === 'win32' && process.env.LOCALAPPDATA && process.env.APPDATA) {
+  const legacy = join(process.env.LOCALAPPDATA, 'EAR-Desktop-Remote', 'profile')
+  if (join(app.getPath('userData')).toLowerCase() === legacy.toLowerCase()) {
+    const normal = join(process.env.APPDATA, 'ear-desktop')
+    if (existsSync(normal)) app.setPath('userData', normal)
+  }
+}
 
 // Keep one writer for recording metadata and upload attempts per profile.
 if (!app.requestSingleInstanceLock()) app.exit(0)
@@ -28,19 +41,19 @@ if (!app.requestSingleInstanceLock()) app.exit(0)
 const renderer = join(import.meta.dirname, '../renderer/index.html')
 const rendererUrl = pathToFileURL(renderer).href
 const transfers = new Map<number, CloudSync>()
+const automaticRecordings = new Map<number, CloudSync>()
 const failedQueues = new Set<number>()
 function stopTransfers(id: number) {
+  automaticRecordings.delete(id)
   failedQueues.delete(id)
   transfers.get(id)?.close()
   transfers.delete(id)
 }
 
-const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView }>()
-const previewViews = new Map<number, ModuleView>()
-const initialPreview = previewApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
+const sessions = new Map<number, { business: EarSession; admin: EarSession; view: ModuleView; dialogues: DialogueCapture; configure(origin: string): boolean }>()
+const initialPreview = builtInApps.find(item => process.argv.includes(`--ear-offline-preview=${item.view}`))
 const offlinePreview = Boolean(initialPreview) || process.argv.includes('--ear-offline-preview')
 const previewQuery = { mode: 'offline-preview', app: initialPreview?.view ?? '' }
-const previewUrl = rendererUrl + '?' + new URLSearchParams(previewQuery)
 const [osMajor, osMinor] = process.getSystemVersion().split('.').map(Number)
 const meetingAvailable = !offlinePreview && process.platform === 'darwin' && (osMajor > 14 || osMajor === 14 && osMinor >= 2)
 const meetingSelections = new Map<number, { source: DesktopCapturerSource; systemAudio: boolean; until: number }>()
@@ -48,17 +61,44 @@ const automaticMeetingGrants = new Map<number, number>()
 const desktopSources = () => desktopCapturer.getSources({ types: ['window', 'screen'], thumbnailSize: { width: 0, height: 0 } })
 const screenAuthorized = () => meetingAvailable && systemPreferences.getMediaAccessStatus('screen') === 'granted'
 
-function readCloudOrigin(key: string): string | null {
+function readCloudConfig(): Record<string, unknown> {
   try {
     const config = JSON.parse(readFileSync(join(import.meta.dirname, 'ear-cloud.json'), 'utf8'))
-    return typeof config[key] === 'string' ? connectionOrigin(config[key]) : null
+    return config && typeof config === 'object' ? config : {}
   } catch {
-    return null
+    return {}
   }
+}
+
+const cloudConfig = readCloudConfig()
+function readCloudOrigin(key: string): string | null {
+  const value = cloudConfig[key]
+  return typeof value === 'string' ? connectionOrigin(value) : null
 }
 
 const cloudOrigin = readCloudOrigin('origin')
 const ingestOrigin = readCloudOrigin('ingestOrigin')
+
+// Only a development launcher bound to the exact built-in loopback origin can
+// provide a local session. Never forward its bearer to the renderer or helpers.
+function localDevelopmentAccount() {
+  const { EAR_DESKTOP_LOCAL_TOKEN: token, EAR_DESKTOP_LOCAL_ORIGIN: target, NODE_EXTRA_CA_CERTS: pem } = process.env
+  delete process.env.EAR_DESKTOP_LOCAL_TOKEN
+  if (app.isPackaged || offlinePreview || !cloudOrigin || target !== cloudOrigin || !pem ||
+      new URL(cloudOrigin).hostname !== '127.0.0.1' || !token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return
+  const pinned = new X509Certificate(readFileSync(pem))
+  if (!pinned.checkIP('127.0.0.1')) return
+  app.on('certificate-error', (event, _contents, url, error, certificate, callback) => {
+    if (error !== 'net::ERR_CERT_AUTHORITY_INVALID' || URL.parse(url)?.origin !== target) return
+    const now = Date.now()
+    if (now < Date.parse(pinned.validFrom) || now > Date.parse(pinned.validTo) ||
+        new X509Certificate(certificate.data).fingerprint256 !== pinned.fingerprint256) return
+    event.preventDefault()
+    callback(true)
+  })
+  return token
+}
+const localAccount = localDevelopmentAccount()
 let recordings: Recordings | undefined
 let earLink: EarLinkService | undefined
 let meetings: Meetings | undefined
@@ -170,15 +210,6 @@ function windowSession(event: IpcMainInvokeEvent) {
 
 function sessionFor(event: IpcMainInvokeEvent): EarSession { return windowSession(event).business }
 
-function moduleViewFor(event: IpcMainInvokeEvent): ModuleView {
-  if (!offlinePreview) return windowSession(event).view
-  const view = previewViews.get(event.sender.id)
-  if (!view || event.senderFrame !== event.sender.mainFrame || event.senderFrame.url !== previewUrl) {
-    throw new Error('Unexpected EAR preview request source')
-  }
-  return view
-}
-
 function earLinkFor(event: IpcMainInvokeEvent): EarLinkService {
   sessionFor(event)
   if (!earLink) throw new Error('EarLink is unavailable.')
@@ -203,20 +234,48 @@ ipcMain.handle('mcp:copy', (event, client: unknown) => {
 })
 ipcMain.handle('mcp:check', event => sessionFor(event).checkMcp(mcpPath()))
 
+ipcMain.handle('dialogue:link', event => windowSession(event).dialogues.link())
+ipcMain.handle('dialogue:recent', (event, source) => windowSession(event).dialogues.recent(source))
+ipcMain.handle('dialogue:send-all', event => windowSession(event).dialogues.sendAll())
+ipcMain.handle('dialogue:open-recent', (event, id) => windowSession(event).dialogues.openRecent(id))
+ipcMain.handle('dialogue:choose', (event, source) => windowSession(event).dialogues.choose(source))
+ipcMain.handle('dialogue:save', (event, ticket, ids) => windowSession(event).dialogues.save(ticket, ids))
+ipcMain.handle('dialogue:send', (event, ticket, ids) => windowSession(event).dialogues.send(ticket, ids))
+ipcMain.handle('dialogue:discard', (event, ticket) => windowSession(event).dialogues.discard(ticket))
 ipcMain.handle(channels.configured, event => sessionFor(event).origin !== null)
+ipcMain.handle(channels.address, event => sessionFor(event).origin)
+ipcMain.handle(channels.configure, async (event, input: unknown) => {
+  const session = windowSession(event)
+  if (session.business.origin || typeof input !== 'string' || input.length > 2048) return null
+  const origin = connectionOrigin(input.trim())
+  const owner = BrowserWindow.fromWebContents(event.sender)
+  if (!origin || !owner) return null
+  const answer = await dialog.showMessageBox(owner, {
+    type: 'question', message: '连接此 EAR 服务？',
+    detail: origin + '\n仅在信任此地址时继续。登录令牌和你选择同步的内容将发送到此服务。仅本次窗口有效。',
+    buttons: ['取消', '使用此地址'], defaultId: 0, cancelId: 0,
+  })
+  if (answer.response !== 1 || owner.isDestroyed() || windowSession(event) !== session) return null
+  return session.configure(origin) ? origin : null
+})
+ipcMain.handle(channels.localAccount, event => Boolean(localAccount && sessionFor(event).origin === cloudOrigin))
 ipcMain.handle(channels.connect, async (event, token: unknown) => {
-  const { business, admin, view } = windowSession(event)
+  const { business, admin, view, dialogues } = windowSession(event)
+  dialogues.discard()
   view.clear()
   admin.disconnect()
   const id = event.sender.id
   stopTransfers(id)
-  const result = await business.connect(token, 'account')
+  const local = token === null && localAccount && business.origin === cloudOrigin
+  const result = await business.connect(local ? localAccount : token, local ? 'user' : 'account')
   if (result.ok && business.account === result.value.subject && !event.sender.isDestroyed()) {
     const command = earLinkCommand(process.resourcesPath, app.getAppPath(), app.isPackaged)
     if (command) {
       try {
         transfers.set(id, new CloudSync(join(app.getPath('userData'), 'cloud-sync'), business,
-          recordingStore(event), cloudHelper(command)))
+          recordingStore(event), cloudHelper(command), (settings, notice) => {
+            if (!event.sender.isDestroyed()) event.sender.send('uploads:changed', settings, notice)
+          }, cloudConfig.dialogueTransport === 'earlink'))
       } catch { failedQueues.add(id) }
     }
   }
@@ -248,12 +307,14 @@ ipcMain.handle('cloud:delete', (event, id) => sessionFor(event).deleteOriginal(i
 }))
 ipcMain.handle(channels.runtime, (event, initialize: unknown) => sessionFor(event).runtime(initialize === true))
 ipcMain.handle(channels.disconnect, event => {
-  const { business, admin, view } = windowSession(event)
+  const { business, admin, view, dialogues } = windowSession(event)
+  dialogues.discard()
   stopTransfers(event.sender.id)
   view.clear()
   business.disconnect()
   admin.disconnect()
 })
+ipcMain.handle(channels.application, (event, app, cursor, range) => sessionFor(event).application(app, cursor, range))
 ipcMain.handle(channels.records, (event, kind: unknown, cursor: unknown, day: unknown) =>
   sessionFor(event).records(kind, cursor, day))
 ipcMain.handle(channels.weekCoverage, (event, days: unknown) => sessionFor(event).weekCoverage(days))
@@ -283,20 +344,14 @@ ipcMain.handle(moduleChannels.detail, (event, id: unknown) => managementFor(even
 ipcMain.handle(moduleChannels.save, (event, id: unknown, revision: unknown, values: unknown) =>
   managementFor(event).saveSetting(id, revision, values))
 ipcMain.handle(moduleChannels.showView, (event, id: unknown, bounds: unknown) => {
-  if (offlinePreview) {
-    const view = moduleViewFor(event)
-    const app = previewApps.find(item => item.id === id)
-    if (!app) return false
-    const file = join(import.meta.dirname, '../renderer/application-preview', app.view + '.html')
-    return existsSync(file) ? view.showPreview(file, bounds) : false
-  }
-  const { business, view } = windowSession(event)
   if (typeof id !== 'string') return false
+  if (offlinePreview || id.startsWith('sample:')) return false
+  const { business, view } = windowSession(event)
   const path = business.moduleView(id)
   return path ? view.show(path, bounds, business.viewAuthorization()) : false
 })
-ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => moduleViewFor(event).resize(bounds))
-ipcMain.handle(moduleChannels.closeView, event => moduleViewFor(event).close())
+ipcMain.handle(moduleChannels.resizeView, (event, bounds: unknown) => windowSession(event).view.resize(bounds))
+ipcMain.handle(moduleChannels.closeView, event => windowSession(event).view.close())
 
 function transferFor(event: IpcMainInvokeEvent) {
   sessionFor(event)
@@ -304,6 +359,35 @@ function transferFor(event: IpcMainInvokeEvent) {
   if (!transfer) throw new Error('请先登录并确认 EarLink 已安装。')
   return transfer
 }
+ipcMain.handle('uploads:settings', event => {
+  const session = sessionFor(event)
+  return session.isAdmin ? null : transfers.get(event.sender.id)?.auto.settings() ?? null
+})
+ipcMain.handle('uploads:change', async (event, input: unknown, enabled: unknown) => {
+  if (typeof input !== 'string' || !Object.hasOwn(uploadLabels, input) || typeof enabled !== 'boolean') throw new Error('无效的上传设置。')
+  const source = input as UploadSource
+  const { business } = windowSession(event)
+  const link = transferFor(event)
+  const id = event.sender.id
+  const owner = BrowserWindow.fromWebContents(event.sender)
+  if (!owner || !business.account || business.isAdmin || (source !== 'microphone' && cloudConfig.dialogueTransport !== 'earlink')) return null
+  if (enabled && !link.auto.enabled(source)) {
+    if (!link.status().paired) return null
+    const decision = await dialog.showMessageBox(owner, {
+      type: 'question', message: '允许自动上传' + uploadLabels[source] + '？',
+      detail: '账号 ' + business.account + ' · ' + business.origin + '\n' +
+        (source === 'microphone' ? '从下一次手动开始录音起，停止并保存后自动发送。不包含已保存或导入的文件。'
+          : '将定期发送开启后新增的提问和回复（上传前自动遮盖常见凭据）、时间及来源编号，可能包含私人信息。历史消息不补传。开启对话分析后，EAR 会在对话结束后生成笔记。') +
+        '\n此选择保存在这台电脑上，登录同一账号时生效，可随时关闭。',
+      buttons: ['取消', '开启自动上传'], defaultId: 0, cancelId: 0,
+    })
+    if (transfers.get(id) !== link || owner.isDestroyed()) return null
+    if (decision.response !== 1 || !link.status().paired) return link.auto.settings()
+  }
+  link.auto.change(source, enabled)
+  if (source === 'microphone' && !enabled) automaticRecordings.delete(id)
+  return link.auto.settings()
+})
 ipcMain.handle(recordingChannels.cloudStatus, event => {
   sessionFor(event)
   if (failedQueues.has(event.sender.id)) return { unreadable: true, paired: false, pairing: false, revoked: false, tasks: [] }
@@ -334,9 +418,23 @@ ipcMain.handle(recordingChannels.importM4a, async event => {
     throw new Error('无法导入这段录音。')
   } finally { selectingRecording = false }
 })
-ipcMain.handle(recordingChannels.start, event => recordingStore(event).start(event.sender.id))
+ipcMain.handle(recordingChannels.start, event => {
+  const id = event.sender.id
+  recordingStore(event).start(id)
+  automaticRecordings.delete(id)
+  const link = transfers.get(id)
+  if (link?.auto.enabled('microphone') && !sessionFor(event).isAdmin) automaticRecordings.set(id, link)
+})
 ipcMain.handle(recordingChannels.append, (event, data: unknown) => recordingStore(event).append(event.sender.id, data))
-ipcMain.handle(recordingChannels.finish, event => recordingStore(event).finish(event.sender.id))
+ipcMain.handle(recordingChannels.finish, async (event, complete: unknown) => {
+  const id = event.sender.id
+  const link = automaticRecordings.get(id)
+  automaticRecordings.delete(id)
+  const recording = await recordingStore(event).finish(id)
+  if (complete !== true || !recording || !link || transfers.get(id) !== link || !link.auto.enabled('microphone')) return
+  try { await link.enqueue(recording) }
+  catch { link.auto.report('microphone', '已保存到本机，未能加入上传队列。请检查配对后手动重试。', true) }
+})
 ipcMain.handle(recordingChannels.upload, (event, id: unknown, token: unknown) => {
   const store = recordingStore(event)
   if (failedQueues.has(event.sender.id)) throw new Error('无法核对云端队列，已暂停上传。')
@@ -474,7 +572,7 @@ ipcMain.handle(earLinkChannels.dismissRelayApproval, event => earLinkFor(event).
 function openWindow(): void {
   const workArea = screen.getPrimaryDisplay().workAreaSize
   const window = new BrowserWindow({
-    title: initialPreview ? 'EAR Desktop · ' + initialPreview.name : offlinePreview ? 'EAR Desktop · 离线预览' : 'EAR Desktop',
+    title: initialPreview ? 'EAR Desktop · ' + initialPreview.name : 'EAR Desktop',
     width: Math.min(1280, workArea.width),
     height: Math.min(820, workArea.height),
     minWidth: Math.min(400, workArea.width),
@@ -509,30 +607,40 @@ function openWindow(): void {
     resolve(supportsMicrophone(process.platform) && permission === 'media' && 'mediaTypes' in details
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio')
   })
-  if (offlinePreview) {
+  if (!offlinePreview) {
     const contentsId = contents.id
-    const view = new ModuleView(window, null)
-    previewViews.set(contentsId, view)
-    window.on('close', () => view.clear())
-    contents.once('destroyed', () => previewViews.delete(contentsId))
-  } else {
-    const contentsId = contents.id
-    const view = new ModuleView(window, cloudOrigin)
-    const admin = new EarSession(cloudOrigin, fetch, () => {
-      if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
-    })
-    const business = new EarSession(cloudOrigin, fetch, () => {
-      stopTransfers(contentsId)
-      view.clear()
-      admin.disconnect()
-      if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
-    })
-    sessions.set(contentsId, { business, admin, view })
+    function createSession(origin: string | null) {
+      const view = new ModuleView(window, origin)
+      const admin = new EarSession(origin, fetch, () => {
+        if (!contents.isDestroyed()) contents.send(moduleChannels.adminExpired)
+      })
+      const business = new EarSession(origin, fetch, () => {
+        dialogues.discard()
+        stopTransfers(contentsId)
+        view.clear()
+        admin.disconnect()
+        if (!contents.isDestroyed()) contents.send(channels.sessionExpired)
+      })
+      const dialogues = new DialogueCapture(window, business,
+        cloudConfig.dialogueTransport === 'earlink' ? () => transfers.get(contentsId) : undefined)
+      return { business, admin, view, dialogues }
+    }
+    const session = {
+      ...createSession(cloudOrigin),
+      configure(origin: string) {
+        if (cloudOrigin || session.business.origin) return false
+        clearWindowAccount()
+        Object.assign(session, createSession(origin))
+        return true
+      },
+    }
+    sessions.set(contentsId, session)
     function clearWindowAccount() {
+      session.dialogues.discard()
       stopTransfers(contentsId)
-      business.disconnect()
-      admin.disconnect()
-      view.clear()
+      session.business.disconnect()
+      session.admin.disconnect()
+      session.view.clear()
     }
     window.on('close', clearWindowAccount)
     // A new document starts with an empty React session. Revoke the old
@@ -545,9 +653,7 @@ function openWindow(): void {
     contents.on('did-start-loading', () => { meetingPrompt?.close(window) })
     contents.on('did-finish-load', () => { meetingMonitor?.start() })
     contents.once('destroyed', () => {
-      stopTransfers(contentsId)
-      business.disconnect()
-      admin.disconnect()
+      clearWindowAccount()
       sessions.delete(contentsId)
       meetingSelections.delete(contentsId)
       automaticMeetingGrants.delete(contentsId)

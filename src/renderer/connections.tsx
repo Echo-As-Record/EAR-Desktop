@@ -7,20 +7,12 @@ const defaultRelay = 'https://relay.mythlink.cn:30000'
 const defaultPort = 30001
 const fallbackPort = 7842
 const initialStatus: EarLinkStatus = { state: 'starting', endpointId: null, peers: [], pairings: [] }
-export const examplePhoneId = '8a86e'.padStart(64, '9')
-const previewStatus: EarLinkStatus = {
-  state: 'ready', endpointId: '0c2a1'.padStart(64, '4'),
-  receivingEnabled: true,
-  peers: [{ endpointId: examplePhoneId, name: '小米 14 Pro', connected: true, path: 'direct' }],
-  pairings: [],
-  relay: { url: defaultRelay, quicPort: defaultPort, state: 'online' },
-}
 const stateLabel = {
   starting: '正在启动…', ready: '可接收录音', missing: '此安装未包含 EarLink。', failed: '连接服务无法启动。',
 } as const
 
 export function useEarLinkStatus(watch: boolean) {
-  const [status, setStatus] = useState(offlinePreview ? previewStatus : initialStatus)
+  const [status, setStatus] = useState(initialStatus)
   useEffect(() => {
     if (offlinePreview || !watch) return
     let active = true

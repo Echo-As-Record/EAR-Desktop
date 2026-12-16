@@ -1,5 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { EarBridge } from '../shared/ear.js'
+import type { UploadBridge, UploadSettings, UploadInfo } from '../shared/auto-upload.js'
+import type { DialogueBridge, SyncProgress } from '../shared/dialogues.js'
 import type { EarLinkBridge } from '../shared/earlink.js'
 import type { RecordingBridge } from '../shared/recording.js'
 import type { DesktopActivityBridge } from '../shared/desktop-activity.js'
@@ -22,6 +24,9 @@ const ear: EarBridge = {
   saveControl: (scope, id, change) => ipcRenderer.invoke('cloud:save', scope, id, change),
   runtime: initialize => ipcRenderer.invoke('ear:runtime', initialize),
   configured: () => ipcRenderer.invoke('ear:configured'),
+  localAccount: () => ipcRenderer.invoke('ear:local-account'),
+  address: () => ipcRenderer.invoke('ear:address'),
+  configure: origin => ipcRenderer.invoke('ear:configure', origin),
   connect: token => ipcRenderer.invoke('ear:connect', token),
   disconnect: () => ipcRenderer.invoke('ear:disconnect'),
   onSessionExpired: listener => {
@@ -30,6 +35,7 @@ const ear: EarBridge = {
     ipcRenderer.on(channel, notify)
     return () => { ipcRenderer.removeListener(channel, notify) }
   },
+  application: (app, cursor, range) => ipcRenderer.invoke('ear:application', app, cursor, range),
   records: (kind, cursor, day) => ipcRenderer.invoke('ear:records', kind, cursor, day),
   weekCoverage: days => ipcRenderer.invoke('ear:week-coverage', days),
   uploadProgress: id => ipcRenderer.invoke('ear:upload-progress', id),
@@ -40,6 +46,34 @@ const ear: EarBridge = {
 }
 
 contextBridge.exposeInMainWorld('ear', ear)
+
+const uploads: UploadBridge = {
+  settings: () => ipcRenderer.invoke('uploads:settings'),
+  change: (source, enabled) => ipcRenderer.invoke('uploads:change', source, enabled),
+  onChange: listener => {
+    const receive = (_event: Electron.IpcRendererEvent, settings: UploadSettings, notice?: UploadInfo) => listener(settings, notice)
+    ipcRenderer.on('uploads:changed', receive)
+    return () => { ipcRenderer.removeListener('uploads:changed', receive) }
+  },
+}
+contextBridge.exposeInMainWorld('earUploads', uploads)
+
+const dialogues: DialogueBridge = {
+  link: () => ipcRenderer.invoke('dialogue:link'),
+  onProgress(listener) {
+    const handle = (_event: Electron.IpcRendererEvent, progress: SyncProgress) => listener(progress)
+    ipcRenderer.on('dialogue:progress', handle)
+    return () => { ipcRenderer.removeListener('dialogue:progress', handle) }
+  },
+  recent: source => ipcRenderer.invoke('dialogue:recent', source),
+  sendAll: () => ipcRenderer.invoke('dialogue:send-all'),
+  openRecent: id => ipcRenderer.invoke('dialogue:open-recent', id),
+  choose: source => ipcRenderer.invoke('dialogue:choose', source),
+  save: (ticket, ids) => ipcRenderer.invoke('dialogue:save', ticket, ids),
+  send: (ticket, ids) => ipcRenderer.invoke('dialogue:send', ticket, ids),
+  discard: ticket => ipcRenderer.invoke('dialogue:discard', ticket),
+}
+contextBridge.exposeInMainWorld('earDialogues', dialogues)
 
 const modules: ModuleBridge = {
   views: () => ipcRenderer.invoke('modules:views'),
@@ -68,7 +102,7 @@ const recording: RecordingBridge = {
   importM4a: () => ipcRenderer.invoke('recording:import-m4a'),
   start: () => ipcRenderer.invoke('recording:start'),
   append: samples => ipcRenderer.invoke('recording:append', samples),
-  finish: () => ipcRenderer.invoke('recording:finish'),
+  finish: complete => ipcRenderer.invoke('recording:finish', complete),
   upload: (id, token) => ipcRenderer.invoke('recording:upload', id, token),
 }
 contextBridge.exposeInMainWorld('earRecording', recording)

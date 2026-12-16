@@ -1,10 +1,10 @@
+import { UploadControls } from './auto-upload.js'
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import workletUrl from './recording-worklet.js?url&no-inline'
-import { maxSamples, sampleRate, type CloudState, type LocalRecording, type RecordingBridge, type RecordingList } from '../shared/recording.js'
+import { maxSamples, sampleRate, type CloudState, type RecordingBridge, type RecordingList } from '../shared/recording.js'
 import { CaptureBack } from './capture-overview.js'
 import { Icon } from './icon.js'
 import { RecordingNote } from './recording-note.js'
-import { offlinePreview, previewRecordings } from './offline-preview.js'
 
 declare global {
   interface Window { earRecording: RecordingBridge }
@@ -77,7 +77,7 @@ async function capture(onEnded: () => void) {
         for (const track of stream.getTracks()) track.stop()
         await audio.close().catch(() => {})
         await writes
-        await window.earRecording.finish()
+        await window.earRecording.finish(!failure)
         if (failure) throw new Error('录音写入中断，已写入的部分已保留。')
       },
     }
@@ -89,27 +89,13 @@ async function capture(onEnded: () => void) {
   }
 }
 
-function simulateCapture(save: (item: LocalRecording) => void) {
-  const startedAt = new Date().toISOString()
-  const start = performance.now()
-  return {
-    readWaveform() {
-      const phase = (performance.now() - start) / 160
-      return Array.from({ length: waveBars }, (_, index) =>
-        0.1 + Math.abs(Math.sin(index * 0.43 - phase) * Math.cos(index * 0.19 + phase)) * 0.85)
-    },
-    async stop() {
-      save({ id: crypto.randomUUID(), startedAt, durationMs: Math.round(performance.now() - start), state: 'saved' })
-    },
-  }
-}
-
 export function displayDuration(seconds: number): string {
   return [Math.floor(seconds / 60), seconds % 60].map(value => String(value).padStart(2, '0')).join(':')
 }
 
 function detail(error: unknown, fallback: string): string {
   if (error instanceof DOMException && error.name === 'NotAllowedError') return '麦克风权限未开启，请在系统设置中允许。'
+  if (error instanceof DOMException && error.name === 'NotReadableError') return '麦克风可能被其他应用占用。请检查 Windows 默认输入设备并重试。'
   if (error instanceof DOMException && error.name === 'NotFoundError') return '找不到可以录音的麦克风。'
   if (error instanceof Error) {
     const message = error.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
@@ -119,7 +105,6 @@ function detail(error: unknown, fallback: string): string {
 }
 
 const stateLabel = { incomplete: '未完成 · 原音已保留', saved: '本机已保存', 'upload-unconfirmed': '收件待确认', uploaded: '已上传' }
-const previewStateLabel = { ...stateLabel, incomplete: '示例未完成', saved: '示例待上传', uploaded: '模拟已上传' }
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
 type Phase = 'idle' | 'starting' | 'recording' | 'saving'
@@ -152,7 +137,7 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     setCloud(undefined)
     setCloudError('')
     setBusy(false)
-    if (!visible || !subject || offlinePreview) return
+    if (!visible || !subject) return
     let timer: ReturnType<typeof setTimeout>
     async function refresh() {
       const state = await window.earRecording.cloudStatus().catch(() => null)
@@ -194,7 +179,6 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
   const [problem, setProblem] = useState<RecordingProblem | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploading, setUploading] = useState<string | null>(null)
-  const demoItems = useRef<LocalRecording[] | null>(null)
   const current = useRef<Awaited<ReturnType<typeof capture>> | null>(null)
   const available = list?.available ?? null
   const uploadAvailable = available === true && list?.uploadConfigured === true
@@ -205,11 +189,6 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
   }
 
   async function refresh() {
-    if (offlinePreview) {
-      demoItems.current ??= previewRecordings()
-      setList({ available: true, uploadConfigured: false, deviceId: '', items: demoItems.current })
-      return
-    }
     try {
       setList(await window.earRecording.list())
       setProblem(previous => previous?.status === '读取失败' ? null : previous)
@@ -245,9 +224,7 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
     let ended = false
     let session: Awaited<ReturnType<typeof capture>> | undefined
     try {
-      session = offlinePreview
-        ? simulateCapture(item => { demoItems.current = [item, ...(demoItems.current ?? [])] })
-        : await capture(() => {
+      session = await capture(() => {
           ended = true
           if (session && current.current === session) void stop()
         })
@@ -280,11 +257,6 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
   }
 
   async function upload(id: string) {
-    if (offlinePreview) {
-      demoItems.current = demoItems.current?.map(item => item.id === id ? { ...item, state: 'uploaded' } : item) ?? null
-      await refresh()
-      return
-    }
     setUploadError(null)
     setUploading(id)
     try { await window.earRecording.upload(id, uploadToken) }
@@ -315,8 +287,8 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
           <div>
             <p className="recording-elapsed">{displayDuration(phase === 'recording' ? elapsed : 0)}</p>
             <p className={phase === 'recording' ? 'recording-status' : 'muted'}>
-              {phase === 'recording' ? (offlinePreview ? '模拟录音中' : '正在录音')
-                : phase === 'saving' ? '正在保存录音' : offlinePreview ? '模拟麦克风' : '系统默认麦克风'}
+              {phase === 'recording' ? '正在录音'
+                : phase === 'saving' ? '正在保存录音' : '系统默认麦克风'}
             </p>
           </div>
           <button type="button" className="recording-action" data-capturing={phase === 'recording'}
@@ -324,7 +296,7 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
             onClick={toggle}>
             <span className="recording-action-icon"><Icon name={phase === 'recording' ? 'primitive-square' : 'mic'} /></span>
             <span>{phase === 'recording' ? '停止录音' : phase === 'starting' ? '正在启动…'
-              : phase === 'saving' ? '正在保存…' : offlinePreview ? '模拟录音' : '开始录音'}</span>
+              : phase === 'saving' ? '正在保存…' : '开始录音'}</span>
           </button>
         </div>
         {phase === 'recording' && <svg className="recording-wave" viewBox="0 0 360 36" preserveAspectRatio="none" aria-hidden="true">
@@ -335,28 +307,28 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
         </svg>}
       </div>}
       {error && <p className="error recording-message" role="alert">{error}</p>}
-      {list && !list.available && <p className="muted recording-message">{list.encoderMissing ? 'Windows 录音需要 FFmpeg。安装后请重启 EAR Desktop。' : '此平台暂不支持录音。'}</p>}
+      {list && !list.available && <p className="muted recording-message">{list.encoderMissing ? '未找到 FFmpeg 编码器。请检查 tools/ffmpeg/ffmpeg.exe 或 EAR_DESKTOP_FFMPEG_PATH，然后重启客户端。' : '此平台暂不支持录音。'}</p>}
       {list && <>
-        {!offlinePreview && <button type="button" disabled={importing} onClick={() => void importM4a()}>
+        {<button type="button" disabled={importing} onClick={() => void importM4a()}>
           {importing ? '正在导入…' : '导入 M4A'}
         </button>}
-        {!offlinePreview && <section className="cloud-transfer">
+        {<section className="cloud-transfer">
           <strong>EarLink · 云端传输</strong>
           {!subject ? <p>登录账号后即可配对并发送本机录音。</p>
             : cloud?.unreadable ? <p role="alert">本机云端队列读取失败，已暂停上传。请检查存储并重新登录。</p>
             : cloud === null ? <p>无法打开传输队列，请检查 EarLink 安装和本机存储。</p>
             : cloud && <>
               <p>{cloud.revoked ? '设备授权失效，传输已暂停。' : cloud.paired
-                ? '已配对。仅发送你选择的录音，断线后自动补传。收件后仍需等待云端处理。'
+                ? '已配对。断线后自动补传，收件后可查看云端处理进度。'
                 : '将这台电脑配对到当前账号。配对不会自动发送录音。'}</p>
               <button disabled={busy || cloud.pairing || !!cloud.sending} onClick={() => void transfer()}>
                 {cloud.pairing ? '正在配对…' : cloud.paired ? '更新配对' : '配对这台电脑'}
               </button>
             </>}
+          {subject && cloud && <UploadControls key={subject} sources={['microphone']} paired={cloud.paired} />}
           {cloudError && <p role="alert" className="error">{cloudError}</p>}
         </section>}
-        {offlinePreview ? <p className="muted recording-message">录音和上传均为模拟，关闭预览后清空。</p>
-          : list.uploadConfigured ? <div className="recording-auth">
+        {list.uploadConfigured ? <div className="recording-auth">
           <strong>旧版 HTTPS</strong><label htmlFor="upload-token">上传令牌</label>
           <input id="upload-token" type="password" value={uploadToken} autoComplete="off" spellCheck={false}
             onChange={event => onUploadToken(event.target.value)} />
@@ -376,14 +348,14 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
               {item.durationMs > 0 && <span className="recording-length">{displayDuration(Math.floor(item.durationMs / 1000))}</span>}
             </div>
             <div className="recording-controls">
-              <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{(offlinePreview ? previewStateLabel : stateLabel)[item.state]}</span>
+              <span className={item.state === 'uploaded' ? 'upload-complete' : 'muted'}>{stateLabel[item.state]}</span>
               {item.state === 'upload-unconfirmed' && uploading !== item.id && <span className="muted">
                 录音仍在本机。请先核实接收端是否已收件，勿重复上传。
               </span>}
-              {!offlinePreview && item.state === 'uploaded' && item.recordId && <details>
+              {item.state === 'uploaded' && item.recordId && <details>
                 <summary>收件回执</summary><code>{item.recordId}</code>
               </details>}
-              {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed !== item.id &&
+              {item.state === 'uploaded' && item.recordId && subject && followed !== item.id &&
                 <button type="button" onClick={() => setFollowed(item.id)}>查看处理进度</button>}
               {task && <span role="status">{cloud?.sending === item.id ? '正在发送…' : labels[task.state]}</span>}
               {task?.receipt && task.state !== 'rejected' &&
@@ -393,12 +365,12 @@ export function RecordingPanel({ onOriginal, visible, observe, control, onStatus
                 <button className="primary" disabled={busy || !!uploading} onClick={() => void transfer(item.id)}>
                   {task ? '重新发送' : '发送到云端'}
                 </button>}
-              {!cloud?.unreadable && !task && item.state === 'saved' && (offlinePreview || list.uploadConfigured) && <button type="button" className="primary"
-                disabled={busy || (!!subject && cloud === undefined && !offlinePreview) || uploading !== null || (!offlinePreview && !uploadToken.trim())} onClick={() => void upload(item.id)}>
-                {uploading === item.id ? '上传中…' : offlinePreview ? '模拟上传' : '上传'}
+              {!cloud?.unreadable && !task && item.state === 'saved' && list.uploadConfigured && <button type="button" className="primary"
+                disabled={busy || (!!subject && cloud === undefined) || uploading !== null || (!uploadToken.trim())} onClick={() => void upload(item.id)}>
+                {uploading === item.id ? '上传中…' : '上传'}
               </button>}
             </div>
-            {!offlinePreview && item.state === 'uploaded' && item.recordId && subject && followed === item.id &&
+            {item.state === 'uploaded' && item.recordId && subject && followed === item.id &&
               <RecordingNote key={JSON.stringify([subject, item.recordId])} receipt={item.recordId}
                 visible={visible} close={() => setFollowed(null)} />}
           </li>})}

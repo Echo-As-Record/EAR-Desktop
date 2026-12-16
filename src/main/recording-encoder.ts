@@ -12,10 +12,11 @@ export function supportsMicrophone(platform: NodeJS.Platform): boolean {
 
 export function windowsEncoder(): string | undefined {
   const configured = process.env.EAR_DESKTOP_FFMPEG_PATH?.trim()
-  const candidates = configured ? [configured] : (process.env.PATH ?? '').split(delimiter)
+  const appEncoder = join(import.meta.dirname, '../../tools/ffmpeg/ffmpeg.exe')
+  const candidates = configured ? [configured] : [appEncoder, ...(process.env.PATH ?? '').split(delimiter)
     .map(directory => directory.trim().replace(/^"|"$/g, ''))
     .filter(isAbsolute)
-    .map(directory => join(directory, 'ffmpeg.exe'))
+    .map(directory => join(directory, 'ffmpeg.exe'))]
 
   return candidates.find(file => isAbsolute(file) && statSync(file, { throwIfNoEntry: false })?.isFile())
 }

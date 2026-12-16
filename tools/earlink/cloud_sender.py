@@ -11,6 +11,7 @@ import uuid
 
 import iroh
 from earlink.identity import load_secret
+from relay_admission import check_admission, has_managed_admission
 from earlink.transfer import send_file
 from earlink.wire import (
     DATA_ALPN, DEFAULT_RELAY_QUIC_PORT, ENDPOINT_ID, PAIR_ALPN,
@@ -101,7 +102,15 @@ async def run(request):
         preset=iroh.preset_minimal(), relay_mode=mode, secret_key=secret,
     ))
     try:
-        return await exchange(endpoint, peer, request)
+        try:
+            return await exchange(endpoint, peer, request)
+        except (TimeoutError, iroh.IrohError):
+            # A reachable managed relay may still require approval of this
+            # outgoing key. Never probe a user-supplied URL or prevent direct pairing.
+            if request["op"] == "pair" and has_managed_admission(peer.get("relay")):
+                if await check_admission(endpoint.online, True) == "approval_pending":
+                    return {"error": "relay_pending"}
+            raise
     finally:
         await endpoint.close()
 

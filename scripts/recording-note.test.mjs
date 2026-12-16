@@ -9,6 +9,7 @@ import { after, before, test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { assertHiddenWindow, launchHiddenApp, stageHiddenApp } from './hidden-electron-fixture.mjs'
+import { createSyntheticApi } from './synthetic-api.mjs'
 const syntheticUserToken = 's'.repeat(43)
 const syntheticAdminToken = 'a'.repeat(43)
 
@@ -331,6 +332,166 @@ async function fixture(t) {
 }
 
 const clientEnv = () => ({ ...process.env, NODE_EXTRA_CA_CERTS: cert })
+
+test('Electron: a late dialogue artifact appears on the selected day without a manual refresh',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 60_000 }, async t => {
+    const row = { id: artifact, data_type: 'artifact', status: 'active', writer: 'extraction',
+      version: 1, event_start: '2026-01-05T09:00:00Z', event_end: '2026-01-05T09:12:18Z',
+      payload: { body_md: '周末看房安排', source: 'automatic', evidence_ids: [citationA, citationB],
+        source_evidence_ids: [citationA, citationB] } }
+    let ready = false
+    const server = createSyntheticApi({ cert: await readFile(cert), key: await readFile(key) }, (req, res, url) => {
+      if (url.pathname !== '/v1/records/artifact') return
+      assert.equal(req.headers.authorization, 'Bearer ' + syntheticUserToken)
+      const at = Date.parse(row.event_start)
+      const matches = Date.parse(url.searchParams.get('start')) <= at && at < Date.parse(url.searchParams.get('end'))
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({
+        items: matches && ready ? [row] : [], next_cursor: null,
+      }))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const appRoot = join(scratch, 'dialogue-notes')
+    await stageHiddenApp({ dist, appRoot, origin: 'https://127.0.0.1:' + server.address().port })
+    const app = await launchHiddenApp({ appRoot, profile: join(scratch, 'notes-profile'), env: clientEnv() })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(8_000)
+      await page.clock.install({ time: new Date(row.event_start) })
+      await page.evaluate(() => Object.defineProperty(document, 'hidden', { value: false }))
+      await page.getByLabel('账号令牌').fill(syntheticUserToken)
+      await page.getByRole('button', { name: '使用令牌登录' }).click()
+      await page.getByRole('button', { name: '分析笔记', exact: true }).click()
+      await page.getByText('当天没有可查看的分析笔记。').waitFor()
+      ready = true
+      await page.clock.fastForward(31_000)
+      await page.locator('.timeline-body').getByText(row.payload.body_md).waitFor()
+      assert.equal(await page.locator('.timeline-entry').count(), 1)
+    } finally { await app.close() }
+  })
+
+test('Electron: selected Codex evidence reaches isolated intake and cloud apps stay in the main window',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 100_000 }, async t => {
+    const posts = []
+    const server = createSyntheticApi({ cert: await readFile(cert), key: await readFile(key) }, async (req, res, url) => {
+      if (url.pathname === '/v1/web-views') {
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ modules: [
+          { id: 'activity_notes', category: 'application',
+            frontend: { label: '活动与笔记', view_id: 'activity-notes', assets: ['activity-notes.js'] } },
+        ] }))
+        return
+      }
+      if (url.pathname.startsWith('/v1/records/')) {
+        const kind = url.pathname.split('/').pop()
+        const payload = { action_suggestion: { state: 'pending', action: { title: '联系房东' } },
+          person: { name: '阿远', references: [] }, artifact: { body_md: '周末看房安排', evidence_ids: [] } }[kind]
+        if (payload) {
+          assert.equal(req.headers.authorization, 'Bearer ' + syntheticUserToken)
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ items: [
+            { id: receipt, data_type: kind, payload, event_start: interval.start, status: 'active' },
+          ], next_cursor: null }))
+          return
+        }
+      }
+      if (url.pathname !== '/v1/source-evidence') return
+      const bytes = []
+      for await (const part of req) bytes.push(part)
+      posts.push({ auth: req.headers.authorization, channel: req.headers['x-ear-source-channel'],
+        body: JSON.parse(Buffer.concat(bytes).toString()) })
+      res.writeHead(201, { 'Content-Type': 'application/json' }).end(JSON.stringify({ id: receipt, outcome: 'written' }))
+    })
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    t.after(() => { server.closeAllConnections(); server.close() })
+    const origin = 'https://127.0.0.1:' + server.address().port
+    const appRoot = join(scratch, 'dialogues'), profile = join(scratch, 'dialogue-profile')
+    const claude = join(scratch, 'synthetic-claude')
+    const project = join(claude, 'projects', 'flat-viewing')
+    await mkdir(project, { recursive: true })
+    await writeFile(join(project, receipt + '.jsonl'), JSON.stringify({
+      timestamp: interval.start, type: 'user', message: { role: 'user', content: '周六下午看房' },
+    }))
+    const home = join(scratch, 'synthetic-codex')
+    const day = join(home, 'sessions', '2026', '01', '01')
+    await mkdir(day, { recursive: true })
+    await writeFile(join(home, 'session_index.jsonl'), JSON.stringify({ id: receipt, thread_name: '测试对话', updated_at: interval.start }))
+    const file = join(day, 'rollout-2026-01-01T10-00-00-' + receipt + '.jsonl')
+    const output = join(scratch, 'selected.ndjson')
+    await writeFile(file, ['user_message', 'agent_message'].map(type => JSON.stringify({
+      timestamp: interval.start, type: 'event_msg', payload: { type: 'item_completed', item: {
+        type: type === 'user_message' ? 'UserMessage' : 'AgentMessage',
+        content: [{ type: type === 'user_message' ? 'text' : 'Text', text: 'synthetic ' + type }],
+      } },
+    })).join('\n'))
+    await stageHiddenApp({ dist, appRoot, origin: null })
+    const app = await launchHiddenApp({ appRoot, profile, env: { ...clientEnv(),
+      CODEX_HOME: home, CLAUDE_CONFIG_DIR: claude, EAR_DESKTOP_DIALOGUE_URL: origin, EAR_DESKTOP_DIALOGUE_SUBJECT: 'desktop-fixture',
+      EAR_DESKTOP_DIALOGUE_TOKEN: 'synthetic-channel' } })
+    try {
+      await app.evaluate(({ app, dialog }, { file, output, origin }) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] })
+        dialog.showSaveDialog = async () => ({ canceled: false, filePath: output })
+        dialog.showMessageBox = async () => ({ response: 1 })
+        app.on('certificate-error', (event, _contents, url, _error, _cert, callback) => {
+          if (new URL(url).origin === origin) { event.preventDefault(); callback(true) }
+        })
+      }, { file, output, origin })
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(6500)
+      const button = name => page.getByRole('button', { name, exact: true })
+      const address = page.getByLabel('EAR 服务地址')
+      await address.fill('http://127.0.0.1')
+      await button('下一步').click()
+      await page.getByText(/请输入完整的 HTTPS/).waitFor()
+      assert.equal(await page.evaluate(() => window.ear.configure('https://example.invalid/v1/me')), null)
+      assert.equal(await page.getByLabel('账号令牌').count(), 0)
+      await address.fill(origin)
+      await button('下一步').click()
+      await page.getByLabel('账号令牌').fill(syntheticUserToken)
+      assert.equal(await page.evaluate(() => window.ear.address()), origin)
+      assert.equal(await page.evaluate(() => window.ear.configure('https://other.invalid')), null)
+      await button('使用令牌登录').click()
+      await button('分析笔记').waitFor()
+      await page.locator('#capture-sources').getByRole('button', { name: /^AI 对话/ }).click()
+      await page.getByRole('button', { name: /^最近的 Codex/ }).click()
+      await page.getByRole('button', { name: /^测试对话/ }).click()
+      await page.getByText('synthetic user_message').click()
+      await button('保存到本机').click()
+      await page.getByText(/已保存 1 条 EAR/).waitFor()
+      assert.equal(posts.length, 0)
+      const saved = JSON.parse(await readFile(output, 'utf8'))
+      assert.equal(saved.text, 'synthetic user_message')
+      await button('发送到 EAR（1）').click()
+      await page.getByText('EAR 已确认 1 条。').waitFor()
+      assert.deepEqual(posts, [{ auth: 'Bearer synthetic-channel', channel: 'desktop_dialogue', body: saved }])
+      await button('关闭对话').click()
+      await page.getByRole('button', { name: /^最近的 Claude Code/ }).click()
+      await page.getByRole('button', { name: /^flat-viewing/ }).click()
+      await page.getByText('周六下午看房').waitFor()
+      await button('关闭对话').click()
+      await page.getByRole('button', { name: /^最近的 Claude Code/ }).click()
+      await page.getByRole('button', { name: /^同步全部 Claude Code/ }).click()
+      await page.getByText(/EAR 已确认 1 条消息/).waitFor()
+      assert.equal(posts[1].body.text, '周六下午看房')
+      await button('应用工作台').click()
+      for (const [name, label] of [['待办', '联系房东'], ['人物记忆', '阿远'], ['周报', '周末看房安排']]) {
+        await page.locator('.sample-card').filter({ hasText: name }).click()
+        await page.locator('.account-app article').getByText(label).waitFor()
+        await button('返回应用工作台').click()
+      }
+      await page.locator('.connected-card').filter({ hasText: '活动与笔记' }).click()
+      await page.locator('.hosted-module-target [role=status]').waitFor({ state: 'hidden' })
+      const windows = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+      assert.equal(await windows(), 1)
+      const text = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]
+        .contentView.children[0].webContents.executeJavaScript('document.body.innerText'))
+      assert.match(text, /合成云端页面/)
+      assert.equal(await page.evaluate(() => window.earModules.showView('unknown', { x: 0, y: 0, width: 50, height: 50 })), false)
+      await button('账号').click()
+      await button('退出登录').click()
+      await page.getByLabel('账号令牌').waitFor()
+      assert.equal(await windows(), 1)
+    } finally { await app.close() }
+  })
 
 test('Electron: both citation entries reject stale or foreign data and never render a late old-account response',
   { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 90_000 }, async t => {
@@ -1121,31 +1282,55 @@ test('Electron: originals display independent processors and policy refresh remo
     } finally { await app.close() }
   })
 
-test('Electron: all three offline applications render without an adjacent server checkout',
+test('Electron: unconfigured desktop opens all three inline without showing synthetic records',
   { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 30_000 }, async () => {
+    const appRoot = join(scratch, 'sample-app'), profile = join(scratch, 'sample-profile')
+    await stageHiddenApp({ dist, appRoot, origin: null })
+    const app = await launchHiddenApp({ appRoot, profile, env: clientEnv() })
+    try {
+      const page = await app.firstWindow()
+      page.setDefaultTimeout(6000)
+      const sidebar = page.locator('.sidebar-apps')
+      await page.getByRole('button', { name: '应用工作台', exact: true }).click()
+      await page.locator('#sample-apps').waitFor()
+      assert.equal(await page.locator('.sample-card').count(), 3)
+      assert.equal(await page.getByText('独立窗口').count(), 0)
+      for (const name of ['待办', '周报', '人物记忆']) {
+        const row = sidebar.getByRole('button', { name, exact: true })
+        await row.waitFor()
+        for (const target of [row, page.locator('.sample-card').filter({ hasText: name })]) {
+          await target.click()
+          await page.getByRole('heading', { name, exact: true }).waitFor()
+          await page.getByText(/尚未配置 EAR 服务地址/).waitFor()
+          assert.equal(await row.getAttribute('aria-current'), 'page')
+          assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1)
+          assert.equal(await page.getByText('合成数据').count(), 0)
+          await page.getByRole('button', { name: '返回应用工作台' }).click()
+        }
+      }
+    } finally { await app.close() }
+  })
+
+test('Electron: all three offline applications remain empty and refuse legacy sample views',
+  { skip: process.env.EAR_NOTE_TEST_GUI !== '1', timeout: 50_000 }, async () => {
     const appRoot = join(scratch, 'offline-app'), profile = join(scratch, 'offline-profile')
     await stageHiddenApp({ dist, appRoot, origin: null })
     const app = await launchHiddenApp({ appRoot, profile, env: clientEnv(), offline: true })
     try {
       const page = await app.firstWindow()
-      let clicked = false
-      for (const [id, title] of [['todo', '发出访谈提纲'], ['weekly_report', '桌面端联调'], ['person_memory', '访谈提纲'], ['todo', '发出访谈提纲']]) {
-        assert.ok(await page.evaluate(id => window.earModules.showView(id, { x: 5, y: 5, width: 400, height: 300 }), id))
-        const result = await app.evaluate(async ({ BrowserWindow }) => {
-          const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1)
-          return view.webContents.executeJavaScript('({text: document.body.innerText, local: !!document.querySelector("script[src*=local]")})')
-        })
-        assert.ok(result.text.trim())
-        if (result.local) assert.ok(result.text.includes(title), id)
-        if (id === 'todo' && result.local) {
-          const checked = await app.evaluate(async ({ BrowserWindow }, revisit) => {
-            const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1)
-            if (!revisit) await view.webContents.executeJavaScript('document.querySelector("input").click()')
-            return view.webContents.executeJavaScript('document.querySelector("input").checked')
-          }, clicked)
-          assert.ok(checked)
-          clicked = true
-        }
+      page.setDefaultTimeout(8000)
+      await page.locator('#sample-apps').waitFor()
+      assert.equal(await page.getByLabel('账号令牌').count(), 0)
+      const forbidden = /桌面离线示例|合成数据|示例数据|本机示例|离线预览|模拟登录|发出访谈提纲|访谈提纲|桌面端联调/
+      assert.doesNotMatch(await page.locator('body').innerText(), forbidden)
+      for (const [id, name] of [['todo', '待办'], ['weekly_report', '周报'], ['person_memory', '人物记忆']]) {
+        await page.locator('.sidebar-apps').getByRole('button', { name, exact: true }).click()
+        await page.getByRole('heading', { name, exact: true }).waitFor()
+        await page.getByText(/暂无可显示的记录/).waitFor()
+        assert.doesNotMatch(await page.locator('body').innerText(), forbidden)
+        assert.equal(await page.evaluate(id => window.earModules.showView('sample:' + id,
+          { x: 5, y: 5, width: 400, height: 300 }), id), false)
+        assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].contentView.children.length), 0)
       }
     } finally { await app.close() }
   })

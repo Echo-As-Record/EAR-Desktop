@@ -73,9 +73,11 @@ npm run package:mac-preview -- /path/to/output
 npm run package:win
 ```
 
-安装包与解包目录位于 `release/windows/`。默认生成当前用户安装的 NSIS x64 包。需要随包提供 EarLink 和 MCP 时，应先在本机分别构建两个辅助程序。麦克风录音仍依赖支持 AAC 和 M4A 的 FFmpeg。可通过 `EAR_DESKTOP_FFMPEG_PATH` 指定 `ffmpeg.exe` 绝对路径，也可以加入 PATH。Electron 自带的 `ffmpeg.dll` 不能替代它。
+安装包与解包目录位于 `release/windows/`。默认生成当前用户安装的 NSIS x64 包。需要随包提供 EarLink 和 MCP 时，应先在本机分别构建两个辅助程序。麦克风录音仍依赖支持 AAC 和 M4A 的 FFmpeg。可通过 `EAR_DESKTOP_FFMPEG_PATH` 指定 `ffmpeg.exe` 绝对路径。未指定时开发版先检查 `tools/ffmpeg/ffmpeg.exe`，再查 PATH。该可执行文件不入库，不随安装包分发。Electron 自带的 `ffmpeg.dll` 不能替代它。
 
 ## EarLink 开发和打包
+
+需要[对话附件归档](integration.md#用-earlink-归档-jsonl)时，构建前设置 `EAR_DESKTOP_API_URL` 和 `EAR_DESKTOP_DIALOGUE_TRANSPORT=earlink`。发送端使用设备邀请指定的中继。下述接收端中继设置只影响手机向桌面同步。
 
 手机到桌面的接收可独立运行。桌面到云端的发送依赖已登录的 EAR API 申请配对并核验设备。桌面主进程通过标准输入输出与 `tools/earlink` 中的辅助程序通信，设备密钥使用操作系统的凭据存储。手机配对状态与接收录音保存在当前桌面用户数据目录的 `earlink/` 下。云端发送的配对和队列按实例与账号保存在 `cloud-sync/`，两条链路使用不同的设备身份。退出桌面应用后停止接收和发送。桌面端用系统播放器播放本机接收的 M4A。
 

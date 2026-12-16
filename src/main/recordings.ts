@@ -211,7 +211,7 @@ export class Recordings {
     active.bytes += samples.byteLength
   }
 
-  async finish(owner: number): Promise<void> {
+  async finish(owner: number): Promise<string | undefined> {
     const active = this.active
     if (active?.owner !== owner) return
     this.active = null
@@ -234,6 +234,7 @@ export class Recordings {
     this.save({ ...row, durationMs: Math.floor(bytes / 32), state: 'saved' })
     // Once the M4A and its state exist, a cleanup failure must not report a failed save.
     try { unlinkSync(input) } catch { /* Keep the source on disk when cleanup fails. */ }
+    return row.id
   }
 
   cloudSource(id: string) {

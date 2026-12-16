@@ -13,8 +13,8 @@ const outcomes: Record<McpCheck, string> = {
   unavailable: '本机 MCP 不可用，请检查安装。',
 }
 
-export function McpSettings({ configured, signedIn, preview }: {
-  configured: boolean | null; signedIn: boolean; preview: boolean
+export function McpSettings({ configured, signedIn }: {
+  configured: boolean | null; signedIn: boolean
 }) {
   const [config, setConfig] = useState<McpConfig | null>()
   const [client, select] = useState<McpClient>('codex')
@@ -23,11 +23,11 @@ export function McpSettings({ configured, signedIn, preview }: {
   const [status, setStatus] = useState('')
   const [revision, refresh] = useState(0)
   useEffect(() => {
-    if (!configured || preview) return
+    if (!configured) return
     let live = true
     void window.ear.mcpConfig().catch(() => null).then(value => { if (live) setConfig(value) })
     return () => { live = false }
-  }, [configured, preview, revision])
+  }, [configured, revision])
 
   async function check() {
     setBusy(true)
@@ -40,7 +40,7 @@ export function McpSettings({ configured, signedIn, preview }: {
   return <section className="settings-group" aria-labelledby="mcp-settings">
     <h3 id="mcp-settings">MCP · AI 客户端</h3>
     <div className="cloud-row mcp-card">
-      {preview ? <p>离线预览不启动 MCP。</p> : configured === false ? <p>构建时尚未配置 EAR 云端地址。</p>
+      {configured === false ? <p>构建时尚未配置 EAR 云端地址。</p>
         : config === undefined ? <p>正在检查本机 MCP…</p>
         : !config ? <>
           <p>未找到 ear-mcp。请安装含 MCP 的版本，源码开发可运行 <code>npm run build:mcp</code>。</p>

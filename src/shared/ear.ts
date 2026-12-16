@@ -71,6 +71,9 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: Failure }
 export const channels = {
   runtime: 'ear:runtime',
   configured: 'ear:configured',
+  address: 'ear:address',
+  localAccount: 'ear:local-account',
+  configure: 'ear:configure',
   uploadProgress: 'ear:upload-progress',
   readAutomaticNote: 'ear:read-automatic-note',
   noteCitation: 'ear:note-citation',
@@ -79,20 +82,28 @@ export const channels = {
   sessionExpired: 'ear:session-expired',
   disconnect: 'ear:disconnect',
   records: 'ear:records',
+  application: 'ear:application',
   weekCoverage: 'ear:week-coverage',
   transcript: 'ear:transcript',
 } as const
 
+export interface ApplicationRow { id: string; title: string; detail: string; at: string | null }
+export interface ApplicationPage { items: ApplicationRow[]; nextCursor: string | null }
+
 export interface EarBridge extends CloudBridge, McpBridge {
   runtime(initialize: boolean): Promise<Result<RuntimeState>>
   configured(): Promise<boolean>
+  address(): Promise<string | null>
+  configure(origin: string): Promise<string | null>
   uploadProgress(id: string): Promise<Result<UploadProgress>>
   readAutomaticNote(receipt: string, expectedArtifactId: string): Promise<Result<AutomaticNoteDetail>>
   noteCitation(artifactId: string, version: number, index: number, receipt: string | null): Promise<Result<EarRecord>>
   requestRecordingNote(id: string): Promise<Result<RecordingNoteProgress>>
-  connect(token: string): Promise<Result<Identity>>
+  localAccount(): Promise<boolean>
+  connect(token: string | null): Promise<Result<Identity>>
   disconnect(): Promise<void>
   onSessionExpired(listener: () => void): () => void
+  application(app: string, cursor: string | null, range?: DayRange): Promise<Result<ApplicationPage>>
   records(kind: RecordKind, cursor: string | null, day: DayRange): Promise<Result<EarPage>>
   weekCoverage(days: DayRange[]): Promise<Result<WeekCoverage>>
   transcript(id: string): Promise<Result<EarRecord>>
