@@ -1,6 +1,17 @@
 # EAR Desktop 重构
 
-**设计阶段，暂不合并。** 本分支从 `dev` 的 [6b8a9bb](https://github.com/Echo-As-Record/EAR-Desktop/tree/6b8a9bb840ce904f1f31d9021b65289b39b90ef7) 开始，保留历史，从空工程重写。目前没有可运行客户端、构建脚本或联调结果。首个提交只清空旧工程；请从其后的提交审阅新版内容。
+**工程初始化阶段，暂不合并。** 本分支从 `dev` 的 [6b8a9bb](https://github.com/Echo-As-Record/EAR-Desktop/tree/6b8a9bb840ce904f1f31d9021b65289b39b90ef7) 开始，保留历史，从空工程重写。首个提交只清空旧工程；请从其后的提交审阅新版内容。
+
+## 运行工程骨架
+
+在 macOS 或 Windows 上使用 Node.js 24 LTS 或 26 和 npm，在仓库根目录运行：
+
+```sh
+npm ci
+npm run dev
+```
+
+预期出现标题为 EAR Desktop 的空白窗口。首轮可能需要从 GitHub 下载 Electron。当前仅实现本地窗口与 React 挂载，无需账号、服务端或采集权限。尚未实现以下业务功能。执行 `npm run check` 做完整工程检查，详见[贡献指南](CONTRIBUTING.md)。
 
 ## 产品定位（方案 A：以 EAR 服务为核心的客户端）
 
@@ -18,7 +29,7 @@ Desktop 负责采集、导入、本地副本的基础管理和服务端交互。
 
 ## 技术基线
 
-采用 Electron、React 和严格模式 TypeScript，Node.js 承担本地 I/O。业务规则不依赖 Electron。每个 Desktop 配置使用一个 SQLite 数据库，按数据空间隔离索引和任务；原件按空间分目录保存。详见 [D001：技术选型](DECISIONS.md#d001) 和 [D006：本地持久化](DECISIONS.md#d006)。这是已确认的设计，不是已实现的工程。
+采用 Electron、React 和严格模式 TypeScript。后续由 Node.js 承担本地 I/O，业务规则不依赖 Electron。每个 Desktop 配置计划使用一个 SQLite 数据库，按数据空间隔离索引和任务；原件按空间分目录保存。详见 [D001：技术选型](DECISIONS.md#d001) 和 [D006：本地持久化](DECISIONS.md#d006)。
 
 ## 模块扩展边界
 

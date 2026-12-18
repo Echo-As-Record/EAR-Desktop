@@ -1,6 +1,14 @@
 # EAR Desktop 核心模块与本地隔离
 
-首版设计，尚未实现。依据 [D001–D007](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。首版只验证[原件往返](README.md#首版交付条件打通原始数据链路)，不依赖处理器和应用上线。
+依据 [D001–D007](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。当前仅实现应用骨架，以下业务模块和[原件往返](README.md#首版交付条件打通原始数据链路)尚未实现。
+
+## 当前工程边界
+
+`src/shell/main` 负责窗口生命周期和权限，加载 `src/ui` 构建出的本地页面。没有 preload、IPC 或远端内容；拒绝新窗口、页面发起的导航和权限申请。引入首个特权操作时需同时增加受限桥接、主进程校验和越权测试。
+
+后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
+
+[依赖检查](scripts/boundaries.mjs)约束相对导入及外部依赖：跨业务模块只走公开入口，UI 和采集器不能直接依赖业务实现，业务不引用具体适配器。它是静态防错检查，不替代运行时隔离或权限审核。
 
 ## 业务模块
 
