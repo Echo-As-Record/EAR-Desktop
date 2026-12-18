@@ -23,5 +23,12 @@ const bridge: DesktopBridge = {
   micBegin: (library) => ipcRenderer.invoke('ear:micBegin', library),
   micWrite: (id, samples) => ipcRenderer.invoke('ear:micWrite', id, samples),
   micStop: (id) => ipcRenderer.invoke('ear:micStop', id),
+  transfers: () => ipcRenderer.invoke('ear:transfers'),
+  setPolicy: (policy) => ipcRenderer.invoke('ear:setPolicy', policy),
+  control: (id, command) => ipcRenderer.invoke('ear:control', id, command),
+  remoteList: (cursor) => ipcRenderer.invoke('ear:remoteList', cursor),
+  remoteDetail: (id) => ipcRenderer.invoke('ear:remoteDetail', id),
+  download: (id) => ipcRenderer.invoke('ear:download', id),
+  cancelDownload: () => ipcRenderer.invoke('ear:cancelDownload'),
 }
 contextBridge.exposeInMainWorld('ear', bridge)

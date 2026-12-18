@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import type { Item, Library, Metadata, Snapshot } from '../contracts/desktop'
+import type { Item, Library, Metadata, RemoteItem, Snapshot } from '../contracts/desktop'
 import type { Session } from './useSession'
 
 const fields = {
@@ -19,7 +19,7 @@ const fields = {
   sha256: 'SHA-256',
 } satisfies Record<keyof Metadata, string>
 
-function Details({ metadata }: { metadata: Metadata }) {
+export function Details({ metadata }: { metadata: Metadata | RemoteItem }) {
   return (
     <dl className="fields">
       {(Object.keys(fields) as (keyof Metadata)[]).map((key) => (

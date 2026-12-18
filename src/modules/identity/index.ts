@@ -188,13 +188,13 @@ export class Identity {
   async authorized<T>(account: Account, operation: (token: string) => Promise<T>) {
     const session = this.active
     if (!session || this.user?.id !== account.userId || account.instanceId !== this.instanceId)
-      throw new SessionError('上传目标不匹配。')
+      throw new SessionError('传输目标不匹配。')
     const epoch = this.epoch
     try {
       await this.verify(session, epoch)
       this.disconnected = false
       const result = await operation(session.access_token)
-      if (this.active !== session || !this.user) throw new SessionError('会话已变化，未确认上传。')
+      if (this.active !== session || !this.user) throw new SessionError('会话已变化，未确认传输。')
       return result
     } catch (error) {
       if (this.epoch === epoch) {

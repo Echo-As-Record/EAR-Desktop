@@ -5,6 +5,9 @@ import { Target, Message } from './Connection'
 import type { Session } from './useSession'
 import { LibraryList } from './LibraryList'
 import { CaptureCenter } from './CaptureCenter'
+import { TransferCenter } from './TransferCenter'
+import { RemoteLibrary } from './RemoteLibrary'
+import { useTransfers, type TransferView } from './useTransfers'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
 const bytes = (n: number) =>
   n < 1024
@@ -72,27 +75,40 @@ function ImportEditor({
   )
 }
 
+const tabs = {
+  account: '账号资料',
+  local: '本机资料',
+  transfers: '传输中心',
+  remote: '服务端原件',
+} as const
+type Tab = keyof typeof tabs
+
 export function Workspace({ session, back }: { session: Session; back?: () => void }) {
   const { user } = session.snapshot
-  const [library, setLibrary] = useState<Library>(user ? 'account' : 'local')
+  const [tab, setTab] = useState<Tab>(user ? 'account' : 'local')
+  const view = useTransfers(session)
   // Remount every library-bound form, filter and row when changing scope.
-  return <Space key={library} library={library} session={session} change={setLibrary} back={back} />
+  return <Space key={tab} tab={tab} session={session} change={setTab} back={back} view={view} />
 }
 
 function Space({
   session,
   back,
-  library,
+  tab,
   change,
+  view,
 }: {
   session: Session
   back: (() => void) | undefined
-  library: Library
-  change: (library: Library) => void
+  tab: Tab
+  change: (tab: Tab) => void
+  view: TransferView
 }) {
   const { pending, busy, sync, run, snapshot, localExit } = session
   const { user } = snapshot
-  const local = library === 'local'
+  const local = tab === 'local'
+  const transferring = /^[a-f0-9-]{36}$/.test(pending)
+  const sending = view.status?.jobs.find((item) => item.state === 'sending')
   if (!user && !local) return null
   const logout = (localOnly: boolean) =>
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
@@ -132,17 +148,17 @@ function Space({
       )}
       {user && (
         <nav aria-label="资料空间" className="space-switch">
-          {(['account', 'local'] as const).map((scope) => (
+          {(Object.keys(tabs) as Tab[]).map((scope) => (
             <button
               key={scope}
-              disabled={busy}
-              aria-pressed={scope === library}
+              disabled={busy && !(transferring && scope === 'transfers')}
+              aria-pressed={scope === tab}
               onClick={() => {
                 session.feedback('')
                 change(scope)
               }}
             >
-              {scope === 'local' ? '本机资料' : '账号资料'}
+              {tabs[scope]}
             </button>
           ))}
         </nav>
@@ -155,6 +171,23 @@ function Space({
         </div>
       )}
       {snapshot.offline && <aside>离线模式 · 可以导入和检查本地副本，重新验证后才能上传。</aside>}
+      {user && tab !== 'transfers' && (sending || view.status?.policy.paused) && (
+        <div className="session-line transfer-hint">
+          <span>
+            {view.status?.policy.paused
+              ? '上传已全局暂停'
+              : sending &&
+                `正在上传 · ${sending.total > 0 ? Math.floor((100 * sending.sent) / sending.total) : 0}%`}
+          </span>
+          <button
+            className="link"
+            disabled={busy && !transferring}
+            onClick={() => change('transfers')}
+          >
+            查看队列
+          </button>
+        </div>
+      )}
       <Warning />
       {!user && pending === 'init' ? (
         <div role="status">正在读取本机资料…</div>
@@ -169,16 +202,23 @@ function Space({
           </button>
         </div>
       )}
-      <div className="panels">
-        <CaptureCenter
-          session={session}
-          library={library}
-          filePanel={<FileImport session={session} library={library} />}
-        />
-        <div inert={pending === 'mic'}>
-          <LibraryList session={session} library={library} onClaim={() => change('account')} />
+      {tab === 'remote' ? (
+        <RemoteLibrary session={session} view={view} />
+      ) : tab === 'transfers' ? (
+        <TransferCenter session={session} view={view} />
+      ) : (
+        <div className="panels">
+          <CaptureCenter
+            session={session}
+            library={tab}
+            policy={view.status?.policy}
+            filePanel={<FileImport session={session} library={tab} />}
+          />
+          <div inert={pending === 'mic'}>
+            <LibraryList session={session} library={tab} onClaim={() => change('account')} />
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

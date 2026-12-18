@@ -159,6 +159,23 @@ function addCaptureSegments(db: DatabaseSync) {
   `)
 }
 
+// Before v5 a pending row only meant “retry manually”. Never promote those
+// historical rows to a network action or infer a cleanup date from server time.
+function addUploadQueue(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE pending_uploads ADD COLUMN status TEXT NOT NULL DEFAULT 'paused'
+      CHECK(status IN ('queued','sending','waiting','paused','blocked'));
+    ALTER TABLE pending_uploads ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0);
+    ALTER TABLE pending_uploads ADD COLUMN retry_at_ms INTEGER CHECK(retry_at_ms >= 0);
+    ALTER TABLE pending_uploads ADD COLUMN retry_not_before_ms INTEGER CHECK(retry_not_before_ms >= 0);
+    ALTER TABLE pending_uploads ADD COLUMN auto_collector TEXT CHECK(auto_collector IN ('file-import','microphone'));
+    ALTER TABLE pending_uploads ADD COLUMN error TEXT;
+    ALTER TABLE upload_receipts ADD COLUMN confirmed_at_ms INTEGER CHECK(confirmed_at_ms >= 0);
+    CREATE INDEX receipt_retention ON upload_receipts(space, confirmed_at_ms);
+    PRAGMA user_version = 5;
+  `)
+}
+
 export function openDatabase(path: string, allowCreate: boolean) {
   const db = new DatabaseSync(path)
   try {
@@ -186,11 +203,15 @@ export function openDatabase(path: string, allowCreate: boolean) {
         addLocalSpace(db)
       } else if (!(
         (version === 3 && tables.join(',') === v3Tables) ||
-        (version === 4 && tables.join(',') === v4Tables)
+        ((version === 4 || version === 5) && tables.join(',') === v4Tables)
       )) {
         throw new StorageError('本地数据库版本或结构不兼容，请勿重建。')
       }
-      if (version !== 4) addCaptureSegments(db)
+      if (version !== 4 && version !== 5) addCaptureSegments(db)
+      if (version !== 5) addUploadQueue(db)
+      // Interrupted PUTs have unknown outcomes. They must retry using the
+      // original account, ID, metadata and bytes, never a new import.
+      db.exec("UPDATE pending_uploads SET status='queued', retry_at_ms=NULL WHERE status='sending'")
       installationId(db)
       if (
         !db

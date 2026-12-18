@@ -92,6 +92,7 @@ it('登录不转入，展示名与原件分离，转移与待上传状态持久�
   expect(store.list('local')[0]?.metadata).toEqual(metadata)
   await store.claim(a, id, () => {})
   await restart()
+  expect(store.jobs(a)).toMatchObject([{ id, state: 'queued', auto: null }])
   expect(existsSync(source)).toBe(false)
   expect(readFileSync(target)).toEqual(readFileSync(fixture))
   expect(store.list('local')).toEqual([])

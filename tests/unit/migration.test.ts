@@ -59,13 +59,13 @@ function demo() {
 
 // Build the actual account-only layout. Never infer an old schema by downgrading
 // user_version on a database produced by today's code.
-function priorSchema(version: 1 | 2 | 3) {
+function priorSchema(version: 1 | 2 | 3 | 4) {
   demo()
   const db = new DatabaseSync(path)
   try {
     db.exec(`
       ${
-        version === 3
+        version >= 3
           ? `CREATE TABLE spaces (
         space TEXT PRIMARY KEY, instance_id TEXT, user_id INTEGER, UNIQUE(instance_id,user_id),
         CHECK ((space='local' AND instance_id IS NULL AND user_id IS NULL) OR
@@ -112,7 +112,7 @@ function priorSchema(version: 1 | 2 | 3) {
         PRAGMA user_version=2;
       `)
     }
-    if (version === 3) {
+    if (version >= 3) {
       db.exec(`
         INSERT INTO spaces VALUES ('local',NULL,NULL);
         CREATE TABLE display_names(space TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,
@@ -125,12 +125,20 @@ function priorSchema(version: 1 | 2 | 3) {
         PRAGMA user_version=3;
       `)
     }
+    if (version === 4) {
+      db.exec(`CREATE TABLE capture_segments (
+         space TEXT NOT NULL, id TEXT NOT NULL, task_id TEXT NOT NULL, collector_id TEXT NOT NULL,
+         segment INTEGER NOT NULL CHECK(segment>=1),PRIMARY KEY(space,id),UNIQUE(space,task_id,segment),
+         FOREIGN KEY(space,id) REFERENCES raw_data(space,id) ON DELETE CASCADE) STRICT;
+         INSERT INTO capture_segments SELECT space,id,id,'file-import',1 FROM raw_data;
+         PRAGMA user_version=4;`)
+    }
   } finally {
     db.close()
   }
 }
 
-it('v1 升级至 v4 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
+it('v1 升级至 v5 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
   priorSchema(1)
   const unavailable = {
     isEncryptionAvailable: () => false,
@@ -174,7 +182,7 @@ it('v1 升级至 v4 后原件、回执和安装身份不变，配置可跨启动
   }
   const check = new DatabaseSync(path, { readOnly: true })
   try {
-    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
     expect(check.prepare('SELECT code FROM diagnostics').get()?.code).toBe('secure-storage')
   } finally {
     check.close()
@@ -185,7 +193,7 @@ it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，�
   priorSchema(2)
   const db = openDatabase(path, false)
   try {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
     expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(
@@ -216,7 +224,7 @@ it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，�
     expect(() => spaceKey({ ...account, userId: 0 })).toThrow(StorageError)
     expect(() => db.exec("INSERT INTO spaces VALUES ('other',NULL,NULL)")).toThrow(/CHECK/)
     expect(() => db.exec("UPDATE spaces SET user_id=1 WHERE space='local'")).toThrow(/CHECK/)
-    db.prepare('INSERT INTO pending_uploads VALUES (?,?)').run(space, id)
+    db.prepare('INSERT INTO pending_uploads(space,id) VALUES (?,?)').run(space, id)
     expect(() =>
       db.prepare('INSERT INTO display_names VALUES (?,?,?)').run('local', id, '本机'),
     ).toThrow(/FOREIGN KEY/)
@@ -224,9 +232,9 @@ it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，�
     db.prepare('INSERT INTO local_copies VALUES (?,?,?)').run('local', id, 'ready')
     db.prepare('INSERT INTO display_names VALUES (?,?,?)').run('local', id, '本机')
     db.prepare('INSERT INTO display_names VALUES (?,?,?)').run(space, id, '账号')
-    expect(() => db.prepare('INSERT INTO pending_uploads VALUES (?,?)').run('local', id)).toThrow(
-      /CHECK/,
-    )
+    expect(() =>
+      db.prepare('INSERT INTO pending_uploads(space,id) VALUES (?,?)').run('local', id),
+    ).toThrow(/CHECK/)
     const op = db.prepare('INSERT INTO copy_operations VALUES (?,?,?,?)')
     expect(() => op.run(device, 'unknown', space, 'prepared')).toThrow(/CHECK/)
     expect(() => op.run(device, 'claim', space, 'unknown')).toThrow(/CHECK/)
@@ -254,13 +262,63 @@ it('v3 资料升级保留展示名称和历史回执，不补造采集关联；�
   }
   const db = openDatabase(path, false)
   try {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(5)
     expect(db.prepare('SELECT * FROM capture_segments').all()).toEqual([])
     expect(() =>
       db
         .prepare('INSERT INTO capture_segments VALUES (?,?,?,?,?)')
         .run('local', id, device, 'file-import', 1),
     ).toThrow(/FOREIGN KEY/)
+  } finally {
+    db.close()
+  }
+})
+
+it.each([3, 4] as const)('v%i 旧待传任务默认暂停，不追溯清理历史回执', (version) => {
+  priorSchema(version)
+  const legacy = new DatabaseSync(path)
+  legacy.prepare('INSERT INTO pending_uploads VALUES (?,?)').run(space, id)
+  legacy.close()
+  const store = new LocalStore(root)
+  try {
+    expect(store.jobs(account)).toEqual([
+      {
+        id,
+        state: 'paused',
+        auto: null,
+        error: null,
+        attempts: 0,
+        retryAt: null,
+        sent: 0,
+        total: 3,
+      },
+    ])
+    const item = store.list(account)[0]!
+    expect(item.pendingUpload).toBe(true)
+    expect(item.receipt).toEqual(receipt)
+    expect(item.capture?.collectorId).toBe(version === 4 ? 'file-import' : undefined)
+    store.cancelJob(account, id)
+    expect(store.due(account, Number.MAX_SAFE_INTEGER)).toEqual([])
+    expect(store.list(account)[0]?.receipt).toEqual(receipt)
+  } finally {
+    store.close()
+  }
+})
+
+it('v4 迁移末段故障回滚，旧待传意图及回执不变', () => {
+  priorSchema(4)
+  const db = new DatabaseSync(path)
+  try {
+    db.prepare('INSERT INTO pending_uploads VALUES (?,?)').run(space, id)
+    db.exec('CREATE INDEX receipt_retention ON raw_data(space,id)')
+    expect(() => openDatabase(path, false)).toThrow(/receipt_retention/)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+    expect(db.prepare('SELECT * FROM pending_uploads').get()).toEqual({ space, id })
+    expect(db.prepare('SELECT * FROM upload_receipts').get()).toEqual({
+      space,
+      id,
+      receipt: JSON.stringify(receipt),
+    })
   } finally {
     db.close()
   }
@@ -356,7 +414,7 @@ it('禁止跨空间引用原件，写入失败时回滚同一事务的其他变�
     expect(() =>
       transaction(db, () => {
         db.exec('DELETE FROM upload_receipts')
-        db.prepare('INSERT INTO upload_receipts VALUES (?,?,?)').run(
+        db.prepare('INSERT INTO upload_receipts(space,id,receipt) VALUES (?,?,?)').run(
           `${account.instanceId}_9`,
           id,
           JSON.stringify(receipt),

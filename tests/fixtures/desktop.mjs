@@ -21,6 +21,13 @@ if (process.env.GITHUB_ACTIONS !== 'true')
 const alt = 'https://desktop-test.invalid'
 const altId = '01941f29-7c00-7a31-8d92-34a6d38c1e71'
 let stored
+let remote
+let bytes
+const transferTest = process.env.EAR_FAKE_STATE === 'transfer'
+dialog.showSaveDialog = async () => ({
+  canceled: false,
+  filePath: path.join(app.getPath('userData'), 'verified.m4a'),
+})
 // Tests must never touch the system trash or any external file.
 const choices =
   process.env.EAR_FAKE_STATE === 'library'
@@ -28,7 +35,7 @@ const choices =
     : process.env.EAR_FAKE_STATE === 'mic'
       ? [0, 1, 1, 1]
       : []
-dialog.showMessageBox = async () => ({ response: choices.shift() ?? 0 })
+dialog.showMessageBox = async () => ({ response: transferTest ? 1 : (choices.shift() ?? 0) })
 shell.trashItem = async (file) => {
   const profile = app.getPath('userData')
   if (!file.startsWith(profile + path.sep)) throw new Error('outside test profile')
@@ -82,6 +89,10 @@ globalThis.fetch = async (url, init) => {
     return Response.json(user)
   }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
+  if (url.startsWith(prefix + '/raw-data?'))
+    return Response.json({ items: remote ? [remote] : [], next_cursor: null })
+  if (remote && url === `${prefix}/raw-data/${remote.id}`) return Response.json(remote)
+  if (remote && url === `${prefix}/raw-data/${remote.id}/file`) return new Response(bytes)
   if (init.method === 'PUT') {
     if (rejectFirst) {
       rejectFirst = false
@@ -111,6 +122,14 @@ globalThis.fetch = async (url, init) => {
       sha256,
       file_size_bytes: file.size,
       uploaded_at: '2026-12-18T00:00:00.000000Z',
+    }
+    bytes = new Uint8Array(await file.arrayBuffer())
+    remote = {
+      ...meta,
+      started_at: meta.started_at.replace('Z', '000Z'),
+      ended_at: meta.ended_at.replace('Z', '000Z'),
+      user_id: user.id,
+      uploaded_at: stored.uploaded_at,
     }
     return Response.json(stored, { status })
   }

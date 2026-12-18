@@ -36,6 +36,17 @@ export function useSession() {
   const pendingRef = useRef(false)
   const initialized = useRef(false)
   const expired = useRef(false)
+  function lock(message: string) {
+    expired.current = true
+    setSnapshot({
+      ...initial,
+      origin: snapshot.origin,
+      localItems: snapshot.localItems,
+      collectors: snapshot.collectors,
+    })
+    feedback(message)
+    setLocalExit(false)
+  }
   function feedback(message: string, success = '') {
     setError(message)
     setNotice(success)
@@ -174,5 +185,6 @@ export function useSession() {
     connect,
     refresh,
     localExit,
+    lock,
   }
 }

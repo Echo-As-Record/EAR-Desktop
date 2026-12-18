@@ -4,7 +4,7 @@ import { ApiError, InstanceMismatch } from '../../infrastructure/http'
 import { CopyError, StorageError } from '../../infrastructure/storage'
 import { CaptureError } from '../../modules/capture'
 import { SessionError } from '../../modules/identity'
-import { TransferError } from '../../modules/transfer'
+import { TransferError, QueueError } from '../../modules/transfer'
 import { LibraryError } from '../../modules/raw-data'
 
 export function failure(code: ErrorCode, error: string): Failure {
@@ -19,7 +19,8 @@ export function publicFailure(error: unknown): Failure {
   if (error instanceof CredentialError) return failure('secure-storage', error.message)
   if (error instanceof SessionError) return failure('session', error.message)
   if (error instanceof CaptureError) return failure('capture', error.message)
-  if (error instanceof TransferError) return failure(error.code, error.message)
+  if (error instanceof TransferError || error instanceof QueueError)
+    return failure(error.code, error.message)
   if (error instanceof StorageError) return failure('storage', error.message)
   if (error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR') {
     if ('errcode' in error && error.errcode === 13)

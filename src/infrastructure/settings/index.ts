@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Account, CollectorSettings } from '../../contracts/desktop'
+import type { Account, CollectorSettings, Policy } from '../../contracts/desktop'
+import { transaction } from '../storage/database'
 import { validateSettings } from '../../modules/capture'
 import { scope, StorageError, uuidPattern } from '../storage/identity'
 
@@ -162,5 +163,25 @@ export class Settings {
 
   setAutoUpload(account: Account, collectorId: string, enabled: boolean) {
     this.write(collectorKey(account, collectorId), 'auto_upload', flag(enabled))
+  }
+
+  transferPolicy(account: Account): Policy {
+    return {
+      paused: this.paused,
+      retention: this.retention(account),
+      auto: {
+        'file-import': this.autoUpload(account, 'file-import'),
+        microphone: this.autoUpload(account, 'microphone'),
+      },
+    }
+  }
+
+  setTransferPolicy(account: Account, policy: Policy) {
+    transaction(this.db, () => {
+      this.paused = policy.paused
+      this.setRetention(account, policy.retention)
+      this.setAutoUpload(account, 'file-import', policy.auto['file-import'])
+      this.setAutoUpload(account, 'microphone', policy.auto.microphone)
+    })
   }
 }

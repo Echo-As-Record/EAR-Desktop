@@ -1,6 +1,6 @@
 # EAR Desktop 核心模块与本地隔离
 
-依据 [D001–D009](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。已实现单账号、本机和账号空间的 M4A 导入与 WAV 录音、确认转入与手动上传。[原件往返](README.md#首版交付条件打通原始数据链路)仍需完成远端查询下载和验证。
+依据 [D001–D009](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。已实现单账号、本机和账号空间、双采集器、传输队列和[原件往返](README.md#首版交付条件打通原始数据链路)。
 
 ## 当前工程边界
 
@@ -14,7 +14,7 @@
 - `register` 调用 `POST /api/dev0-1/auth/register`，只接受普通用户 `201`；不自动登录，不自动重试。密码登录后复核 `/users/me`，记住登录失败时明确提示仅本次有效。受保护请求的 `401 unauthorized` 与 `401 invalid-credentials` 区分处理。
 - `state` 首次读取触发一次恢复。已验证会话在 UI 空闲时在线每 5 分钟、离线每分钟及收到联网事件时复核；可手动 `refresh`。主进程在访问资料和提交异步结果前核对身份，界面到期定时锁定。过期、撤销、目标不符或恢复时非网络错误不授予离线访问。远端退出 `204` 或明确的失效凭据完成退出；其他失败需用户确认仅本地退出。关闭窗口释放内存而不主动撤销远端会话。
 
-当前 `Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 管理本次选择；`Raw Data` 通过 SQLite 索引和分账号原件目录保存 14 字段。`Transfer` 在手动发送时校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。收到 `201` 或 `200` 且 ID、大小、摘要一致后才持久保存回执。失败保留本地副本，手动重试；`409` 不覆盖。现阶段不执行任何自动清理。
+`Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 交付原件；`Raw Data` 按空间保存 14 字段。`Transfer` 在发送前校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。仅 `201` 或 `200` 且 ID、大小、摘要一致才持久保存回执。`409` 不覆盖。传输进度与控制允许在发送期间通过受限 IPC 读取和操作。
 
 后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
 
@@ -58,7 +58,7 @@ Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意�
 
 ## 本地持久化
 
-**当前实现（SQLite `user_version=4`）：** [数据库入口](src/infrastructure/storage/database.ts)在同一事务内升级 v0–v3 联调库。首次运行创建 `installation`；已有库缺少安装身份、版本超前或结构不兼容时停止启动，不自动重置。`spaces` 映射实例与用户；唯一的 `local` 空间不含账号信息。`raw_data` 保存原始字段；`local_copies`、`display_names`、`pending_uploads`、`capture_segments` 和 `upload_receipts` 按 `(space, id)` 引用原件。`(space,task_id,segment)` 唯一；历史资料不回填推测的任务。待传标记仅用于转入后的手动重试，不是后台队列。
+**当前实现（SQLite `user_version=5`）：** [数据库入口](src/infrastructure/storage/database.ts)事务升级 v0–v4。`spaces` 映射实例与用户，唯一的 `local` 空间不含账号信息。`raw_data` 保存原始字段；`local_copies`、`display_names`、`pending_uploads`、`capture_segments` 和 `upload_receipts` 按 `(space, id)` 引用原件。历史任务不自动授权，旧回执不猜测首次确认时间。`sending` 在重启后回到队列，仅匹配的认证账号可继续。
 
 - [分域设置](src/infrastructure/settings/index.ts)：全局暂停、HTTPS 来源与实例绑定、选定的当前地址、账号保留期限和采集器授权分别保存。绑定仅允许通过确认流程更换。策略持久化不等于已有自动执行任务。
 - [凭据适配器](src/infrastructure/credentials/index.ts)：主进程使用 Electron `safeStorage` 保护随机密钥，AES-256-GCM 认证加密一份带过期时间的会话；附加认证数据绑定地址、实例、安装和用户。事务替换 `credentials` 唯一快照，拒绝多条、错配或损坏数据。退出清除不依赖解密。SQLite 结构版本不变。
@@ -137,4 +137,8 @@ Identity 只允许已认证、未退出、未收到失效通知且能确认仍�
 11. 全局暂停后模拟断网重连和客户端重启，检查没有发送请求、队列未丢失；恢复时只发送当前目标下仍获授权的任务。
 12. 用可控时钟验证 7、30、90 天边界。上传等待时间不计入保留期，重试不延长同一副本的期限，到期仍须满足清理条件。
 
-待细化：关闭某个采集器的自动上传时如何处理其已排队任务，以及远端完整性复核的具体方式。未确认前不扩大自动上传或删除范围。
+## 阶段 6 实施边界
+
+- [队列](src/modules/transfer/queue.ts)单并发，`queued/sending/waiting/paused/blocked` 和尝试次数、下次重试时间、来源授权持久化。关闭来源时暂停其自动任务，手动恢复转为该条单独授权。传输层读取的字节进度只在内存。取消或暂停会中断在途请求并阻止旧回执提交。网络或 408、429、502、503、504 单轮最多 5 次（1、2、4、8 秒），500 最多 2 次，遵守 `Retry-After`；401 暂停，冲突或校验错误需人工处理。已完成项不因远端消失自动补传。
+- [远端读取](src/infrastructure/http/remote.ts)核对返回用户、ID 和字段。每页 20 条，按保存时间降序，游标只原样传回。下载前重取详情，用户选择新路径，禁止写入受管目录。临时文件与目标同目录，完整校验并同步后通过独占硬链接发布；不支持硬链接的目标会失败，不覆盖已有文件。取消不支持续传。
+- [到期清理](src/modules/transfer/retention.ts)在窗口运行、账号在线且空闲时按小时检查。排除共享联调实例、未确认或待传原件。核对当前账号的远端详情、首次保存时间和完整文件流，再校验本地原件并复查策略与状态后移入回收站。故障时保留；远端复核与本地回收并非跨服务器原子操作，不能替代独立备份。

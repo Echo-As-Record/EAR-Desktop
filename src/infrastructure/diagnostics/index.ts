@@ -14,6 +14,14 @@ const operations = [
   'select',
   'save',
   'upload',
+  'transfers',
+  'setPolicy',
+  'control',
+  'remoteList',
+  'remoteDetail',
+  'download',
+  'cancelDownload',
+  'retention',
   'audit',
   'rename',
   'remove',
@@ -23,7 +31,7 @@ const operations = [
   'micWrite',
   'micStop',
   'state',
-] as const satisfies readonly ('startup' | keyof DesktopBridge)[]
+] as const satisfies readonly ('startup' | 'retention' | keyof DesktopBridge)[]
 const week = 7 * 24 * 60 * 60 * 1000
 
 // Only local, enumerated events. Do not accept arbitrary messages or request payloads.

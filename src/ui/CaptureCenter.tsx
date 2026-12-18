@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { CollectorId, CollectorSettings, Library } from '../contracts/desktop'
+import type { CollectorId, CollectorSettings, Library, Policy } from '../contracts/desktop'
 import { Microphone, type MicView } from './microphone'
 import type { Session } from './useSession'
 
@@ -139,7 +139,12 @@ function MicPanel({ session, library }: Props) {
   )
 }
 
-export function CaptureCenter({ session, library, filePanel }: Props & { filePanel: ReactNode }) {
+export function CaptureCenter({
+  session,
+  library,
+  filePanel,
+  policy,
+}: Props & { filePanel: ReactNode; policy: Policy | undefined }) {
   const { snapshot, busy, feedback } = session
   const { modules, settings } = snapshot.collectors
   const [selected, setSelected] = useState<CollectorId>('file-import')
@@ -189,7 +194,13 @@ export function CaptureCenter({ session, library, filePanel }: Props & { filePan
             {library === 'local'
               ? '存入本机未归属空间。'
               : `存入 ${snapshot.user?.username} 的账号空间。`}
-            不会自动上传。
+            {library === 'local'
+              ? '不会自动上传。'
+              : !policy
+                ? '请在传输中心确认自动上传设置。'
+                : policy.auto[selected]
+                  ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
+                  : '不会自动上传。'}
           </p>
           {current &&
             (settings[current.id].enabled ? (

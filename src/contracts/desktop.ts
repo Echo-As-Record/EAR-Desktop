@@ -19,6 +19,31 @@ export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
   format: null
 }
 export type Receipt = Schema['Receipt']
+export type RemoteItem = Schema['RawData']
+export type RemotePage = { items: RemoteItem[]; next_cursor: string | null }
+export type UploadJob = {
+  id: string
+  state: 'queued' | 'sending' | 'waiting' | 'paused' | 'blocked'
+  attempts: number
+  retryAt: number | null
+  retryNotBefore?: number
+  auto: CollectorId | null
+  error: string | null
+  sent: number
+  total: number
+}
+export type Policy = {
+  paused: boolean
+  auto: Record<CollectorId, boolean>
+  retention: null | 7 | 30 | 90
+}
+export type Transfers = {
+  jobs: UploadJob[]
+  policy: Policy
+  cleanupAllowed: boolean
+  downloading: { id: string; received: number; total: number } | null
+  revision: number
+}
 export type Item = {
   metadata: Metadata
   receipt: Receipt | null
@@ -85,4 +110,11 @@ export interface DesktopBridge {
   micBegin(library: Library): Promise<Reply<string>>
   micWrite(taskId: string, samples: Int16Array): Promise<Reply<void>>
   micStop(taskId: string): Promise<Reply<Snapshot>>
+  transfers(): Promise<Reply<Transfers>>
+  setPolicy(policy: Policy): Promise<Reply<Transfers>>
+  control(id: string, command: 'pause' | 'resume' | 'cancel'): Promise<Reply<Transfers>>
+  remoteList(cursor?: string): Promise<Reply<RemotePage>>
+  remoteDetail(id: string): Promise<Reply<RemoteItem>>
+  download(id: string): Promise<Reply<Receipt | null>>
+  cancelDownload(): Promise<Reply<void>>
 }

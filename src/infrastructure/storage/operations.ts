@@ -126,7 +126,9 @@ export class CopyOperations {
         this.db
           .prepare("UPDATE capture_segments SET space=? WHERE space='local' AND id=?")
           .run(key, id)
-        this.db.prepare('INSERT INTO pending_uploads(space,id) VALUES (?,?)').run(key, id)
+        this.db
+          .prepare("INSERT INTO pending_uploads(space,id,status) VALUES (?,?,'queued')")
+          .run(key, id)
         this.db.prepare("DELETE FROM local_copies WHERE space='local' AND id=?").run(id)
         this.db.prepare("DELETE FROM raw_data WHERE space='local' AND id=?").run(id)
         this.db.prepare("UPDATE copy_operations SET phase='committed' WHERE id=?").run(id)

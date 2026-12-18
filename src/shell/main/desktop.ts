@@ -16,7 +16,8 @@ import { LocalStore, inspectAudio } from '../../infrastructure/storage'
 import { failure, publicFailure } from './errors'
 import { CaptureError, CaptureHost } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
-import { Transfer, TransferError } from '../../modules/transfer'
+import { TransferError } from '../../modules/transfer'
+import { transferActions } from './transfers'
 import { validCredentials, validForm, validRegistration } from '../ipc/validation'
 import { libraryActions, libraryScope } from './library'
 import { requireId, LibraryError } from '../../modules/raw-data'
@@ -54,7 +55,12 @@ export async function registerDesktop(
         return 'other'
       },
     })
-    return { origin, api, identity, transfer: new Transfer(identity, store, api) }
+    return {
+      origin,
+      api,
+      identity,
+      transfer: transferActions(root, origin, store, settings, identity, api),
+    }
   }
   let target = bind(initial)
   const capture = new CaptureHost(
@@ -102,6 +108,7 @@ export async function registerDesktop(
   let restorePending = true
   let preview: { origin: string; instanceId: string } | null = null
   const reset = () => {
+    target.transfer.suspend()
     target.identity.lock()
     restorePending = true
     preview = null
@@ -155,6 +162,7 @@ export async function registerDesktop(
       await next.identity.connect()
       if (current() !== window) throw new SessionError('窗口已关闭。')
       credentials.forgetSession()
+      target.transfer.suspend()
       settings.selectInstance(pending.origin, pending.instanceId)
       target = next
       capture.clear()
@@ -186,6 +194,7 @@ export async function registerDesktop(
     },
     logout: async (_window, localOnly) => {
       if (typeof localOnly !== 'boolean') throw new SessionError('退出参数无效。')
+      target.transfer.suspend()
       capture.clear()
       await target.identity.logout(localOnly)
       return state()
@@ -230,7 +239,7 @@ export async function registerDesktop(
         cancelId: 0,
         noLink: true,
         message: '允许使用麦克风录音？',
-        detail: `保存位置：${owner === 'local' ? '本机未归属空间' : target.identity.user?.username}。仅本地保存，不会自动上传。请确认已取得相关人员同意。`,
+        detail: `保存位置：${owner === 'local' ? '本机未归属空间' : target.identity.user?.username}。${owner !== 'local' && settings.autoUpload(owner, 'microphone') ? '将自动上传至 ' + target.origin + '，仅限合成音源。' : '仅本地保存，不会自动上传。'}请确认已取得相关人员同意。`,
       })
       if (result.response !== 1 || current() !== window) throw new CaptureError('已取消录音。')
       if (owner !== 'local') account()
@@ -249,6 +258,7 @@ export async function registerDesktop(
       return state()
     },
     remove: async (window, which, id) => {
+      if (which === 'account') target.transfer.assertRemovable(id)
       await library.remove(window, which, id)
       return state()
     },
@@ -256,16 +266,35 @@ export async function registerDesktop(
       const id = requireId(input)
       if (settings.paused || target.identity.status.offline)
         throw new TransferError('请先恢复上传并重新验证当前账号。', 'paused')
-      if (await library.claim(window, id)) await target.transfer.send(id)
+      if (await library.claim(window, id)) await target.transfer.manual(id)
       return state()
     },
     upload: async (_window, id) => {
       if (settings.paused) throw new TransferError('上传已全局暂停。', 'paused')
-      await target.transfer.send(requireId(id))
+      await target.transfer.manual(requireId(id))
       return state()
     },
+    transfers: () => target.transfer.status(),
+    setPolicy: (window, input) => target.transfer.configure(window, input),
+    control: (_w, id, command) => target.transfer.control(id, command),
+    remoteList: (_w, cursor) => target.transfer.list(cursor),
+    remoteDetail: (_w, id) => target.transfer.detail(id),
+    download: (window, id) => target.transfer.download(window, id),
+    cancelDownload: () => target.transfer.cancelDownload(),
   }
   let busy = false
+  let ticking = false
+  const idle = () => !busy && !capture.recording && !!current() && !restorePending
+  setInterval(() => {
+    if (ticking || !idle()) return
+    ticking = true
+    void target.transfer
+      .tick(idle)
+      .catch((error) => diagnostics.record('retention', publicFailure(error).code))
+      .finally(() => {
+        ticking = false
+      })
+  }, 1000).unref()
   for (const [name, action] of Object.entries(actions)) {
     ipcMain.handle(`ear:${name}`, async (event, ...args: unknown[]) => {
       const window = current()
@@ -279,11 +308,17 @@ export async function registerDesktop(
         frame.url !== pageURL
       )
         return failure('denied', '不允许的请求来源。')
-      if (capture.recording && !['state', 'micWrite', 'micStop'].includes(name))
+      const concurrent = ['transfers', 'control', 'cancelDownload', 'setPolicy'].includes(name)
+      if (
+        capture.recording &&
+        !['state', 'micWrite', 'micStop', 'transfers', 'control', 'cancelDownload'].includes(name)
+      )
         return failure('busy', '请先停止录音。')
-      if (busy && name !== 'micStop') return failure('busy', '操作进行中，请稍后再试。')
-      const ownsLock = !busy
-      busy = true
+      if (busy && !concurrent && name !== 'micStop')
+        return failure('busy', '操作进行中，请稍后再试。')
+      if (!['transfers', 'state'].includes(name)) target.transfer.stopCleaning()
+      const ownsLock = !busy && !concurrent
+      if (ownsLock) busy = true
       try {
         const value = await action(window, ...args)
         if (current() !== window) {
@@ -294,6 +329,7 @@ export async function registerDesktop(
       } catch (error) {
         if (current() !== window) reset()
         const result = publicFailure(error)
+        if (!target.identity.user) target.transfer.suspend()
         diagnostics.record(name, result.code)
         return result
       } finally {

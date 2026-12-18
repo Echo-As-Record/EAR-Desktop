@@ -13,7 +13,7 @@ import {
   verifyFile,
 } from './files'
 import { basename, extname, join } from 'node:path'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, SQLOutputValue } from 'node:sqlite'
 import { openDatabase, transaction } from './database'
 import { Settings } from '../settings'
 import { CredentialVault, type SecureStorage } from '../credentials'
@@ -38,9 +38,32 @@ import type {
   Metadata,
   Receipt,
   Selection,
+  UploadJob,
 } from '../../contracts/desktop.js'
 
 export { StorageError, CopyError, digest }
+
+function storedItem(row: Record<string, SQLOutputValue>): Item {
+  return {
+    metadata: JSON.parse(String(row.metadata)),
+    receipt: row.receipt === null ? null : JSON.parse(String(row.receipt)),
+    ...(typeof row.name === 'string' && { displayName: row.name }),
+    ...(row.pending !== null && { pendingUpload: true }),
+    ...(row.task_id !== null && {
+      capture: {
+        taskId: String(row.task_id),
+        collectorId: row.collector_id as CollectorId,
+        segment: Number(row.segment),
+      },
+    }),
+  }
+}
+
+const itemQuery = `SELECT metadata,receipt,name,p.id AS pending,task_id,collector_id,segment
+  FROM raw_data r JOIN local_copies USING(space,id)
+  LEFT JOIN upload_receipts u USING(space,id) LEFT JOIN display_names USING(space,id)
+  LEFT JOIN capture_segments USING(space,id)
+  LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready'`
 
 function timestamp(value: string) {
   const time = Date.parse(value)
@@ -121,6 +144,7 @@ export async function inspectAudio(path: string): Promise<Selection> {
 export class LocalStore {
   private readonly db: DatabaseSync
   private readonly operations: CopyOperations
+  private readonly settings: Settings
   private readonly submitting = new Map<string, Promise<void>>()
   readonly deviceId: string
 
@@ -129,7 +153,7 @@ export class LocalStore {
     try {
       return {
         store,
-        settings: new Settings(store.db),
+        settings: store.settings,
         credentials: new CredentialVault(store.db, system),
         diagnostics: new Diagnostics(store.db),
       }
@@ -154,6 +178,7 @@ export class LocalStore {
       throw new StorageError('已有本地资料但索引缺失，已停止初始化。')
     }
     this.db = openDatabase(database, !existing)
+    this.settings = new Settings(this.db)
     this.deviceId = installationId(this.db)
     this.operations = new CopyOperations(this.db, root)
   }
@@ -165,10 +190,15 @@ export class LocalStore {
         .run(to, space, id, from)
   }
 
-  private async verify(space: string, metadata: Metadata, state: string) {
+  private async verify(space: string, metadata: Metadata, state: string, auto?: CollectorId) {
     try {
       const path = await verifyFile(join(this.root, space), metadata, state === 'writing')
-      this.setState(space, metadata.id, state, 'ready')
+      if (auto) {
+        transaction(this.db, () => {
+          this.enqueue(parseScope(space), metadata.id, auto)
+          this.setState(space, metadata.id, state, 'ready')
+        })
+      } else this.setState(space, metadata.id, state, 'ready')
       return { metadata, path }
     } catch (error) {
       const safe = fileError(error)
@@ -223,26 +253,106 @@ export class LocalStore {
 
   list(account: DataScope): Item[] {
     return this.db
-      .prepare(
-        `SELECT metadata,receipt,name,p.id AS pending,task_id,collector_id,segment FROM raw_data r JOIN local_copies USING(space,id)
-        LEFT JOIN upload_receipts USING(space,id) LEFT JOIN display_names USING(space,id)
-        LEFT JOIN capture_segments USING(space,id)
-        LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready' ORDER BY r.rowid DESC`,
-      )
+      .prepare(`${itemQuery} ORDER BY r.rowid DESC`)
       .all(spaceKey(account))
+      .map(storedItem)
+  }
+
+  due(account: Account, beforeMs: number): Item[] {
+    if (!Number.isSafeInteger(beforeMs)) throw new StorageError('保留期限无效。')
+    return this.db
+      .prepare(
+        `${itemQuery} AND confirmed_at_ms <= ? AND p.id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM copy_operations WHERE id=r.id AND space=r.space)
+         ORDER BY confirmed_at_ms,r.id`,
+      )
+      .all(scope(account), beforeMs)
+      .map(storedItem)
+      .filter(
+        ({ metadata, receipt }) =>
+          receipt?.id === metadata.id &&
+          receipt.sha256 === metadata.sha256 &&
+          receipt.file_size_bytes === metadata.file_size_bytes,
+      )
+  }
+
+  jobs(account: Account): UploadJob[] {
+    return this.db
+      .prepare(
+        `SELECT p.id,status,attempts,retry_at_ms,retry_not_before_ms,auto_collector,error,
+        json_extract(metadata,'$.file_size_bytes') AS total
+        FROM pending_uploads p JOIN raw_data USING(space,id)
+        WHERE p.space=? ORDER BY p.rowid`,
+      )
+      .all(scope(account))
       .map((row) => ({
-        metadata: JSON.parse(String(row.metadata)),
-        receipt: row.receipt === null ? null : JSON.parse(String(row.receipt)),
-        ...(typeof row.name === 'string' && { displayName: row.name }),
-        ...(row.pending !== null && { pendingUpload: true as const }),
-        ...(row.task_id !== null && {
-          capture: {
-            taskId: String(row.task_id),
-            collectorId: row.collector_id as CollectorId,
-            segment: Number(row.segment),
-          },
+        id: String(row.id),
+        state: row.status as UploadJob['state'],
+        attempts: Number(row.attempts),
+        retryAt: row.retry_at_ms === null ? null : Number(row.retry_at_ms),
+        ...(row.retry_not_before_ms !== null && {
+          retryNotBefore: Number(row.retry_not_before_ms),
         }),
+        auto: row.auto_collector as UploadJob['auto'],
+        error: row.error === null ? null : String(row.error),
+        sent: 0,
+        total: Number(row.total),
       }))
+  }
+
+  enqueue(account: Account, id: string, auto: CollectorId | null) {
+    const space = scope(account)
+    if (auto !== null) {
+      // A later setting change or a scan must never enqueue a historical file.
+      // Only the transaction publishing a newly verified copy may insert auto jobs.
+      if (!this.db.isTransaction || !this.settings.autoUpload(account, auto)) return
+      this.db
+        .prepare(
+          `INSERT INTO pending_uploads(space,id,status,auto_collector)
+          SELECT space,id,'queued',collector_id FROM capture_segments JOIN local_copies USING(space,id)
+          WHERE space=? AND id=? AND collector_id=? AND state='writing'
+          AND NOT EXISTS (SELECT 1 FROM upload_receipts WHERE space=? AND id=?)
+          ON CONFLICT(space,id) DO NOTHING`,
+        )
+        .run(space, id, auto, space, id)
+    } else {
+      this.get(account, id)
+      this.db
+        .prepare(
+          `INSERT INTO pending_uploads(space,id,status) VALUES (?,?,'queued')
+          ON CONFLICT(space,id) DO UPDATE SET status='queued', attempts=0,
+            auto_collector=NULL,retry_at_ms=NULL,error=NULL WHERE status<>'sending'`,
+        )
+        .run(space, id)
+    }
+  }
+
+  updateJob(account: Account, job: UploadJob) {
+    if (
+      [job.attempts, job.retryAt ?? 0, job.retryNotBefore ?? 0].some(
+        (value) => !Number.isSafeInteger(value) || value < 0,
+      )
+    )
+      throw new StorageError('上传重试参数无效。')
+    this.db
+      .prepare(
+        `UPDATE pending_uploads SET status=?,attempts=?,retry_at_ms=?,retry_not_before_ms=?,auto_collector=?,error=?
+      WHERE space=? AND id=?`,
+      )
+      .run(
+        job.state,
+        job.attempts,
+        job.retryAt,
+        job.retryNotBefore ?? null,
+        job.auto,
+        job.error,
+        scope(account),
+        job.id,
+      )
+  }
+
+  cancelJob(account: Account, id: string) {
+    this.db.prepare('DELETE FROM pending_uploads WHERE space=? AND id=?').run(scope(account), id)
   }
 
   async save(
@@ -290,6 +400,8 @@ export class LocalStore {
     const { path, durationMs, form, collectorId, taskId, segment } = artifact
     const microphone = collectorId === 'microphone'
     const space = spaceKey(account)
+    // Never enable an upload retroactively while a large file is being copied.
+    const auto = account !== 'local' && this.settings.autoUpload(account, collectorId)
     const endedAt = validate(form, durationMs)
     const selected = selection
     const before = fingerprint(path)
@@ -372,7 +484,7 @@ export class LocalStore {
       this.setState(space, id, 'writing', 'incomplete')
       throw error
     }
-    await this.verify(space, metadata, 'writing')
+    await this.verify(space, metadata, 'writing', auto && !existing ? collectorId : undefined)
   }
 
   get(account: DataScope, id: string): { metadata: Metadata; path: string } {
@@ -433,12 +545,14 @@ export class LocalStore {
     transaction(this.db, () => {
       this.db
         .prepare(
-          'INSERT INTO upload_receipts VALUES (?,?,?) ON CONFLICT(space,id) DO UPDATE SET receipt=excluded.receipt',
+          `INSERT INTO upload_receipts(space,id,receipt,confirmed_at_ms) VALUES (?,?,?,?)
+           ON CONFLICT(space,id) DO UPDATE SET receipt=excluded.receipt,
+             confirmed_at_ms=CASE WHEN json_extract(receipt,'$.uploaded_at')=json_extract(excluded.receipt,'$.uploaded_at')
+                 THEN COALESCE(confirmed_at_ms,excluded.confirmed_at_ms)
+                 ELSE excluded.confirmed_at_ms END`,
         )
-        .run(scope(account), receipt.id, JSON.stringify(receipt))
-      this.db
-        .prepare('DELETE FROM pending_uploads WHERE space=? AND id=?')
-        .run(scope(account), receipt.id)
+        .run(scope(account), receipt.id, JSON.stringify(receipt), Date.now())
+      this.cancelJob(account, receipt.id)
     })
   }
 

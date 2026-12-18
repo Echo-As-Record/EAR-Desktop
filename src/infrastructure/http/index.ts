@@ -1,4 +1,5 @@
 import { openAsBlob } from 'node:fs'
+import { receiveFile, remoteItem, remotePage } from './remote'
 import type { InstanceBinding } from '../settings'
 import { ApiError, InstanceMismatch } from './errors'
 import {
@@ -17,6 +18,7 @@ import {
   type Login,
   type Metadata,
   type Receipt,
+  type RemoteItem,
   type Registration,
   type User,
 } from '../../contracts/desktop'
@@ -129,10 +131,10 @@ function problem(
   return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
 }
 
-async function readObject(response: Response) {
+async function readObject(response: Response, maximum = 64 * 1024) {
   const reader = response.body?.getReader()
   if (!reader) invalid()
-  const bytes = new Uint8Array(64 * 1024)
+  const bytes = new Uint8Array(maximum)
   let size = 0
   while (true) {
     const { done, value } = await reader.read()
@@ -188,6 +190,8 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
     method: TransportRequest['method'],
     token?: string,
     body?: string | FormData,
+    cancel?: AbortSignal,
+    fileSink?: (response: Response, signal: AbortSignal) => Promise<void>,
   ) {
     const headers = new Headers()
     if (token !== undefined) {
@@ -195,7 +199,8 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
       headers.set('Authorization', `Bearer ${token}`)
     }
     if (typeof body === 'string') headers.set('Content-Type', 'application/json')
-    const signal = AbortSignal.timeout(method === 'PUT' ? 20 * 60_000 : 15_000)
+    const timeout = AbortSignal.timeout(method === 'PUT' || fileSink ? 20 * 60_000 : 15_000)
+    const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout
     let response: Response
     try {
       response = await request({
@@ -206,6 +211,7 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
         ...(body !== undefined && { body }),
       })
     } catch (error) {
+      if (cancel?.aborted) throw new ApiError('已停止传输，在途请求可能已送达。', false, 'paused')
       if (error instanceof InstanceMismatch) throw error
       throw transportError(error, signal)
     }
@@ -221,7 +227,19 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
           const error = await readObject(response)
           if (error.status === response.status) type = error.type
         } else await response.body?.cancel()
-        throw problem(response, type, token !== undefined, path)
+        const failure = problem(response, type, token !== undefined, path)
+        failure.status = response.status
+        const hint = response.headers.get('retry-after')
+        if (hint) {
+          const delay = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now()
+          if (Number.isSafeInteger(delay) && delay > 0) failure.retryAfterMs = delay
+        }
+        throw failure
+      }
+      if (fileSink) {
+        if (response.status !== 200 || !response.body) invalid()
+        await fileSink(response, signal)
+        return {}
       }
       if (path === `${api}/auth/logout`) {
         if (response.status !== 204) invalid()
@@ -236,7 +254,10 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
         await response.body?.cancel()
         invalid()
       }
-      return await readObject(response)
+      return await readObject(
+        response,
+        path.startsWith(`${api}/raw-data?`) ? 1024 * 1024 : 64 * 1024,
+      )
     } catch (error) {
       if (error instanceof ApiError) throw error
       invalid()
@@ -338,7 +359,50 @@ export class EarApi {
     await this.send(`${api}/auth/logout`, 'POST', token)
   }
 
-  async upload(token: string, meta: Metadata, path: string): Promise<Receipt> {
+  async list(token: string, userId: number, cursor?: string) {
+    const query = new URLSearchParams({ limit: '20', sort_by: 'uploaded_at', order: 'desc' })
+    if (cursor !== undefined) query.set('cursor', cursor)
+    return remotePage(await this.send(`${api}/raw-data?${query}`, 'GET', token), userId)
+  }
+
+  async detail(token: string, userId: number, id: string) {
+    if (!uuid7.test(id)) invalid()
+    const item = remoteItem(await this.send(`${api}/raw-data/${id}`, 'GET', token), userId)
+    if (item.id !== id) invalid()
+    return item
+  }
+
+  async download(
+    token: string,
+    item: RemoteItem,
+    destination: string | null,
+    signal: AbortSignal,
+    onBytes: (received: number) => void,
+  ): Promise<Receipt> {
+    if (!uuid7.test(item.id)) invalid()
+    await this.send(
+      `${api}/raw-data/${item.id}/file`,
+      'GET',
+      token,
+      undefined,
+      signal,
+      (response, current) => receiveFile(response, item, destination, current, onBytes),
+    )
+    return {
+      id: item.id,
+      sha256: item.sha256,
+      file_size_bytes: item.file_size_bytes,
+      uploaded_at: item.uploaded_at,
+    }
+  }
+
+  async upload(
+    token: string,
+    meta: Metadata,
+    path: string,
+    cancel?: AbortSignal,
+    onBytes?: (sent: number) => void,
+  ): Promise<Receipt> {
     if (!uuid7.test(meta.id) || !/^[0-9a-f]{64}$/.test(meta.sha256))
       throw new ApiError('原件编号或摘要格式错误。')
     const file = await openAsBlob(path, { type: meta.media_type }).catch(() => {
@@ -348,7 +412,29 @@ export class EarApi {
     const body = new FormData()
     body.set('metadata', JSON.stringify(meta))
     body.set('file', file, meta.file_name)
-    const data = await this.send(`${api}/raw-data/${meta.id}`, 'PUT', token, body)
+    // Track only bytes consumed by the request stream, never multipart overhead.
+    // Reading the last byte does not confirm server persistence.
+    const part = body.get('file')
+    if (onBytes && part && typeof part !== 'string') {
+      const stream = part.stream.bind(part)
+      Object.defineProperty(part, 'stream', {
+        value: () => {
+          let sent = 0
+          return stream().pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(bytes, sink) {
+                cancel?.throwIfAborted()
+                sent += bytes.byteLength
+                onBytes(sent)
+                sink.enqueue(bytes)
+              },
+            }),
+          )
+        },
+      })
+    }
+    const data = await this.send(`${api}/raw-data/${meta.id}`, 'PUT', token, body, cancel)
+    cancel?.throwIfAborted()
     const { id, file_size_bytes, sha256, uploaded_at } = data
     if (id !== meta.id || file_size_bytes !== meta.file_size_bytes || sha256 !== meta.sha256)
       throw new ApiError('上传回执与本地原件不一致，未确认上传成功。', false, 'integrity')

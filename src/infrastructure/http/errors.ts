@@ -1,6 +1,8 @@
 import type { ErrorCode } from '../../contracts/errors'
 
 export class ApiError extends Error {
+  status?: number
+  retryAfterMs?: number
   constructor(
     message: string,
     readonly unauthorized = false,

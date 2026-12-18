@@ -454,6 +454,55 @@ article button {
 .task-info {
   margin-bottom: 10px;
 }
+.panels.server-panel {
+  grid-template-columns: minmax(0, 1fr);
+}
+.server-panel .actions {
+  margin: 0;
+}
+.server-panel .file-title,
+.transfer-job b {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.transfer-job .count {
+  flex-shrink: 0;
+}
+.transfer-hint {
+  color: var(--green);
+  background: #e4f1eb;
+  border-radius: 10px;
+  margin-top: 14px;
+  padding: 7px 12px;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-panels section {
+  min-width: 0;
+}
+.transfer-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+.transfer-progress progress {
+  width: 100%;
+  height: 7px;
+  min-width: 0;
+  accent-color: var(--green);
+}
+.transfer-progress small {
+  white-space: nowrap;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.transfer-preferences .remember {
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
+}
+.workspace > .space-switch {
+  flex-wrap: wrap;
+}
 .panels > div {
   min-width: 0;
 }

@@ -29,11 +29,14 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(desktop.windows()).toHaveLength(1)
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
       'audit',
+      'cancelDownload',
       'claim',
       'configure',
       'configureCollectors',
       'connect',
+      'control',
       'discover',
+      'download',
       'login',
       'logout',
       'micBegin',
@@ -41,11 +44,15 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'micWrite',
       'refresh',
       'register',
+      'remoteDetail',
+      'remoteList',
       'remove',
       'rename',
       'save',
       'select',
+      'setPolicy',
       'state',
+      'transfers',
       'upload',
     ])
     expect(await page.evaluate(async () => (await window.ear.select()).ok)).toBe(false)
