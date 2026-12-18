@@ -1,6 +1,0 @@
-.account-app { padding: 24px 32px; overflow: auto; }
-.account-app .hosted-module-bar { padding: 0 0 16px; }
-.account-app article { margin: 14px 0; padding: 16px 20px; overflow-wrap: anywhere; }
-.account-app article p { white-space: pre-wrap; line-height: 1.65; margin: 4px 0; }
-.account-app time, .account-app small { font-size: 13px; color: var(--muted); }
-.account-week { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 12px 0; }
