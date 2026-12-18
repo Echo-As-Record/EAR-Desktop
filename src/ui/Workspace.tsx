@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Selection, Library } from '../contracts/desktop'
 import { Brand, Warning, Wave } from './Brand'
+import { Icon } from './Icon'
 import { Target, Message } from './Connection'
 import type { Session } from './useSession'
 import { LibraryList } from './LibraryList'
@@ -112,113 +113,146 @@ function Space({
   if (!user && !local) return null
   const logout = (localOnly: boolean) =>
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
+  const navigation = (scope: Tab, count?: number) => {
+    const label = tabs[scope]
+    if (!user && scope !== 'local')
+      return (
+        <div className="nav-disabled">
+          <Icon name={scope} />
+          {label}
+        </div>
+      )
+    return (
+      <button
+        aria-label={label}
+        disabled={busy && !(transferring && scope === 'transfers')}
+        aria-current={scope === tab ? 'page' : undefined}
+        onClick={() => {
+          if (scope !== tab) {
+            session.feedback('')
+            change(scope)
+          }
+        }}
+      >
+        <Icon name={scope} size={18} />
+        {label}
+        {count !== undefined && count > 0 && <span className="counter">{count}</span>}
+      </button>
+    )
+  }
   return (
     <div className="workspace">
-      <header>
+      <div className="sidebar">
         <Brand />
-        <div className="account">
+        <nav aria-label="主导航">
+          <div className="group-label">资料库</div>
+          {navigation('account', snapshot.items.length)}
+          {navigation('local', snapshot.localItems.length)}
+          <div className="group-label">传输与服务</div>
+          {navigation('transfers', view.status?.jobs.length)}
+          {navigation('remote')}
+          {!user && <small>登录后可上传和下载原件</small>}
+        </nav>
+        <footer>
           {user ? (
             <>
-              <b>{user.username}</b>
-              <button className="quiet" disabled={busy} onClick={() => logout(false)}>
+              <div className="profile">
+                <span aria-hidden="true">{user.username[0]?.toUpperCase()}</span>
+                <div>
+                  <b title={user.username}>{user.username}</b>
+                  <small>{snapshot.remembered ? '已记住登录' : '仅本次登录'}</small>
+                </div>
+              </div>
+              <small>
+                有效期至
+                <br />
+                {new Date(snapshot.expiresAt!).toLocaleString('zh-CN')}
+              </small>
+              <button className="link" disabled={busy} onClick={() => session.refresh()}>
+                <Icon name="refresh" />
+                {pending === 'refresh' || pending === 'background' ? '验证中…' : '重新验证'}
+              </button>
+              <button className="link" disabled={busy} onClick={() => logout(false)}>
+                <Icon name="logout" />
                 退出登录
               </button>
             </>
           ) : (
-            <button className="quiet" disabled={busy && pending !== 'init'} onClick={back}>
+            <button className="quiet wide" disabled={busy && pending !== 'init'} onClick={back}>
+              <Icon name="back" />
               返回登录
             </button>
           )}
-        </div>
-      </header>
-      <div className="heading">
-        <h1>{user ? '音频工作台' : '本机资料'}</h1>
-        {user && <Target snapshot={snapshot} />}
+        </footer>
       </div>
-      {user && (
-        <div className="session-line">
-          <span>
-            {snapshot.remembered ? '已记住登录' : '仅本次登录'} · 有效期至{' '}
-            {new Date(snapshot.expiresAt!).toLocaleString('zh-CN')}
-          </span>
-          <button className="link" disabled={busy} onClick={() => session.refresh()}>
-            {pending === 'refresh' || pending === 'background' ? '验证中…' : '重新验证'}
-          </button>
+      <div className="page">
+        <header>
+          <h1>{tabs[tab]}</h1>
+          {user ? <Target snapshot={snapshot} /> : <span className="guest">未登录 · 仅本机</span>}
+        </header>
+        <div className="content">
+          {local && (
+            <div className="local-privacy">
+              <Icon name="local" />
+              <span>
+                <strong>未归属任何账号。</strong> 同一系统账户的使用者可查看。
+                {user ? '确认转入账号后才会上传。' : '登录不会自动转入或上传。'}
+              </span>
+            </div>
+          )}
+          {snapshot.offline && (
+            <aside>离线模式 · 可以导入和检查本地副本，重新验证后才能上传。</aside>
+          )}
+          {user && tab !== 'transfers' && (sending || view.status?.policy.paused) && (
+            <div className="session-line transfer-hint">
+              <span>
+                {view.status?.policy.paused
+                  ? '上传已全局暂停'
+                  : sending &&
+                    `正在上传 · ${sending.total > 0 ? Math.floor((100 * sending.sent) / sending.total) : 0}%`}
+              </span>
+              <button
+                className="link"
+                disabled={busy && !transferring}
+                onClick={() => change('transfers')}
+              >
+                查看队列
+              </button>
+            </div>
+          )}
+          {!user && pending === 'init' ? (
+            <div role="status">正在读取本机资料…</div>
+          ) : (
+            <Message session={session} />
+          )}
+          {localExit && (
+            <div className="fallback">
+              服务器退出未确认。仅退出本机后，远端会话可能仍有效。
+              <button className="quiet" disabled={busy} onClick={() => logout(true)}>
+                仅退出本机
+              </button>
+            </div>
+          )}
+          {tab === 'remote' ? (
+            <RemoteLibrary session={session} view={view} />
+          ) : tab === 'transfers' ? (
+            <TransferCenter session={session} view={view} />
+          ) : (
+            <div className="panels library-panels">
+              <div className="library" inert={pending === 'mic' || pending === 'local-mic'}>
+                <LibraryList session={session} library={tab} onClaim={() => change('account')} />
+              </div>
+              <CaptureCenter
+                session={session}
+                library={tab}
+                policy={view.status?.policy}
+                filePanel={<FileImport session={session} library={tab} />}
+              />
+            </div>
+          )}
         </div>
-      )}
-      {user && (
-        <nav aria-label="资料空间" className="space-switch">
-          {(Object.keys(tabs) as Tab[]).map((scope) => (
-            <button
-              key={scope}
-              disabled={busy && !(transferring && scope === 'transfers')}
-              aria-pressed={scope === tab}
-              onClick={() => {
-                session.feedback('')
-                change(scope)
-              }}
-            >
-              {tabs[scope]}
-            </button>
-          ))}
-        </nav>
-      )}
-      {local && (
-        <div className="local-privacy">
-          <strong>未归属任何账号</strong> ·
-          共用此系统账户的人也可查看。资料只保存在这台电脑，登录不会自动转入或上传。
-          {user ? '转入账号后将从本机未归属列表移出。' : '请先登录，再选择要转入的资料。'}
-        </div>
-      )}
-      {snapshot.offline && <aside>离线模式 · 可以导入和检查本地副本，重新验证后才能上传。</aside>}
-      {user && tab !== 'transfers' && (sending || view.status?.policy.paused) && (
-        <div className="session-line transfer-hint">
-          <span>
-            {view.status?.policy.paused
-              ? '上传已全局暂停'
-              : sending &&
-                `正在上传 · ${sending.total > 0 ? Math.floor((100 * sending.sent) / sending.total) : 0}%`}
-          </span>
-          <button
-            className="link"
-            disabled={busy && !transferring}
-            onClick={() => change('transfers')}
-          >
-            查看队列
-          </button>
-        </div>
-      )}
-      <Warning />
-      {!user && pending === 'init' ? (
-        <div role="status">正在读取本机资料…</div>
-      ) : (
-        <Message session={session} />
-      )}
-      {localExit && (
-        <div className="fallback">
-          服务器退出未确认。仅退出本机后，远端会话可能仍有效。
-          <button className="quiet" disabled={busy} onClick={() => logout(true)}>
-            仅退出本机
-          </button>
-        </div>
-      )}
-      {tab === 'remote' ? (
-        <RemoteLibrary session={session} view={view} />
-      ) : tab === 'transfers' ? (
-        <TransferCenter session={session} view={view} />
-      ) : (
-        <div className="panels">
-          <CaptureCenter
-            session={session}
-            library={tab}
-            policy={view.status?.policy}
-            filePanel={<FileImport session={session} library={tab} />}
-          />
-          <div inert={pending === 'mic' || pending === 'local-mic'}>
-            <LibraryList session={session} library={tab} onClaim={() => change('account')} />
-          </div>
-        </div>
-      )}
+        <Warning />
+      </div>
     </div>
   )
 }
@@ -252,15 +286,19 @@ function FileImport({ session, library }: { session: Session; library: Library }
           }
         />
       ) : (
-        <div className="pick">
+        <button
+          className="pick"
+          aria-label="选择 M4A 文件"
+          disabled={busy}
+          onClick={() => void run('select', () => window.ear.select(library), setFile)}
+        >
           <Wave />
-          <button
-            disabled={busy}
-            onClick={() => void run('select', () => window.ear.select(library), setFile)}
-          >
+          <span>
+            <Icon name="plus" />
             选择 M4A 文件
-          </button>
-        </div>
+          </span>
+          <small>保留源文件，创建本地副本</small>
+        </button>
       )}
     </>
   )

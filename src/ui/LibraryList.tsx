@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Empty, Icon } from './Icon'
 import type { Item, Library, Metadata, RemoteItem, Snapshot } from '../contracts/desktop'
 import type { Session } from './useSession'
 
@@ -154,20 +155,35 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
   return (
     <article>
       <div className="row">
+        <span className="audio-icon">
+          <Icon name={m.source_type === 'microphone' ? 'mic' : 'audio'} size={20} />
+        </span>
         <div className="file-title">
           <b>{displayName || m.file_name}</b>
           <small>
-            {new Date(m.started_at).toLocaleString('zh-CN')} ·{' '}
-            {(m.file_size_bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} KB ·{' '}
-            {m.source_type === 'voice_recorder'
-              ? '录音笔'
-              : m.source_type === 'microphone'
-                ? '麦克风'
-                : '未知来源'}
+            <time dateTime={m.started_at} title={new Date(m.started_at).toLocaleString('zh-CN')}>
+              {new Date(m.started_at).toLocaleString('zh-CN', {
+                dateStyle: 'short',
+                timeStyle: 'short',
+              })}
+            </time>{' '}
+            ·{' '}
+            <span>
+              {(m.file_size_bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} KB
+            </span>{' '}
+            ·{' '}
+            <span>
+              {m.source_type === 'voice_recorder'
+                ? '录音笔'
+                : m.source_type === 'microphone'
+                  ? '麦克风'
+                  : '未知来源'}
+            </span>
           </small>
         </div>
         {snapshot.user && (
           <button className={r ? 'quiet' : ''} disabled={busy || snapshot.offline} onClick={submit}>
+            <Icon name={r ? 'refresh' : 'upload'} size={15} />
             {active
               ? '上传中…'
               : local
@@ -289,17 +305,21 @@ export function LibraryList(props: LibraryProps) {
           </span>
         </h2>
         <button className="quiet" disabled={busy} onClick={audit}>
+          <Icon name="check" size={15} />
           {pending === 'audit' ? '正在检查…' : '检查副本'}
         </button>
       </div>
       <div className="filters">
-        <input
-          aria-label="搜索资料"
-          type="search"
-          value={query}
-          placeholder="搜索名称、说明或 ID"
-          onChange={(e) => setQuery(e.target.value)}
-        />
+        <div className="search">
+          <Icon name="search" size={16} />
+          <input
+            aria-label="搜索资料"
+            type="search"
+            value={query}
+            placeholder="搜索名称、说明或 ID"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
         <select aria-label="筛选来源" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="all">全部来源</option>
           <option value="voice_recorder">录音笔</option>
@@ -315,7 +335,10 @@ export function LibraryList(props: LibraryProps) {
         )}
       </div>
       {visible.length === 0 ? (
-        <div className="empty">{items.length ? '没有匹配的资料' : '暂无录音'}</div>
+        <Empty
+          title={items.length ? '没有匹配的资料' : '暂无录音'}
+          hint={items.length ? '请调整搜索或筛选条件' : '从采集中心导入文件或开始录音'}
+        />
       ) : (
         visible.map((item) => <Row key={item.metadata.id} {...props} item={item} />)
       )}

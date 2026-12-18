@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { CollectorId, CollectorSettings, Library, Policy } from '../contracts/desktop'
 import { Microphone, type MicView } from './microphone'
+import { Icon } from './Icon'
 import type { Session } from './useSession'
 
 type Props = { session: Session; library: Library }
@@ -169,6 +170,7 @@ export function CaptureCenter({
             setEditing(!editing)
           }}
         >
+          <Icon name="settings" size={15} />
           采集设置
         </button>
       </div>
@@ -188,11 +190,12 @@ export function CaptureCenter({
                   setSelected(module.id)
                 }}
               >
+                <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
                 {module.name}
               </button>
             ))}
           </nav>
-          <p>
+          <p className="destination">
             {library === 'local'
               ? '存入本机未归属空间。'
               : `存入 ${snapshot.user?.username} 的账号空间。`}

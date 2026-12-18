@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Receipt, RemoteItem } from '../contracts/desktop'
 import { Details } from './LibraryList'
+import { Empty, Icon } from './Icon'
 import { bytes, Progress } from './TransferCenter'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
@@ -65,8 +66,9 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
     <div className="panels server-panel">
       <section>
         <div className="row library-heading">
-          <h2>服务端原件 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
+          <h2>原件列表 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
           <button className="quiet" disabled={disabled} onClick={() => list()}>
+            <Icon name="refresh" size={15} />
             刷新
           </button>
         </div>
@@ -92,10 +94,15 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
             <code>SHA-256：{receipt.sha256}</code>
           </div>
         )}
-        {rows?.length === 0 && !cursor && <div className="empty">服务器尚无原件</div>}
+        {rows?.length === 0 && !cursor && (
+          <Empty icon="remote" title="服务器尚无原件" hint="可从账号资料中选择原件上传" />
+        )}
         {rows?.map((row) => (
           <article key={row.id}>
             <div className="row">
+              <span className="audio-icon">
+                <Icon name={row.type === 'audio' ? 'audio' : 'remote'} size={20} />
+              </span>
               <div className="file-title">
                 <b>{row.file_name ?? row.id}</b>
                 <small>
@@ -116,6 +123,7 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
                   {details?.id === row.id ? '收起详情' : '详情'}
                 </button>
                 <button disabled={disabled} onClick={() => download(row.id)}>
+                  <Icon name="download" size={15} />
                   下载原件
                 </button>
               </div>

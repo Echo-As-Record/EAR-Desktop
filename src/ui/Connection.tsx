@@ -9,7 +9,7 @@ export function Target({ snapshot }: { snapshot: Snapshot }) {
       <span className={offline ? 'offline' : info ? 'online' : ''}>
         {offline ? '离线' : info ? '已连接' : '未连接'}
       </span>
-      <code>{origin}</code>
+      <code title={origin}>{origin}</code>
       <small>
         {snapshot.environment === 'staging'
           ? '联调实例'

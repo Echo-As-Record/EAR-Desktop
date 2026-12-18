@@ -10,32 +10,35 @@ export function Brand() {
           d="M8 18v5m6-11v16m6-20v24m6-17v10m6-8v5"
         />
       </svg>
-      EAR <span>Desktop</span>
+      <b>
+        EAR <span>Desktop</span>
+      </b>
     </div>
   )
 }
 
 export function Wave() {
   return (
-    <svg className="wave" aria-hidden="true" viewBox="0 0 480 220" fill="none">
-      {Array.from({ length: 81 }, (_, i) => {
-        const t = i / 80
+    <svg className="wave" aria-hidden="true" viewBox="0 0 520 200" fill="none">
+      {Array.from({ length: 104 }, (_, i) => {
+        const x = 2.5 + i * 5,
+          t = i / 103
         const shape =
-          Math.exp(-((t - 0.35) ** 2) / 0.013) + 0.64 * Math.exp(-((t - 0.69) ** 2) / 0.018)
-        const h = 2 + shape * (41 + 31 * Math.sin(i * 7) ** 2 + 18 * Math.cos(i * 13) ** 2)
+          Math.exp(-((t - 0.34) ** 2) / 0.009) +
+          0.62 * Math.exp(-((t - 0.66) ** 2) / 0.018) +
+          0.15 * Math.exp(-((t - 0.13) ** 2) / 0.002)
+        const h = 1.5 + shape * (36 + 34 * Math.sin(i * 7) ** 2 + 20 * Math.cos(i * 13) ** 2)
         return (
           <path
             key={i}
-            d={`M${i * 6} ${110 - h}V${110 + h}`}
-            stroke={i === 38 ? '#e3fa9c' : 'currentColor'}
-            strokeWidth="3"
+            d={`M${x} ${100 - h}v${2 * h}`}
+            stroke="currentColor"
+            strokeWidth="2.8"
             strokeLinecap="round"
-            opacity={i > 38 ? 0.58 : 1}
+            opacity={0.42 + 0.55 * Math.sin(Math.PI * t)}
           />
         )
       })}
-      <path d="M228 6V214" stroke="#e3fa9c" />
-      <circle cx="228" cy="6" r="4" fill="#e3fa9c" />
     </svg>
   )
 }
@@ -56,9 +59,7 @@ export function Warning() {
         <path d="M10 7v5m0 1.5V15" />
       </svg>
       <div>
-        <strong>仅限合成样本</strong>
-        <br />
-        请使用测试账号，禁止导入或上传真实录音及个人信息。
+        <strong>内测版</strong> 请使用测试账号和合成样本，勿导入或上传真实录音及个人信息。
       </div>
     </aside>
   )

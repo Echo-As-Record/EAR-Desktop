@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Empty, Icon } from './Icon'
 import type { Policy, Transfers, UploadJob } from '../contracts/desktop'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
@@ -174,6 +175,7 @@ export function TransferCenter({ view, session }: { view: TransferView; session:
                 void control(() => window.ear.setPolicy({ ...policy, paused: !policy.paused }))
               }
             >
+              <Icon name={policy.paused ? 'play' : 'pause'} size={15} />
               {policy.paused ? '全部恢复' : '全部暂停'}
             </button>
           </div>
@@ -186,7 +188,11 @@ export function TransferCenter({ view, session }: { view: TransferView; session:
               <Job key={job.id} job={job} name={names.get(job.id) ?? job.id} view={view} />
             ))
           ) : (
-            <div className="empty">暂无待上传任务</div>
+            <Empty
+              title="暂无待上传任务"
+              icon="transfers"
+              hint="已完成的上传可在账号资料中查看回执"
+            />
           )}
         </section>
         <Preferences
