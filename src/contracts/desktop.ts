@@ -25,13 +25,27 @@ export type ImportForm = {
   voiceRecorder: boolean
   note: string
 }
-export type Snapshot = { info: Info | null; user: User | null; items: Item[] }
+export type Snapshot = {
+  info: Info | null
+  user: User | null
+  items: Item[]
+  origin: string
+  offline: boolean
+  remembered: boolean
+  expiresAt: string | null
+  warning: string | null
+}
+export type Registration = { username: string; password: string; displayName?: string }
 export type Reply<T> = { ok: true; value: T } | Failure
 export type AuditResult = { snapshot: Snapshot; incomplete: number; orphaned: number }
 export interface DesktopBridge {
   state(): Promise<Reply<Snapshot>>
   connect(): Promise<Reply<Info>>
-  login(username: string, password: string): Promise<Reply<Snapshot>>
+  discover(origin: string): Promise<Reply<Info>>
+  configure(origin: string, instanceId: string): Promise<Reply<Snapshot>>
+  register(input: Registration): Promise<Reply<User>>
+  login(username: string, password: string, remember: boolean): Promise<Reply<Snapshot>>
+  refresh(): Promise<Reply<Snapshot>>
   logout(localOnly: boolean): Promise<Reply<Snapshot>>
   select(): Promise<Reply<Selection | null>>
   save(form: ImportForm): Promise<Reply<Snapshot>>

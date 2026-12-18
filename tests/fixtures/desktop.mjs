@@ -1,25 +1,52 @@
 // Electron test entry only: replace the network before loading the real main process.
-import { dialog } from 'electron'
+import { dialog, safeStorage } from 'electron'
+import process from 'node:process'
+import { Buffer } from 'node:buffer'
+import { URL } from 'node:url'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { TEST_INSTANCE, TEST_ORIGIN } from '../../dist/contracts/desktop.js'
 const { Response } = globalThis
 const user = { id: 1, username: 'test_user', display_name: 'Test', is_admin: false }
 const token = 'synthetic-session'
+// Hosted CI uses Electron's OS-backed implementation with synthetic credentials.
+// On developer machines never prompt for access to the personal login keychain.
+if (process.env.GITHUB_ACTIONS !== 'true')
+  Object.assign(safeStorage, {
+    isEncryptionAvailable: () => true,
+    encryptString: (key) => Buffer.from(key).reverse(),
+    decryptString: (value) => Buffer.from(value).reverse().toString(),
+  })
+const alt = 'https://desktop-test.invalid'
+const altId = '01941f29-7c00-7a31-8d92-34a6d38c1e71'
 let stored
 dialog.showOpenDialog = async () => ({
   canceled: false,
   filePaths: [path.join(import.meta.dirname, 'ear-synthetic.m4a')],
 })
 globalThis.fetch = async (url, init) => {
-  const prefix = TEST_ORIGIN + '/api/dev0-1'
-  if (url === TEST_ORIGIN + '/info')
+  if (process.env.EAR_FAKE_STATE === 'offline')
+    throw new TypeError('offline', { cause: { code: 'ENETUNREACH' } })
+  const origin = new URL(url).origin
+  if (![TEST_ORIGIN, alt].includes(origin)) throw new Error('Unexpected origin')
+  const prefix = origin + '/api/dev0-1'
+  if (url === origin + '/info')
     return Response.json({
       mode: 'normal',
       api_versions: ['dev0-1'],
       server_version: 'test',
-      instance_id: TEST_INSTANCE,
+      instance_id: origin === alt ? altId : TEST_INSTANCE,
     })
+  if (url === prefix + '/auth/register' && init.method === 'POST') {
+    const fields = JSON.parse(init.body)
+    if (
+      fields.username !== user.username ||
+      fields.display_name !== user.display_name ||
+      fields.password !== 'synthetic-only'
+    )
+      return new Response(null, { status: 422 })
+    return Response.json(user, { status: 201 })
+  }
   if (url === prefix + '/auth/login') {
     const credentials = JSON.parse(init.body)
     if (credentials.username !== user.username || credentials.password !== 'synthetic-only')
@@ -31,7 +58,14 @@ globalThis.fetch = async (url, init) => {
   }
   if (init.headers.get('authorization') !== `Bearer ${token}`)
     return new Response(null, { status: 401 })
-  if (url === prefix + '/users/me') return Response.json(user)
+  if (url === prefix + '/users/me') {
+    if (process.env.EAR_FAKE_STATE === 'revoked')
+      return Response.json(
+        { status: 401, type: 'https://example.com/problems/unauthorized' },
+        { status: 401, headers: { 'content-type': 'application/problem+json' } },
+      )
+    return Response.json(user)
+  }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
   if (init.method === 'PUT') {
     const meta = JSON.parse(init.body.get('metadata'))

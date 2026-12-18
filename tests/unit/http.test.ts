@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TEST_INSTANCE, TEST_ORIGIN, type Metadata } from '../../src/contracts/desktop'
-import { EarApi, ApiError } from '../../src/infrastructure/http'
+import { EarApi, ApiError, discoverInstance, InstanceMismatch } from '../../src/infrastructure/http'
 
 const instance = {
   instance_id: TEST_INSTANCE,
@@ -44,6 +44,155 @@ const problem = (status: number, type: string) =>
     { type: 'https://example.com/problems/' + type, status, title: '不应展示', detail: '秘密' },
     { status, headers: { 'Content-Type': 'application/problem+json' } },
   )
+
+describe('服务发现与离线判断（仅模拟请求）', () => {
+  it('规范化源地址后只发一次无凭据的 GET /info，绑定后必须严格匹配实例', async () => {
+    const origin = 'https://ear.example.org'
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(instance))
+    expect(await discoverInstance('https://EAR.example.org:443/', request)).toEqual(instance)
+    expect(request).toHaveBeenCalledTimes(1)
+    const [url, init] = request.mock.calls[0]!
+    expect(url).toBe(`${origin}/info`)
+    expect(init).toMatchObject({
+      method: 'GET',
+      redirect: 'error',
+      credentials: 'omit',
+      signal: expect.any(AbortSignal),
+    })
+    expect(new Headers(init?.headers).has('authorization')).toBe(false)
+    expect(init?.body).toBeUndefined()
+    const client = new EarApi(request, { origin, instanceId: meta.id, protocol: 'dev0-1' })
+    await expect(client.info()).rejects.toBeInstanceOf(InstanceMismatch)
+  })
+  it.each([
+    'http://example.org',
+    'https://name:password@example.org',
+    'https://example.org/path',
+    'https://example.org?x',
+    'https://example.org#x',
+    'https://example.org/..',
+    'https://',
+  ])('拒绝非 HTTPS 源 %s，不发送请求', async (origin) => {
+    const request = vi.fn<typeof fetch>()
+    await expect(discoverInstance(origin, request)).rejects.toMatchObject({ code: 'invalid-input' })
+    expect(request).not.toHaveBeenCalled()
+  })
+  it.each([
+    { mode: 'mock' },
+    { instance_id: 'not-a-uuid' },
+    { instance_id: '01941f29-7c00-4a31-8d92-34a6d38c1e71' },
+    { api_versions: ['dev0-10'] },
+  ])('发现时拒绝不可信身份 %j', async (delta) => {
+    await expect(
+      discoverInstance(TEST_ORIGIN, async () => Response.json({ ...instance, ...delta })),
+    ).rejects.toBeInstanceOf(InstanceMismatch)
+  })
+  it.each([
+    ['ENOTFOUND', 'network'],
+    ['EHOSTUNREACH', 'network'],
+    ['ECONNREFUSED', 'network'],
+    ['UND_ERR_CONNECT_TIMEOUT', 'timeout'],
+    ['CERT_HAS_EXPIRED', 'api'],
+    ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'api'],
+    ['ERR_TLS_CERT_ALTNAME_INVALID', 'api'],
+    ['DEPTH_ZERO_SELF_SIGNED_CERT', 'api'],
+    ['ERR_SSL_BAD_RECORD_MAC_ALERT', 'api'],
+    ['UNKNOWN', 'api'],
+  ])('仅已知网络故障允许离线：%s → %s', async (code, expected) => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(
+        new TypeError('private', { cause: Object.assign(new Error('private-path'), { code }) }),
+      )
+    await expect(new EarApi(request).me(token)).rejects.toMatchObject({
+      code: expected,
+      message: expect.not.stringContaining('private'),
+    })
+  })
+  it.each([
+    () => Response.redirect('https://elsewhere.invalid'),
+    () => new Response(new Uint8Array([255]), { headers: { 'Content-Type': 'application/json' } }),
+    () => new Response('invalid', { headers: { 'Content-Type': 'application/json' } }),
+    () => new Response(null, { status: 503 }),
+    () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.error(Object.assign(new Error('private'), { code: 'ECONNRESET' }))
+          },
+        }),
+        { status: 401, headers: { 'Content-Type': 'application/problem+json' } },
+      ),
+  ])('重定向、错误正文、非成功状态均不是离线信号 %#', async (response) => {
+    await expect(discoverInstance(TEST_ORIGIN, async () => response())).rejects.toMatchObject({
+      code: 'api',
+    })
+  })
+})
+
+describe('注册（仅模拟请求）', () => {
+  const input = { username: 'Alice', password: ' synthetic ' }
+  it.each([{}, { displayName: '测试' }])(
+    '只发送规定的注册字段并返回普通用户，不自动登录 %j',
+    async (optional) => {
+      const request = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(Response.json({ ...account, extra: 'secret' }, { status: 201 }))
+      expect(await new EarApi(request).register({ ...input, ...optional })).toEqual(account)
+      expect(request).toHaveBeenCalledTimes(1)
+      const [url, init] = request.mock.calls[0]!
+      expect(url).toBe(`${apiRoot}/auth/register`)
+      expect(init?.method).toBe('POST')
+      expect(new Headers(init?.headers).has('Authorization')).toBe(false)
+      expect(JSON.parse(String(init?.body))).toStrictEqual({
+        ...input,
+        ...('displayName' in optional ? { display_name: optional.displayName } : {}),
+      })
+    },
+  )
+  it.each([
+    [200, account],
+    [201, { ...account, is_admin: true }],
+    [201, { ...account, username: 'another' }],
+  ] as const)('拒绝意外的注册响应 %#', async (status, data) => {
+    await expect(
+      new EarApi(async () => Response.json(data, { status })).register(input),
+    ).rejects.toMatchObject({ code: 'api' })
+  })
+  it.each([
+    [403, 'registration-disabled', 'denied', '未开放注册'],
+    [409, 'username-taken', 'conflict', '用户名已被占用'],
+    [422, 'validation-error', 'invalid-input', '数据校验失败'],
+  ] as const)('按完整错误 URI 区分注册失败 %i', async (status, type, code, message) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(problem(status, type))
+    await expect(new EarApi(request).register(input)).rejects.toMatchObject({
+      code,
+      message: expect.stringContaining(message),
+      unauthorized: false,
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+  it('不凭相同的错误 URI 后缀认定用户名冲突', async () => {
+    const response = Response.json(
+      { status: 409, type: 'https://other.example/problems/username-taken' },
+      { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+    )
+    await expect(new EarApi(async () => response).register(input)).rejects.toMatchObject({
+      code: 'conflict',
+      message: expect.not.stringContaining('用户名'),
+    })
+  })
+  it('注册限流提示 Retry-After，不自动重试', async () => {
+    const response = problem(429, 'rate-limit-exceeded')
+    response.headers.set('Retry-After', '42')
+    const request = vi.fn<typeof fetch>().mockResolvedValue(response)
+    await expect(new EarApi(request).register(input)).rejects.toMatchObject({
+      code: 'rate-limit',
+      message: expect.stringContaining('42 秒'),
+    })
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('EarApi（仅模拟请求）', () => {
   let directory: string

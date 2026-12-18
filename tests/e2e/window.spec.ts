@@ -29,9 +29,13 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(desktop.windows()).toHaveLength(1)
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
       'audit',
+      'configure',
       'connect',
+      'discover',
       'login',
       'logout',
+      'refresh',
+      'register',
       'save',
       'select',
       'state',
@@ -42,6 +46,17 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       ok: false,
       code: 'session',
     })
+    await page.getByRole('button', { name: '注册账号' }).click()
+    await page.getByLabel('用户名').fill('test_user')
+    await page.getByLabel('展示名（选填）').fill('Test')
+    await page.getByLabel('密码', { exact: true }).fill('synthetic-only')
+    await page.getByLabel('确认密码').fill('different')
+    await page.getByRole('button', { name: '创建账号' }).click()
+    await expect(page.getByRole('alert')).toContainText('不一致')
+    await page.getByLabel('确认密码').fill('synthetic-only')
+    await page.getByRole('button', { name: '创建账号' }).click()
+    await expect(page.getByRole('status')).toContainText('注册成功')
+    await expect(page.getByLabel('密码')).toHaveValue('')
     await page.getByLabel('用户名').fill('test_user')
     await page.getByLabel('密码').fill('not-correct')
     await page.getByRole('button', { name: '登录', exact: true }).click()

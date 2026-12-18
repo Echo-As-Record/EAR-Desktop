@@ -5,10 +5,12 @@ import { scope, StorageError, uuidPattern } from '../storage/identity'
 export type Retention = null | 7 | 30 | 90
 export type InstanceBinding = { origin: string; instanceId: string; protocol: 'dev0-1' }
 
-function httpsOrigin(input: string) {
+export function httpsOrigin(input: string) {
   // Do not silently strip credentials, query strings, or paths when normalizing.
   if (
     typeof input === 'string' &&
+    input.length <= 2048 &&
+    !/\p{Cc}/u.test(input) &&
     /^https:\/\/[^\s@/?#\\%]+\/?$/i.test(input) &&
     URL.canParse(input)
   ) {
@@ -91,6 +93,11 @@ export class Settings {
     const origin = httpsOrigin(input)
     if (typeof instanceId !== 'string' || !uuidPattern.test(instanceId) || protocol !== 'dev0-1')
       throw new StorageError('实例标识或协议版本无效。')
+    // A second host claiming a known UUID must not inherit local data or credentials.
+    const alias = this.db
+      .prepare(`SELECT 1 FROM settings WHERE name='binding' AND scope<>? AND value=?`)
+      .get(`instance:${origin}`, `${instanceId}:${protocol}`)
+    if (alias) throw new StorageError('该实例已绑定其他服务地址，无法自动迁移。')
     this.db
       .prepare(
         `INSERT INTO settings(scope,name,value) VALUES (?,'binding',?)
@@ -101,6 +108,20 @@ export class Settings {
     if (current?.instanceId !== instanceId || current.protocol !== protocol)
       throw new StorageError('已有服务绑定不匹配，未修改设置。')
     return current
+  }
+
+  selectedInstance(fallback: InstanceBinding) {
+    const origin = this.read('global', 'active-origin')
+    if (origin === undefined) return fallback
+    const binding = this.instance(origin)
+    if (!binding) throw new StorageError('找不到已确认的服务器身份。')
+    return binding
+  }
+
+  selectInstance(origin: string, instanceId: string) {
+    const binding = this.ensureInstance(origin, instanceId, 'dev0-1')
+    this.write('global', 'active-origin', binding.origin)
+    return binding
   }
 
   retention(account: Account): Retention {

@@ -5,13 +5,14 @@ import {
   type DesktopBridge,
   type Snapshot,
 } from '../../contracts/desktop'
-import { ApiError, EarApi, InstanceMismatch } from '../../infrastructure/http'
+import { ApiError, EarApi, InstanceMismatch, discoverInstance } from '../../infrastructure/http'
+import { httpsOrigin, type InstanceBinding } from '../../infrastructure/settings'
 import { LocalStore, inspectAudio } from '../../infrastructure/storage'
 import { failure, publicFailure } from './errors'
 import { CaptureError, FileImport } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
 import { Transfer, TransferError } from '../../modules/transfer'
-import { validCredentials, validForm } from '../ipc/validation'
+import { validCredentials, validForm, validRegistration } from '../ipc/validation'
 
 export async function registerDesktop(
   root: string,
@@ -19,8 +20,9 @@ export async function registerDesktop(
   current: () => BrowserWindow | null,
 ) {
   const { store, settings, credentials, diagnostics } = LocalStore.openProfile(root, safeStorage)
-  const binding = settings.ensureInstance(TEST_ORIGIN, TEST_INSTANCE, 'dev0-1')
-  const api = new EarApi(fetch, binding)
+  const initial = settings.selectedInstance(
+    settings.ensureInstance(TEST_ORIGIN, TEST_INSTANCE, 'dev0-1'),
+  )
   try {
     await store.recover()
   } catch (error) {
@@ -28,52 +30,123 @@ export async function registerDesktop(
     store.close()
     throw error
   }
-  const identity = new Identity(api, store.deviceId, binding.instanceId)
+  function bind(binding: InstanceBinding) {
+    const { origin, instanceId } = binding
+    const api = new EarApi(fetch, binding)
+    const deviceId = store.deviceId
+    const identity = new Identity(api, deviceId, instanceId, {
+      read: () => credentials.loadSession(origin, instanceId, deviceId)?.login ?? null,
+      save: (login) => credentials.saveSession({ origin, instanceId, deviceId, login }),
+      clear: () => credentials.forgetSession(),
+      classify(error) {
+        if (error instanceof InstanceMismatch) return 'untrusted'
+        if (error instanceof ApiError) {
+          if (error.unauthorized) return 'revoked'
+          if (error.code === 'network' || error.code === 'timeout') return 'offline'
+        }
+        return 'other'
+      },
+    })
+    return { origin, api, identity, transfer: new Transfer(identity, store, api) }
+  }
+  let target = bind(initial)
   const capture = new FileImport(store, inspectAudio)
-  const transfer = new Transfer(identity, store, api)
+  let restorePending = true
+  let preview: { origin: string; instanceId: string } | null = null
   const reset = () => {
-    identity.lock()
+    target.identity.lock()
+    restorePending = true
+    preview = null
     capture.clear()
   }
   function state(): Snapshot {
-    const user = identity.user
-    if (!user) capture.clear()
-    return { user, info: identity.info, items: user ? store.list(identity.account()) : [] }
+    const status = target.identity.status
+    if (!status.user) capture.clear()
+    return {
+      ...status,
+      origin: target.origin,
+      items: status.user ? store.list(target.identity.account()) : [],
+    }
+  }
+  function signedOut() {
+    if (target.identity.user) throw new SessionError('请先退出当前账号。')
   }
   const actions: Record<
     keyof DesktopBridge,
     (window: BrowserWindow, ...args: unknown[]) => unknown
   > = {
-    state,
-    connect: () => identity.connect(),
-    login: async (_window, username, password) => {
-      if (!validCredentials(username, password))
+    state: async () => {
+      if (restorePending) {
+        restorePending = false
+        await target.identity.restore()
+      }
+      return state()
+    },
+    connect: () => {
+      signedOut()
+      return target.identity.connect()
+    },
+    discover: async (window, input) => {
+      signedOut()
+      preview = null
+      if (typeof input !== 'string') throw new SessionError('服务器地址无效。')
+      const origin = httpsOrigin(input)
+      const info = await discoverInstance(origin)
+      if (current() !== window) throw new SessionError('窗口已关闭。')
+      preview = { origin, instanceId: info.instance_id }
+      return info
+    },
+    configure: async (window, input, id) => {
+      signedOut()
+      const pending = preview
+      preview = null
+      if (!pending || pending.origin !== input || pending.instanceId !== id)
+        throw new SessionError('请重新检查服务器并确认身份。')
+      const next = bind({ ...pending, protocol: 'dev0-1' })
+      await next.identity.connect()
+      if (current() !== window) throw new SessionError('窗口已关闭。')
+      credentials.forgetSession()
+      settings.selectInstance(pending.origin, pending.instanceId)
+      target = next
+      capture.clear()
+      return state()
+    },
+    register: async (window, input) => {
+      signedOut()
+      if (!validRegistration(input))
+        throw new SessionError(
+          '用户名须为 3–32 位字母、数字、短横线或下划线，以字母或数字开头；密码 8–128 个字符，展示名最多 64 个字符。',
+        )
+      await target.identity.connect()
+      if (current() !== window) throw new SessionError('窗口已关闭。')
+      return target.api.register(input)
+    },
+    refresh: async () => {
+      await target.identity.refresh()
+      return state()
+    },
+    login: async (_window, username, password, remember) => {
+      if (!validCredentials(username, password) || typeof remember !== 'boolean')
         throw new SessionError(
           '用户名需为 3–32 位英文字母、数字、短横线或下划线，以字母或数字开头。密码需为 8–128 个字符。',
         )
       capture.clear()
-      await identity.login(String(username), String(password))
+      preview = null
+      await target.identity.login(String(username), String(password), remember)
       return state()
     },
     logout: async (_window, localOnly) => {
       if (typeof localOnly !== 'boolean') throw new SessionError('退出参数无效。')
-      const owner = identity.user ? identity.account() : null
-      try {
-        await identity.logout(localOnly)
-      } catch (e) {
-        if (!(e instanceof ApiError && e.unauthorized)) throw e
-        reset()
-      }
-      if (owner) credentials.clear(owner)
+      await target.identity.logout(localOnly)
       return state()
     },
     audit: async () => {
-      const result = await store.audit(identity.account())
-      identity.account()
+      const result = await store.audit(target.identity.account())
+      target.identity.account()
       return { snapshot: state(), ...result }
     },
     select: async (window) => {
-      const account = identity.account()
+      const account = target.identity.account()
       capture.clear()
       const choice = await dialog.showOpenDialog(window, {
         title: '选择合成测试音频',
@@ -85,7 +158,7 @@ export async function registerDesktop(
     },
     save: async (_window, form) => {
       if (!validForm(form)) throw new CaptureError('请检查采集时间及说明。')
-      await capture.save(identity.account(), form)
+      await capture.save(target.identity.account(), form)
       return state()
     },
     upload: async (_window, id) => {
@@ -95,7 +168,7 @@ export async function registerDesktop(
       )
         throw new TransferError('原件编号无效。')
       if (settings.paused) throw new TransferError('上传已全局暂停。', 'paused')
-      await transfer.send(id)
+      await target.transfer.send(id)
       return state()
     },
   }
@@ -123,8 +196,7 @@ export async function registerDesktop(
         }
         return { ok: true, value }
       } catch (error) {
-        if (error instanceof InstanceMismatch || (error instanceof ApiError && error.unauthorized))
-          reset()
+        if (current() !== window) reset()
         const result = publicFailure(error)
         diagnostics.record(name, result.code)
         return result

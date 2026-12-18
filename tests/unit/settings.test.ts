@@ -64,6 +64,19 @@ it('HTTPS origin 规范化；首次登记和冲突重试都不覆盖已知实例
   )
 })
 
+it('唯一选定的目标跨启动保留，拒绝其他主机冒用既有实例 ID', () => {
+  const first = settings.ensureInstance(origin, account.instanceId, 'dev0-1')
+  expect(settings.selectedInstance(first)).toEqual(first)
+  const next = settings.selectInstance('https://next.example.org', elsewhere.instanceId)
+  expect(() => settings.selectInstance('https://alias.example.org', account.instanceId)).toThrow(
+    StorageError,
+  )
+  expect(() => settings.selectInstance(origin, another.instanceId.replace(/1$/, '3'))).toThrow(
+    StorageError,
+  )
+  expect(new Settings(db).selectedInstance(first)).toEqual(next)
+})
+
 it('拒绝凭据、路径、无效协议、越域标识和非枚举输入，坏输入不入库', () => {
   for (const input of [
     'http://ear.example.org',

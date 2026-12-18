@@ -74,7 +74,18 @@ it('v1 升级至 v2 后原件、回执和安装身份不变，配置可跨启动
     first.settings.paused = true
     first.settings.ensureInstance('https://example.org', account.instanceId, 'dev0-1')
     first.settings.setRetention(account, 30)
-    expect(() => first.credentials.set(account, 'synthetic')).toThrow()
+    expect(() =>
+      first.credentials.saveSession({
+        origin: 'https://example.org',
+        instanceId: account.instanceId,
+        deviceId: device,
+        login: {
+          access_token: 'synthetic',
+          expires_at: '2099-01-01T00:00:00.000000Z',
+          user: { id: account.userId, username: 'test', display_name: 'Test', is_admin: false },
+        },
+      }),
+    ).toThrow()
     first.diagnostics.record('login', 'secure-storage')
     expect(first.store.deviceId).toBe(device)
   } finally {
@@ -85,7 +96,9 @@ it('v1 升级至 v2 后原件、回执和安装身份不变，配置可跨启动
     expect(second.settings.paused).toBe(true)
     expect(second.settings.retention(account)).toBe(30)
     expect(second.settings.instance('https://example.org')?.instanceId).toBe(account.instanceId)
-    expect(second.credentials.get(account)).toBeNull()
+    expect(
+      second.credentials.loadSession('https://example.org', account.instanceId, device),
+    ).toBeNull()
     expect(second.store.list(account)).toEqual([{ metadata: meta, receipt }])
     expect(readFileSync(file, 'utf8')).toBe('abc')
   } finally {

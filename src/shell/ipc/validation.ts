@@ -1,4 +1,18 @@
-import type { ImportForm } from '../../contracts/desktop'
+import type { ImportForm, Registration } from '../../contracts/desktop'
+
+export function validRegistration(input: unknown): input is Registration {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false
+  const { username, password, displayName } = input as Partial<Registration>
+  return (
+    Object.keys(input).every((key) => ['username', 'password', 'displayName'].includes(key)) &&
+    validCredentials(username, password) &&
+    (displayName === undefined ||
+      (typeof displayName === 'string' &&
+        displayName.trim().length > 0 &&
+        [...displayName.trim()].length <= 64 &&
+        !/\p{Cc}/u.test(displayName)))
+  )
+}
 
 export function validCredentials(username: unknown, password: unknown) {
   return (

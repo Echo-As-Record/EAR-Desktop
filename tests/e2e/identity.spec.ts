@@ -1,0 +1,87 @@
+import { test, expect, _electron as electron, type Page } from '@playwright/test'
+import { TEST_ORIGIN } from '../../src/contracts/desktop'
+
+async function launch(mode: string, run: (page: Page) => Promise<void>) {
+  const desktop = await electron.launch({
+    args: [
+      '--user-data-dir=' + test.info().outputPath('identity-profile'),
+      'tests/fixtures/desktop.mjs',
+    ],
+    env: { ...process.env, EAR_FAKE_STATE: mode },
+    timeout: 15000,
+  })
+  try {
+    const page = await desktop.firstWindow()
+    await run(page)
+  } finally {
+    await desktop.close()
+  }
+}
+
+async function login(page: Page) {
+  await page.getByLabel('用户名').fill('test_user')
+  await page.getByLabel('密码').fill('synthetic-only')
+  await page.getByLabel('记住登录').check()
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page.getByText(/已记住登录/)).toBeVisible()
+}
+
+test('更换服务必须先核验并确认，已登录不能直接更换，重启仅恢复原目标', async () => {
+  const alt = 'https://desktop-test.invalid'
+  await launch('online', async (page) => {
+    await expect(page.getByText(TEST_ORIGIN, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '登录', exact: true })).toBeEnabled()
+    expect(
+      await page.evaluate(() => window.ear.configure('https://desktop-test.invalid', 'fake')),
+    ).toMatchObject({ ok: false })
+    await page.getByRole('button', { name: '更换服务器' }).click()
+    await page.getByLabel('服务器地址').fill(alt)
+    await page.getByRole('button', { name: '检查服务器' }).click()
+    await expect(page.getByText('01941f29-7c00-7a31-8d92-34a6d38c1e71')).toBeVisible()
+    await page.getByRole('button', { name: '确认切换' }).click()
+    await expect(page.getByText('服务器已切换，请登录。')).toBeVisible()
+    await login(page)
+    expect(await page.evaluate(() => window.ear.discover('https://example.org'))).toMatchObject({
+      ok: false,
+    })
+    expect(JSON.stringify(await page.evaluate(() => window.ear.state()))).not.toContain(
+      'synthetic-session',
+    )
+  })
+  await launch('online', async (page) => {
+    await expect(page.getByText(/已记住登录/)).toBeVisible()
+    await expect(page.getByText(alt, { exact: true })).toBeVisible()
+  })
+  await launch('revoked', async (page) => {
+    await expect(page.getByLabel('用户名')).toBeVisible()
+    expect(await page.evaluate(() => window.ear.state())).toMatchObject({
+      ok: true,
+      value: { items: [], user: null, remembered: false },
+    })
+  })
+  await launch('offline', async (page) => {
+    await expect(page.getByLabel('用户名')).toBeVisible()
+  })
+})
+
+test('离线仅开放已有会话的本地副本；确认本地退出后不再恢复', async () => {
+  await launch('online', async (page) => {
+    await login(page)
+    await page.getByRole('button', { name: '选择 M4A 文件' }).click()
+    await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
+    await page.getByRole('button', { name: '保存到本地' }).click()
+    await expect(page.getByRole('status')).toHaveText('已保存到本地')
+  })
+  await launch('offline', async (page) => {
+    await expect(page.getByText('离线', { exact: true })).toBeVisible()
+    await expect(page.getByText('ear-synthetic.m4a')).toBeVisible()
+    await expect(page.getByRole('button', { name: '上传', exact: true })).toBeDisabled()
+    await page.getByRole('button', { name: '退出登录' }).click()
+    await page.getByRole('button', { name: '仅退出本机' }).click()
+    await expect(page.getByLabel('用户名')).toBeVisible()
+  })
+  await launch('online', async (page) => {
+    await expect(page.getByLabel('用户名')).toBeVisible()
+    await expect(page.getByText('ear-synthetic.m4a')).toHaveCount(0)
+  })
+})

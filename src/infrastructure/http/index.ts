@@ -1,5 +1,5 @@
 import { openAsBlob } from 'node:fs'
-import type { InstanceBinding } from '../settings'
+import { httpsOrigin, type InstanceBinding } from '../settings'
 import type { ErrorCode } from '../../contracts/errors'
 import {
   TEST_INSTANCE,
@@ -8,6 +8,7 @@ import {
   type Login,
   type Metadata,
   type Receipt,
+  type Registration,
   type User,
 } from '../../contracts/desktop'
 
@@ -28,7 +29,11 @@ export class ApiError extends Error {
   }
 }
 
-export class InstanceMismatch extends ApiError {}
+export class InstanceMismatch extends ApiError {
+  constructor(message: string) {
+    super(message, false, 'instance-mismatch')
+  }
+}
 
 function invalid(): never {
   throw new ApiError('服务端响应格式异常，请检查服务版本。')
@@ -66,30 +71,58 @@ function user(value: unknown): User {
   return { id, username, display_name, is_admin }
 }
 
+function retryHint(value: string | null) {
+  if (!value) return '请稍后再试。'
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+  return Number.isSafeInteger(seconds) && seconds > 0
+    ? `请在 ${seconds} 秒后重试。`
+    : '请稍后再试。'
+}
+
 // Neither a proxy-generated 401 nor invalid login credentials prove a saved token expired.
-function problem(status: number, type: unknown, authenticated: boolean): ApiError {
+function problem(
+  response: Response,
+  type: unknown,
+  authenticated: boolean,
+  path: string,
+): ApiError {
+  const { status } = response
+  if (path === `${api}/auth/register`) {
+    if (status === 403 && type === problems + 'registration-disabled')
+      return new ApiError('该实例未开放注册，请联系管理员。', false, 'denied')
+    if (status === 409 && type === problems + 'username-taken')
+      return new ApiError('用户名已被占用，请更换用户名或尝试登录。', false, 'conflict')
+  }
+  if (status === 409 && type === problems + 'raw-data-conflict' && authenticated)
+    return new ApiError('同一编号的原始数据存在冲突，未覆盖已有数据。', false, 'conflict')
+  if (status === 429)
+    return new ApiError(
+      `请求过于频繁，${retryHint(response.headers.get('Retry-After'))}`,
+      false,
+      'rate-limit',
+    )
   if (status === 401 && authenticated && type === problems + 'unauthorized') {
     return new ApiError('登录状态已失效，请重新登录。', true)
   }
-  if (status === 401 && !authenticated && type === problems + 'invalid-credentials') {
+  if (status === 401 && path === `${api}/auth/login` && type === problems + 'invalid-credentials') {
     return new ApiError('用户名或密码错误。', false, 'invalid-credentials')
   }
   const messages: Record<number, string> = {
     400: '请求格式错误。',
     401: '认证失败，无法确认会话状态。',
     403: '当前账号无操作权限。',
-    409: '同一编号的原始数据存在冲突，未覆盖已有数据。',
+    409: '请求与现有数据冲突，请核对后再试。',
     413: '请求内容超过服务器大小限制。',
     415: '服务器不支持该上传格式。',
     422: '数据校验失败，请检查提交内容。',
-    429: '请求过于频繁，请稍后再试。',
     503: '服务暂不可用，请检查实例配置。',
   }
   const codes: Partial<Record<number, ErrorCode>> = {
     403: 'denied',
     409: 'conflict',
     422: 'invalid-input',
-    429: 'rate-limit',
   }
   return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
 }
@@ -114,17 +147,46 @@ async function readObject(response: Response) {
   )
 }
 
-export class EarApi {
-  constructor(
-    private readonly request: typeof fetch = fetch,
-    private readonly target: InstanceBinding = {
-      origin: TEST_ORIGIN,
-      instanceId: TEST_INSTANCE,
-      protocol: version,
-    },
-  ) {}
+// Offline unlock is allowed only on recognizable transport failures. Node fetch
+// wraps DNS, TCP, certificate and redirect errors alike in TypeError.
+const networkCodes = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+])
+const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT'])
 
-  private async send(
+function transportError(error: unknown, signal: AbortSignal): ApiError {
+  const cause = error instanceof Error ? (error.cause ?? error) : error
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+  if (
+    (signal.aborted && error === signal.reason) ||
+    (typeof code === 'string' && timeoutCodes.has(code))
+  )
+    return new ApiError('请求超时，结果尚未确认。', false, 'timeout')
+  if (typeof code === 'string' && networkCodes.has(code))
+    return new ApiError('网络连接失败，请检查网络和服务地址。', false, 'network')
+  if (typeof code === 'string' && /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code))
+    return new ApiError('无法验证服务器的 TLS 证书或安全连接，已停止请求。')
+  return new ApiError('无法完成请求，请检查网络和服务连接。')
+}
+
+function transport(input: string, request: typeof fetch) {
+  let origin: string
+  try {
+    origin = httpsOrigin(input)
+  } catch {
+    throw new ApiError('服务地址必须是无凭据、无路径的 HTTPS 来源。', false, 'invalid-input')
+  }
+
+  return async function send(
     path: string,
     method: 'GET' | 'POST' | 'PUT',
     token?: string,
@@ -137,8 +199,9 @@ export class EarApi {
     }
     if (typeof body === 'string') headers.set('Content-Type', 'application/json')
     const signal = AbortSignal.timeout(method === 'PUT' ? 20 * 60_000 : 15_000)
+    let response: Response
     try {
-      const response = await this.request(this.target.origin + path, {
+      response = await request(origin + path, {
         method,
         headers,
         signal,
@@ -147,7 +210,14 @@ export class EarApi {
         cache: 'no-store',
         ...(body !== undefined && { body }),
       })
-      if (response.redirected) throw new ApiError('拒绝服务端重定向。')
+    } catch (error) {
+      throw transportError(error, signal)
+    }
+    // From here on a server did respond: no malformed body, redirect, HTTP
+    // status or body read error may grant offline access.
+    try {
+      if (response.redirected || (response.status >= 300 && response.status < 400))
+        throw new ApiError('拒绝服务端重定向。')
       const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
       if (!response.ok) {
         let type: unknown
@@ -155,7 +225,7 @@ export class EarApi {
           const error = await readObject(response)
           if (error.status === response.status) type = error.type
         } else await response.body?.cancel()
-        throw problem(response.status, type, token !== undefined)
+        throw problem(response, type, token !== undefined, path)
       }
       if (path === `${api}/auth/logout`) {
         if (response.status !== 204) invalid()
@@ -163,7 +233,9 @@ export class EarApi {
       }
       if (
         mime !== 'application/json' ||
-        (response.status !== 200 && !(method === 'PUT' && response.status === 201))
+        (path === `${api}/auth/register`
+          ? response.status !== 201
+          : response.status !== 200 && !(method === 'PUT' && response.status === 201))
       ) {
         await response.body?.cancel()
         invalid()
@@ -171,27 +243,62 @@ export class EarApi {
       return await readObject(response)
     } catch (error) {
       if (error instanceof ApiError) throw error
-      if (signal.aborted) throw new ApiError('请求超时，结果尚未确认。', false, 'timeout')
-      if (error instanceof SyntaxError) invalid()
-      throw new ApiError('无法完成请求，请检查网络和服务连接。', false, 'network')
+      invalid()
     }
+  }
+}
+
+async function readInfo(send: ReturnType<typeof transport>): Promise<Info> {
+  const { instance_id, mode, server_version, api_versions } = await send('/info', 'GET')
+  if (mode !== 'normal') throw new InstanceMismatch('未确认正常服务模式，已停止连接。')
+  if (typeof instance_id !== 'string' || !uuid7.test(instance_id))
+    throw new InstanceMismatch('服务实例编号无效，已停止连接。')
+  if (
+    typeof server_version !== 'string' ||
+    !server_version.trim() ||
+    !Array.isArray(api_versions) ||
+    !api_versions.every((v) => typeof v === 'string')
+  )
+    invalid()
+  if (!api_versions.includes(version))
+    throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
+  return { instance_id, mode, server_version, api_versions }
+}
+
+export async function discoverInstance(
+  origin: string,
+  request: typeof fetch = fetch,
+): Promise<Info> {
+  return readInfo(transport(origin, request))
+}
+
+export class EarApi {
+  private readonly send: ReturnType<typeof transport>
+  constructor(
+    request: typeof fetch = fetch,
+    private readonly target: InstanceBinding = {
+      origin: TEST_ORIGIN,
+      instanceId: TEST_INSTANCE,
+      protocol: version,
+    },
+  ) {
+    this.send = transport(target.origin, request)
   }
 
   async info(): Promise<Info> {
-    const { instance_id, mode, server_version, api_versions } = await this.send('/info', 'GET')
-    if (mode !== 'normal') throw new InstanceMismatch('未确认正常服务模式，已停止连接。')
-    if (instance_id !== this.target.instanceId)
+    const info = await readInfo(this.send)
+    if (info.instance_id !== this.target.instanceId)
       throw new InstanceMismatch('目标服务实例不匹配，已停止连接。')
-    if (
-      typeof server_version !== 'string' ||
-      !server_version.trim() ||
-      !Array.isArray(api_versions) ||
-      !api_versions.every((v) => typeof v === 'string')
-    )
-      invalid()
-    if (!api_versions.includes(this.target.protocol))
+    if (this.target.protocol !== version)
       throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
-    return { instance_id, mode, server_version, api_versions }
+    return info
+  }
+
+  async register({ username, password, displayName }: Registration): Promise<User> {
+    const body = JSON.stringify({ username, password, display_name: displayName })
+    const data = user(await this.send(`${api}/auth/register`, 'POST', undefined, body))
+    if (data.username !== username.toLowerCase() || data.is_admin) invalid()
+    return data
   }
 
   async login(username: string, password: string, deviceId: string): Promise<Login> {

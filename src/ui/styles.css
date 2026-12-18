@@ -198,7 +198,84 @@ header {
 .signin {
   display: grid;
   align-items: center;
-  padding: 48px 7vw;
+  padding: 30px 5vw;
+  min-width: 0;
+}
+.signin .eyebrow + aside {
+  margin: 12px 0 19px;
+}
+.signin label {
+  margin-top: 12px;
+}
+.signin .wide {
+  margin-top: 16px;
+}
+.signin small {
+  line-height: 1.5;
+}
+.remember {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+.remember input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--green);
+}
+.target .offline {
+  color: #a95e04;
+}
+.target .offline:before {
+  background: #eb9a30;
+}
+.server-line,
+.session-line {
+  display: flex;
+  gap: 6px 10px;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.session-line {
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.link {
+  background: transparent;
+  color: var(--green);
+  border: none;
+  padding: 3px 0;
+  font-size: 13px;
+}
+.link:enabled:hover {
+  background: transparent;
+  text-decoration: underline;
+}
+.link.switch {
+  display: block;
+  margin: 12px auto 0;
+  font-size: 14px;
+}
+.confirmed dl {
+  padding: 14px 17px;
+  background: #f1f8f4;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.confirmed dd {
+  margin: 0;
+}
+.confirmed dt {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 8px 0 2px;
+}
+.confirmed dt:first-child {
+  margin: 0;
 }
 .signin > div {
   width: 100%;

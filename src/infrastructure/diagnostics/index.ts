@@ -5,6 +5,10 @@ import { errorCodes, type ErrorCode } from '../../contracts/errors'
 const operations = [
   'startup',
   'connect',
+  'discover',
+  'configure',
+  'register',
+  'refresh',
   'login',
   'logout',
   'select',
