@@ -1,0 +1,459 @@
+import { openAsBlob } from 'node:fs'
+import { receiveFile, remoteItem, remotePage } from './remote'
+import type { InstanceBinding } from '../settings'
+import { ApiError, InstanceMismatch } from './errors'
+import {
+  bindTransport,
+  type BoundTarget,
+  type Endpoint,
+  type RequestTransport,
+  type TransportRequest,
+  type TransportTarget,
+} from './transport'
+import type { ErrorCode } from '../../contracts/errors'
+import {
+  TEST_INSTANCE,
+  TEST_ORIGIN,
+  type Info,
+  type Login,
+  type Metadata,
+  type Receipt,
+  type RemoteItem,
+  type Registration,
+  type User,
+} from '../../contracts/desktop'
+
+const version = 'dev0-1'
+const api = `/api/${version}`
+const problems = 'https://example.com/problems/'
+const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const tokenPattern = /^[a-zA-Z0-9._~+/-]+=*$/
+
+export { ApiError, InstanceMismatch } from './errors'
+export {
+  HttpsTransport,
+  type BoundTarget,
+  type Endpoint,
+  type RequestTransport,
+  type TransportRequest,
+  type TransportTarget,
+} from './transport'
+
+function invalid(): never {
+  throw new ApiError('服务端响应格式异常，请检查服务版本。')
+}
+
+function timestamp(value: unknown): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value))
+    invalid()
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 23) !== value.slice(0, 23))
+    invalid()
+  return value
+}
+
+function object(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid()
+  return value as Record<string, unknown>
+}
+
+function user(value: unknown): User {
+  const { id, username, display_name, is_admin } = object(value)
+  if (
+    typeof id !== 'number' ||
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    typeof username !== 'string' ||
+    !/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username) ||
+    typeof display_name !== 'string' ||
+    !display_name.trim() ||
+    [...display_name].length > 64 ||
+    /\p{Cc}/u.test(display_name) ||
+    typeof is_admin !== 'boolean'
+  )
+    invalid()
+  return { id, username, display_name, is_admin }
+}
+
+function retryHint(value: string | null) {
+  if (!value) return '请稍后再试。'
+  const seconds = /^\d+$/.test(value)
+    ? Number(value)
+    : Math.ceil((Date.parse(value) - Date.now()) / 1000)
+  return Number.isSafeInteger(seconds) && seconds > 0
+    ? `请在 ${seconds} 秒后重试。`
+    : '请稍后再试。'
+}
+
+// Neither a proxy-generated 401 nor invalid login credentials prove a saved token expired.
+function problem(
+  response: Response,
+  type: unknown,
+  authenticated: boolean,
+  path: string,
+): ApiError {
+  const { status } = response
+  if (path === `${api}/auth/register`) {
+    if (status === 403 && type === problems + 'registration-disabled')
+      return new ApiError('该实例未开放注册，请联系管理员。', false, 'denied')
+    if (status === 409 && type === problems + 'username-taken')
+      return new ApiError('用户名已被占用，请更换用户名或尝试登录。', false, 'conflict')
+  }
+  if (status === 409 && type === problems + 'raw-data-conflict' && authenticated)
+    return new ApiError('同一编号的原始数据存在冲突，未覆盖已有数据。', false, 'conflict')
+  if (status === 429)
+    return new ApiError(
+      `请求过于频繁，${retryHint(response.headers.get('Retry-After'))}`,
+      false,
+      'rate-limit',
+    )
+  if (status === 401 && authenticated && type === problems + 'unauthorized') {
+    return new ApiError('登录状态已失效，请重新登录。', true)
+  }
+  if (status === 401 && path === `${api}/auth/login` && type === problems + 'invalid-credentials') {
+    return new ApiError('用户名或密码错误。', false, 'invalid-credentials')
+  }
+  const messages: Record<number, string> = {
+    400: '请求格式错误。',
+    401: '认证失败，无法确认会话状态。',
+    403: '当前账号无操作权限。',
+    409: '请求与现有数据冲突，请核对后再试。',
+    413: '请求内容超过服务器大小限制。',
+    415: '服务器不支持该上传格式。',
+    422: '数据校验失败，请检查提交内容。',
+    503: '服务暂不可用，请检查实例配置。',
+  }
+  const codes: Partial<Record<number, ErrorCode>> = {
+    403: 'denied',
+    409: 'conflict',
+    422: 'invalid-input',
+  }
+  return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
+}
+
+async function readObject(response: Response, maximum = 64 * 1024, uploadReceipt = false) {
+  const reader = response.body?.getReader()
+  if (!reader) invalid()
+  const bytes = new Uint8Array(maximum)
+  let size = 0
+  while (true) {
+    const { done, value } = await reader.read().catch(() => {
+      // Only an interrupted stream makes an accepted PUT ambiguous. Malformed
+      // JSON or an invalid receipt must still fail closed without replay.
+      if (!uploadReceipt) return invalid()
+      const interrupted = new ApiError(
+        '读取上传回执中断，服务端可能已经保存原件。',
+        false,
+        'transfer',
+      )
+      interrupted.retryableUpload = true
+      throw interrupted
+    })
+    if (done) break
+    if (size + value.length > bytes.length) {
+      await reader.cancel()
+      invalid()
+    }
+    bytes.set(value, size)
+    size += value.length
+  }
+  return object(
+    JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))),
+  )
+}
+
+// Offline unlock is allowed only on recognizable transport failures. Node fetch
+// wraps DNS, TCP, certificate and redirect errors alike in TypeError.
+const networkCodes = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'ENETDOWN',
+  'EHOSTUNREACH',
+  'EHOSTDOWN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+])
+const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT'])
+
+function transportError(error: unknown, signal: AbortSignal): ApiError {
+  const cause = error instanceof Error ? (error.cause ?? error) : error
+  const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code : undefined
+  if (
+    (signal.aborted && error === signal.reason) ||
+    (typeof code === 'string' && timeoutCodes.has(code))
+  )
+    return new ApiError('请求超时，结果尚未确认。', false, 'timeout')
+  if (typeof code === 'string' && networkCodes.has(code))
+    return new ApiError('网络连接失败，请检查网络和服务地址。', false, 'network')
+  if (typeof code === 'string' && /CERT|TLS|SSL|SELF_SIGNED|UNABLE_TO_VERIFY/.test(code))
+    return new ApiError('无法验证服务器的 TLS 证书或安全连接，已停止请求。')
+  return new ApiError('无法完成请求，请检查网络和服务连接。')
+}
+
+function apiSender(target: TransportTarget, adapter: RequestTransport | typeof fetch) {
+  const request = bindTransport(target, adapter)
+
+  return async function send(
+    path: string,
+    method: TransportRequest['method'],
+    token?: string,
+    body?: string | FormData,
+    cancel?: AbortSignal,
+    fileSink?: (response: Response, signal: AbortSignal) => Promise<void>,
+  ) {
+    const headers = new Headers()
+    if (token !== undefined) {
+      if (!tokenPattern.test(token)) throw new ApiError('本地凭据格式无效，请重新登录。')
+      headers.set('Authorization', `Bearer ${token}`)
+    }
+    if (typeof body === 'string') headers.set('Content-Type', 'application/json')
+    const timeout = AbortSignal.timeout(method === 'PUT' || fileSink ? 20 * 60_000 : 15_000)
+    const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout
+    let response: Response
+    try {
+      response = await request({
+        path,
+        method,
+        headers,
+        signal,
+        ...(body !== undefined && { body }),
+      })
+    } catch (error) {
+      if (cancel?.aborted) throw new ApiError('已停止传输，在途请求可能已送达。', false, 'paused')
+      if (error instanceof InstanceMismatch) throw error
+      throw transportError(error, signal)
+    }
+    // From here on a server did respond: no malformed body, redirect, HTTP
+    // status or body read error may grant offline access.
+    try {
+      if (response.redirected || (response.status >= 300 && response.status < 400))
+        throw new ApiError('拒绝服务端重定向。')
+      const mime = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+      if (!response.ok) {
+        let type: unknown
+        if (mime === 'application/problem+json') {
+          // Status and Retry-After survive even when the optional problem body
+          // is interrupted. Never infer revocation from a bare 401.
+          const error = await readObject(response).catch(() => null)
+          if (error?.status === response.status) type = error.type
+        } else await response.body?.cancel().catch(() => undefined)
+        const failure = problem(response, type, token !== undefined, path)
+        failure.status = response.status
+        const hint = response.headers.get('retry-after')
+        if (hint) {
+          const delay = /^\d+$/.test(hint) ? Number(hint) * 1000 : Date.parse(hint) - Date.now()
+          if (Number.isSafeInteger(delay) && delay > 0) failure.retryAfterMs = delay
+        }
+        throw failure
+      }
+      if (fileSink) {
+        if (response.status !== 200 || !response.body) invalid()
+        await fileSink(response, signal)
+        return {}
+      }
+      if (path === `${api}/auth/logout`) {
+        if (response.status !== 204) invalid()
+        return {}
+      }
+      if (
+        mime !== 'application/json' ||
+        (path === `${api}/auth/register`
+          ? response.status !== 201
+          : response.status !== 200 && !(method === 'PUT' && response.status === 201))
+      ) {
+        await response.body?.cancel()
+        invalid()
+      }
+      return await readObject(
+        response,
+        path.startsWith(`${api}/raw-data?`) ? 1024 * 1024 : 64 * 1024,
+        method === 'PUT',
+      )
+    } catch (error) {
+      if (cancel?.aborted) throw new ApiError('已停止传输，在途请求可能已送达。', false, 'paused')
+      if (error instanceof ApiError) throw error
+      invalid()
+    }
+  }
+}
+
+async function readInfo(send: ReturnType<typeof apiSender>): Promise<Info> {
+  const { instance_id, mode, server_version, api_versions } = await send('/info', 'GET')
+  if (mode !== 'normal') throw new InstanceMismatch('未确认正常服务模式，已停止连接。')
+  if (typeof instance_id !== 'string' || !uuid7.test(instance_id))
+    throw new InstanceMismatch('服务实例编号无效，已停止连接。')
+  if (
+    typeof server_version !== 'string' ||
+    !server_version.trim() ||
+    !Array.isArray(api_versions) ||
+    !api_versions.every((v) => typeof v === 'string')
+  )
+    invalid()
+  if (!api_versions.includes(version))
+    throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
+  return { instance_id, mode, server_version, api_versions }
+}
+
+export async function discoverInstance(
+  origin: string | Endpoint,
+  request: typeof fetch | RequestTransport = fetch,
+): Promise<Info> {
+  const endpoint: Endpoint =
+    typeof origin === 'string' ? { channel: 'https', address: origin } : origin
+  return readInfo(apiSender({ ...endpoint, instanceId: null, protocol: version }, request))
+}
+
+export class EarApi {
+  private readonly send: ReturnType<typeof apiSender>
+  private readonly target: BoundTarget
+  constructor(
+    request: typeof fetch | RequestTransport = fetch,
+    target: InstanceBinding | BoundTarget = {
+      origin: TEST_ORIGIN,
+      instanceId: TEST_INSTANCE,
+      protocol: version,
+    },
+  ) {
+    if (target.protocol !== version || !uuid7.test(target.instanceId))
+      throw new InstanceMismatch('服务器绑定无效。')
+    this.target =
+      'origin' in target
+        ? {
+            channel: 'https',
+            address: target.origin,
+            instanceId: target.instanceId,
+            protocol: target.protocol,
+          }
+        : { ...target }
+    this.send = apiSender(this.target, request)
+  }
+
+  async info(): Promise<Info> {
+    const info = await readInfo(this.send)
+    if (info.instance_id !== this.target.instanceId)
+      throw new InstanceMismatch('目标服务实例不匹配，已停止连接。')
+    return info
+  }
+
+  async register({ username, password, displayName }: Registration): Promise<User> {
+    const body = JSON.stringify({ username, password, display_name: displayName })
+    const data = user(await this.send(`${api}/auth/register`, 'POST', undefined, body))
+    if (data.username !== username.toLowerCase() || data.is_admin) invalid()
+    return data
+  }
+
+  async login(username: string, password: string, deviceId: string): Promise<Login> {
+    const data = await this.send(
+      `${api}/auth/login`,
+      'POST',
+      undefined,
+      JSON.stringify({ username, password, device_id: deviceId }),
+    )
+    const account = user(data.user)
+    if (
+      account.username !== username.toLowerCase() ||
+      typeof data.access_token !== 'string' ||
+      !tokenPattern.test(data.access_token)
+    )
+      invalid()
+    return {
+      user: account,
+      access_token: data.access_token,
+      expires_at: timestamp(data.expires_at),
+    }
+  }
+
+  async me(token: string): Promise<User> {
+    return user(await this.send(`${api}/users/me`, 'GET', token))
+  }
+
+  async logout(token: string): Promise<void> {
+    await this.send(`${api}/auth/logout`, 'POST', token)
+  }
+
+  async list(token: string, userId: number, cursor?: string) {
+    const query = new URLSearchParams({ limit: '20', sort_by: 'uploaded_at', order: 'desc' })
+    if (cursor !== undefined) query.set('cursor', cursor)
+    return remotePage(await this.send(`${api}/raw-data?${query}`, 'GET', token), userId)
+  }
+
+  async detail(token: string, userId: number, id: string) {
+    if (!uuid7.test(id)) invalid()
+    const item = remoteItem(await this.send(`${api}/raw-data/${id}`, 'GET', token), userId)
+    if (item.id !== id) invalid()
+    return item
+  }
+
+  async download(
+    token: string,
+    item: RemoteItem,
+    destination: string | null,
+    signal: AbortSignal,
+    onBytes: (received: number) => void,
+    guard?: () => void,
+  ): Promise<Receipt> {
+    if (!uuid7.test(item.id)) invalid()
+    await this.send(
+      `${api}/raw-data/${item.id}/file`,
+      'GET',
+      token,
+      undefined,
+      signal,
+      (response, current) => receiveFile(response, item, destination, current, onBytes, guard),
+    )
+    return {
+      id: item.id,
+      sha256: item.sha256,
+      file_size_bytes: item.file_size_bytes,
+      uploaded_at: item.uploaded_at,
+    }
+  }
+
+  async upload(
+    token: string,
+    meta: Metadata,
+    path: string,
+    cancel?: AbortSignal,
+    onBytes?: (sent: number) => void,
+  ): Promise<Receipt> {
+    if (!uuid7.test(meta.id) || !/^[0-9a-f]{64}$/.test(meta.sha256))
+      throw new ApiError('原件编号或摘要格式错误。')
+    const file = await openAsBlob(path, { type: meta.media_type }).catch(() => {
+      throw new ApiError('无法读取本地原件。')
+    })
+    if (file.size !== meta.file_size_bytes) throw new ApiError('本地原件大小已变化，请检查文件。')
+    const body = new FormData()
+    body.set('metadata', JSON.stringify(meta))
+    body.set('file', file, meta.file_name)
+    // Track only bytes consumed by the request stream, never multipart overhead.
+    // Reading the last byte does not confirm server persistence.
+    const part = body.get('file')
+    if (onBytes && part && typeof part !== 'string') {
+      const stream = part.stream.bind(part)
+      Object.defineProperty(part, 'stream', {
+        value: () => {
+          let sent = 0
+          return stream().pipeThrough(
+            new TransformStream<Uint8Array, Uint8Array>({
+              transform(bytes, sink) {
+                cancel?.throwIfAborted()
+                sent += bytes.byteLength
+                onBytes(sent)
+                sink.enqueue(bytes)
+              },
+            }),
+          )
+        },
+      })
+    }
+    const data = await this.send(`${api}/raw-data/${meta.id}`, 'PUT', token, body, cancel)
+    cancel?.throwIfAborted()
+    const { id, file_size_bytes, sha256, uploaded_at } = data
+    if (id !== meta.id || file_size_bytes !== meta.file_size_bytes || sha256 !== meta.sha256)
+      throw new ApiError('上传回执与本地原件不一致，未确认上传成功。', false, 'integrity')
+    return { id, file_size_bytes, sha256, uploaded_at: timestamp(uploaded_at) }
+  }
+}

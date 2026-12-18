@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "types": ["node"],
+    "allowJs": true,
+    "noEmit": true
+  },
+  "include": ["tests/**/*.ts", "*.config.ts", "*.config.mts", "scripts/*.mjs"]
+}

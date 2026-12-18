@@ -1,0 +1,74 @@
+import { StrictMode, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { Brand, Wave, Warning } from './Brand'
+import { Icon } from './Icon'
+import { Connection } from './Connection'
+import { Workspace } from './Workspace'
+import { useSession, type Session } from './useSession'
+import './styles.css'
+
+function App() {
+  const session = useSession()
+  const { user } = session.snapshot
+  const [local, setLocal] = useState(false)
+  const change = (next: boolean) => {
+    session.feedback('')
+    setLocal(next)
+  }
+  return (
+    <main aria-label="EAR Desktop">
+      {user || local || session.pending === 'local-mic' ? (
+        <Workspace session={session} back={() => change(false)} />
+      ) : (
+        <SignedOut session={session} change={change} />
+      )}
+    </main>
+  )
+}
+
+function SignedOut({ session, change }: { session: Session; change: (next: boolean) => void }) {
+  return (
+    <div className="login">
+      <section className="art">
+        <Brand />
+        <div className="intro">
+          <h1>音频工作台</h1>
+          <p>录制、导入和管理你的音频原件</p>
+          <div className="graphic">
+            <Wave />
+          </div>
+        </div>
+        <button
+          className="local-entry"
+          aria-label="本机资料"
+          disabled={session.busy && session.pending !== 'init'}
+          onClick={() => change(true)}
+        >
+          <Icon name="local" size={22} />
+          <span>
+            本机资料<small>无需登录，直接录音或导入 M4A</small>
+          </span>
+          <Icon name="forward" size={20} />
+        </button>
+      </section>
+      <section className="signin">
+        <div>
+          {session.pending === 'init' ? (
+            <div role="status">正在核验会话…</div>
+          ) : (
+            <Connection session={session} key={session.snapshot.origin} />
+          )}
+          <Warning />
+        </div>
+      </section>
+    </div>
+  )
+}
+
+const root = document.getElementById('root')
+if (!root) throw new Error('缺少根节点')
+createRoot(root).render(
+  <StrictMode>
+    <App />
+  </StrictMode>,
+)

@@ -1,14 +1,9 @@
----
-audience: ai
-doc-type: guide
-based-on: README.md；docs/architecture.md；docs/integration.md；docs/development.md
----
+# EAR Desktop · AI 开发入口
 
-# AGENTS.md
+- 开工前查阅[重构路线图](ROADMAP.md)，阶段性任务完成后同步进度与遗留问题，不以演示链路代替整阶段验收。
 
-- 先读 [README.md](README.md)，再按任务查阅桌面端的[架构](docs/architecture.md)、[接口](docs/integration.md)和[验收](docs/verification.md)。
-- macOS 和 Windows 共用主线。平台差异集中在 Electron 主进程及发行配置。改动在短期功能分支上开发，按团队流程通过 PR 合回主线。
-- 云端接口、手机上传协议与 MCP 工具由上游 EAR 仓库定义。发现客户端与上游不一致时，记录实际差异及影响范围，再决定在哪一端修正。
-- 用户可见行为、启动命令、配置或验证方式变化时，同步更新对应文档。区分设计、已经实现的行为和有证据支持的验收结果。人工审核字段由审核人填写。
-- 样例和测试使用合成数据。令牌、真实录音、转写、用户数据、证书私钥和签名凭据留在仓库外，也从日志及 PR 说明中排除。
-- 提交前运行 `npm run typecheck`、`npm run build` 和 `git diff --check`。文档改动检查链接，涉及连接、IPC 或结果展示时按[联调指南](docs/verification.md)复验。交付时说明平台和环境，以及仍未验证的项目。
+- 先读 [README](README.md)、[开发与验收](CONTRIBUTING.md)、[架构](ARCHITECTURE.md)、[决策记录](DECISIONS.md)及相关上游契约。开工前检查分支、工作区和任务范围，保留他人改动。重写阶段依据 Desktop #17，不能把旧实现当成新规范。
+- 核心用例不引用 Electron 或具体基础设施；跨模块只用公开入口。不要为了通过检查放宽依赖规则、降低类型检查或关闭沙箱。渲染进程不持有令牌和系统能力。
+- 采集器只交付原件与采集信息；权限、空间归属和上传由框架控制。只用合成样例，不将凭据、用户数据或真实原件写入日志、测试和 PR。Mock 不能作为清理依据。
+- API 或文档冲突时列明证据并暂停争议部分，跨端反馈应由用户授权。重要决策由人确认，AI 不代填审核结论。实现、设计和已验证行为必须分开表述。
+- 同一变更同步代码、测试和相关文档。交付前执行 `npm run check`、`git diff --check`、`git diff --cached --check`，检查文档链接，报告平台、实际结果与未验证项。
