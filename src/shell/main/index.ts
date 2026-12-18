@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session } from 'electron'
+import { app, BrowserWindow, dialog, session } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { registerDesktop } from './desktop'
@@ -47,8 +47,8 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
-void app.whenReady().then(() => {
-  reset = registerDesktop(
+async function initialize() {
+  reset = await registerDesktop(
     join(app.getPath('userData'), 'desktop-dev0-1'),
     pathToFileURL(page).href,
     () => current,
@@ -61,4 +61,17 @@ void app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow()
   })
-})
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else
+  void app
+    .whenReady()
+    .then(initialize)
+    .catch(() => {
+      dialog.showErrorBox(
+        'EAR Desktop 启动失败',
+        '本地存储无法打开或升级，请保留数据目录并检查版本、磁盘空间和备份。',
+      )
+      app.exit(1)
+    })

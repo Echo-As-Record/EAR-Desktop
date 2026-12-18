@@ -1,8 +1,10 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { constants, createReadStream, lstatSync, mkdirSync } from 'node:fs'
-import { copyFile, open, unlink } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { constants, createReadStream, lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { copyFile, open } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync } from 'node:sqlite'
+import { openDatabase, transaction } from './database'
+import { installationId, parseScope, scope, StorageError, uuid7, uuidPattern } from './identity'
 import type {
   Account,
   ImportForm,
@@ -12,24 +14,12 @@ import type {
   Selection,
 } from '../../contracts/desktop.js'
 
-export class StorageError extends Error {}
+export { StorageError }
 
-const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-
-function uuid7() {
-  const bytes = randomBytes(16)
-  bytes.writeUIntBE(Date.now(), 0, 6)
-  bytes[6] = (bytes.readUInt8(6) & 15) | 0x70
-  bytes[8] = (bytes.readUInt8(8) & 63) | 0x80
-  const hex = bytes.toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-function scope({ instanceId, userId }: Account) {
-  if (!uuidPattern.test(instanceId) || !Number.isSafeInteger(userId) || userId < 1) {
-    throw new StorageError('账号信息无效。')
-  }
-  return `${instanceId}_${userId}`
+export async function digest(path: string) {
+  const hash = createHash('sha256')
+  for await (const chunk of createReadStream(path)) hash.update(chunk)
+  return hash.digest('hex')
 }
 
 function timestamp(value: string) {
@@ -125,22 +115,73 @@ export class LocalStore {
 
   constructor(private readonly root: string) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
-    this.db = new DatabaseSync(join(root, 'desktop.sqlite'))
-    this.db.exec(`
-      PRAGMA foreign_keys = ON;
-      CREATE TABLE IF NOT EXISTS installation (singleton INTEGER PRIMARY KEY CHECK(singleton = 1), id TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS items (
-        space TEXT NOT NULL, id TEXT NOT NULL, metadata TEXT NOT NULL, receipt TEXT,
-        PRIMARY KEY (space, id)
-      );`)
-    this.db.prepare('INSERT OR IGNORE INTO installation VALUES (1, ?)').run(uuid7())
-    this.deviceId = String(this.db.prepare('SELECT id FROM installation').get()?.id)
-    if (!uuidPattern.test(this.deviceId)) throw new StorageError('本机身份损坏，请检查本地数据。')
+    const database = join(root, 'desktop.sqlite')
+    const contents = readdirSync(root)
+    const existing = contents.includes('desktop.sqlite')
+    const hasData = contents.some(
+      (name) => name.startsWith('desktop.sqlite-') || uuidPattern.test(name.split('_')[0] ?? ''),
+    )
+    if (existing ? !lstatSync(database).isFile() || !lstatSync(database).size : hasData) {
+      throw new StorageError('已有本地资料但索引缺失，已停止初始化。')
+    }
+    this.db = openDatabase(database, !existing)
+    this.deviceId = installationId(this.db)
+  }
+
+  private async publish(space: string, metadata: Metadata) {
+    const dir = join(this.root, space)
+    if (!uuidPattern.test(metadata.id) || !lstatSync(dir).isDirectory())
+      throw new StorageError('本地路径无效。')
+    const path = join(dir, `${metadata.id}.m4a`)
+    const before = fingerprint(path)
+    if (
+      before.size !== metadata.file_size_bytes ||
+      (await digest(path)) !== metadata.sha256 ||
+      fingerprint(path).key !== before.key
+    ) {
+      throw new StorageError('本地副本校验失败，未发布。')
+    }
+    const file = await open(path, 'r+')
+    try {
+      await file.sync()
+    } finally {
+      await file.close()
+    }
+    this.db
+      .prepare("UPDATE local_copies SET state='ready' WHERE space=? AND id=? AND state='writing'")
+      .run(space, metadata.id)
+  }
+
+  // Called once at startup before opening IPC. Never delete or redispatch uncertain copies.
+  async recover() {
+    const rows = this.db
+      .prepare(
+        `SELECT space,id,metadata FROM raw_data JOIN local_copies USING(space,id) WHERE state='writing'`,
+      )
+      .all()
+    for (const row of rows) {
+      const space = scope(parseScope(String(row.space)))
+      const metadata: Metadata = JSON.parse(String(row.metadata))
+      try {
+        await this.publish(space, metadata)
+      } catch (error) {
+        if (!(error instanceof StorageError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')
+          throw error
+        this.db
+          .prepare(
+            "UPDATE local_copies SET state='incomplete' WHERE space=? AND id=? AND state='writing'",
+          )
+          .run(space, String(row.id))
+      }
+    }
   }
 
   list(account: Account): Item[] {
     return this.db
-      .prepare('SELECT metadata, receipt FROM items WHERE space = ? ORDER BY rowid DESC')
+      .prepare(
+        `SELECT metadata,receipt FROM raw_data r JOIN local_copies USING(space,id)
+        LEFT JOIN upload_receipts USING(space,id) WHERE r.space=? AND state='ready' ORDER BY r.rowid DESC`,
+      )
       .all(scope(account))
       .map((row) => ({
         metadata: JSON.parse(String(row.metadata)),
@@ -165,53 +206,54 @@ export class LocalStore {
     mkdirSync(dir, { recursive: true, mode: 0o700 })
     if (!lstatSync(dir).isDirectory()) throw new StorageError('本地存储目录不可用。')
     const target = join(dir, `${id}.m4a`)
-    await copyFile(path, target, constants.COPYFILE_EXCL)
-    try {
-      const file = await open(target, 'r+')
-      try {
-        await file.sync()
-      } finally {
-        await file.close()
-      }
-      const hash = createHash('sha256')
-      for await (const chunk of createReadStream(target)) hash.update(chunk)
-      if (fingerprint(path).key !== before.key || fingerprint(target).size !== before.size) {
-        throw new StorageError('文件已变化，请重新选择。')
-      }
-      const metadata: Metadata = {
-        id,
-        type: 'audio',
-        source_type: form.voiceRecorder ? 'voice_recorder' : null,
-        source_id: null,
-        capture_device_id: this.deviceId,
-        started_at: form.startedAt,
-        ended_at: endedAt,
-        timezone: form.timezone,
-        file_name: basename(path),
-        media_type: 'audio/mp4',
-        format: null,
-        file_size_bytes: before.size,
-        sha256: hash.digest('hex'),
-        capture_note: form.note || null,
-      }
-      this.db
-        .prepare('INSERT INTO items(space, id, metadata) VALUES (?, ?, ?)')
-        .run(space, id, JSON.stringify(metadata))
-    } catch (error) {
-      await unlink(target).catch(() => undefined)
-      throw error
+    const sha256 = await digest(path)
+    if (fingerprint(path).key !== before.key) {
+      throw new StorageError('文件已变化，请重新选择。')
     }
+    const metadata: Metadata = {
+      id,
+      type: 'audio',
+      source_type: form.voiceRecorder ? 'voice_recorder' : null,
+      source_id: null,
+      capture_device_id: this.deviceId,
+      started_at: form.startedAt,
+      ended_at: endedAt,
+      timezone: form.timezone,
+      file_name: basename(path),
+      media_type: 'audio/mp4',
+      format: null,
+      file_size_bytes: before.size,
+      sha256,
+      capture_note: form.note || null,
+    }
+    transaction(this.db, () => {
+      this.db
+        .prepare('INSERT INTO spaces VALUES (?,?,?) ON CONFLICT(space) DO NOTHING')
+        .run(space, account.instanceId, account.userId)
+      this.db
+        .prepare('INSERT INTO raw_data(space,id,metadata) VALUES (?,?,?)')
+        .run(space, id, JSON.stringify(metadata))
+      this.db.prepare("INSERT INTO local_copies VALUES (?,?,'writing')").run(space, id)
+    })
+    await copyFile(path, target, constants.COPYFILE_EXCL)
+    await this.publish(space, metadata)
   }
 
   get(account: Account, id: string): { metadata: Metadata; path: string } {
     const space = scope(account)
     const row = this.db
-      .prepare('SELECT metadata FROM items WHERE space = ? AND id = ?')
+      .prepare(
+        "SELECT metadata FROM raw_data JOIN local_copies USING(space,id) WHERE space=? AND id=? AND state='ready'",
+      )
       .get(space, id)
     if (!row || !uuidPattern.test(id)) throw new StorageError('未找到本地录音。')
     const metadata: Metadata = JSON.parse(String(row.metadata))
     const path = join(this.root, space, `${id}.m4a`)
-    if (metadata.id !== id || fingerprint(path).size !== metadata.file_size_bytes) {
+    if (
+      metadata.id !== id ||
+      !lstatSync(join(this.root, space)).isDirectory() ||
+      fingerprint(path).size !== metadata.file_size_bytes
+    ) {
       throw new StorageError('本地录音不完整。')
     }
     return { metadata, path }
@@ -227,8 +269,10 @@ export class LocalStore {
     }
     timestamp(receipt.uploaded_at)
     this.db
-      .prepare('UPDATE items SET receipt = ? WHERE space = ? AND id = ?')
-      .run(JSON.stringify(receipt), scope(account), receipt.id)
+      .prepare(
+        'INSERT INTO upload_receipts VALUES (?,?,?) ON CONFLICT(space,id) DO UPDATE SET receipt=excluded.receipt',
+      )
+      .run(scope(account), receipt.id, JSON.stringify(receipt))
   }
 
   close(): void {

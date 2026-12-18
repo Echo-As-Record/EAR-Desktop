@@ -1,27 +1,20 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import type { DesktopBridge, Snapshot } from '../../contracts/desktop'
 import { ApiError, EarApi, InstanceMismatch } from '../../infrastructure/http'
-import { LocalStore, StorageError, inspectAudio } from '../../infrastructure/storage'
+import { LocalStore, StorageError, inspectAudio, digest } from '../../infrastructure/storage'
 import { CaptureError, FileImport } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
 import { Transfer, TransferError } from '../../modules/transfer'
 import { validCredentials, validForm } from '../ipc/validation'
 
-async function digest(path: string) {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
-}
-
-export function registerDesktop(
+export async function registerDesktop(
   root: string,
   pageURL: string,
   current: () => BrowserWindow | null,
 ) {
   const api = new EarApi()
   const store = new LocalStore(root)
+  await store.recover()
   const identity = new Identity(api, store.deviceId)
   const capture = new FileImport(store, inspectAudio)
   const transfer = new Transfer(identity, store, api, digest)

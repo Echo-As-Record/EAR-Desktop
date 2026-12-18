@@ -19,6 +19,8 @@
 
 ## 交付
 
+升级本地联调库前，退出 Desktop 并备份整个 `userData/desktop-dev0-1` 目录（含 SQLite 文件、附属文件和分空间原件）。首次启动会在事务内把 `e080c81` 的未编号 `items` 表迁入 v1 并移除旧表。不要让旧程序打开已升级的库。若需回退，保留新目录另行备份，再配合旧程序恢复升级前的完整备份，不能只替换单个数据库文件。测试使用临时合成库，不要拿实际资料演练。
+
 执行 `npm run check`、`git diff --check` 和 `git diff --cached --check`。核对文档链接；按 [PR 模板](.github/pull_request_template.md) 说明平台、检查结果与缺口。变更行为时同步说明和测试，长期取舍先由人确认并保留决策历史。至少一名非作者开发者审核。
 
 [GitHub Actions](.github/workflows/desktop.yml) 在 macOS 与 Windows 分别执行干净安装和工程检查。窗口测试使用独立入口替换文件选择与网络，覆盖真实渲染、IPC、SQLite、M4A 解析、登录失败、登录、上传、重传和退出。CI 不使用公网账号。真实联调按 [README](README.md) 单独进行。只用合成数据，禁止提交真实录音、账号凭据、证书或测试用户目录。
