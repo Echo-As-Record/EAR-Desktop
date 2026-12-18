@@ -18,6 +18,10 @@ const operations = [
   'rename',
   'remove',
   'claim',
+  'configureCollectors',
+  'micBegin',
+  'micWrite',
+  'micStop',
   'state',
 ] as const satisfies readonly ('startup' | keyof DesktopBridge)[]
 const week = 7 * 24 * 60 * 60 * 1000

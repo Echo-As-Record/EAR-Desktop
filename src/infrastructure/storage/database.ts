@@ -85,6 +85,7 @@ const v2Tables =
   'credentials,diagnostics,installation,local_copies,raw_data,settings,spaces,upload_receipts'
 const v3Tables =
   'copy_operations,credentials,diagnostics,display_names,installation,local_copies,pending_uploads,raw_data,settings,spaces,upload_receipts'
+const v4Tables = `capture_segments,${v3Tables}`
 
 function migrateSettings(db: DatabaseSync) {
   db.exec(`
@@ -141,7 +142,20 @@ function addLocalSpace(db: DatabaseSync) {
       id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('claim','remove')),
       space TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('prepared','committed'))
     ) STRICT;
-    PRAGMA user_version = 3;
+  `)
+}
+
+// Task identities exist only in Desktop. Older files have no trustworthy association.
+function addCaptureSegments(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE capture_segments (
+      space TEXT NOT NULL, id TEXT NOT NULL,
+      task_id TEXT NOT NULL, collector_id TEXT NOT NULL,
+      segment INTEGER NOT NULL CHECK(segment >= 1),
+      PRIMARY KEY(space,id), UNIQUE(space,task_id,segment),
+      FOREIGN KEY(space,id) REFERENCES raw_data(space,id) ON DELETE CASCADE
+    ) STRICT;
+    PRAGMA user_version = 4;
   `)
 }
 
@@ -170,9 +184,13 @@ export function openDatabase(path: string, allowCreate: boolean) {
         rebuildAccountTables(db)
         if (version === 1) migrateSettings(db)
         addLocalSpace(db)
-      } else if (version !== 3 || tables.join(',') !== v3Tables) {
+      } else if (!(
+        (version === 3 && tables.join(',') === v3Tables) ||
+        (version === 4 && tables.join(',') === v4Tables)
+      )) {
         throw new StorageError('本地数据库版本或结构不兼容，请勿重建。')
       }
+      if (version !== 4) addCaptureSegments(db)
       installationId(db)
       if (
         !db

@@ -11,11 +11,11 @@ export type DataScope = Account | 'local'
 export type Library = 'local' | 'account'
 export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
   type: 'audio'
-  source_type: 'voice_recorder' | null
-  source_id: null
+  source_type: 'voice_recorder' | 'microphone' | null
+  source_id: string | null
   ended_at: string
   file_name: string
-  media_type: 'audio/mp4'
+  media_type: 'audio/mp4' | 'audio/wav'
   format: null
 }
 export type Receipt = Schema['Receipt']
@@ -24,6 +24,24 @@ export type Item = {
   receipt: Receipt | null
   displayName?: string
   pendingUpload?: true
+  capture?: { taskId: string; collectorId: CollectorId; segment: number }
+}
+export type CollectorId = 'file-import' | 'microphone'
+export type CollectorSettings = {
+  'file-import': { enabled: boolean }
+  microphone: { enabled: boolean; segmentMinutes: 5 | 15 | 30 }
+}
+export type CollectorManifest = {
+  id: CollectorId
+  name: string
+  mode: 'once' | 'continuous'
+  permission: 'file-picker' | 'microphone'
+  output: 'audio'
+}
+export type CollectorState = {
+  modules: CollectorManifest[]
+  settings: CollectorSettings
+  recording: boolean
 }
 export type Selection = { fileName: string; size: number; durationMs: number }
 export type ImportForm = {
@@ -42,6 +60,7 @@ export type Snapshot = {
   remembered: boolean
   expiresAt: string | null
   warning: string | null
+  collectors: CollectorState
 }
 export type Registration = { username: string; password: string; displayName?: string }
 export type Reply<T> = { ok: true; value: T } | Failure
@@ -62,4 +81,8 @@ export interface DesktopBridge {
   rename(library: Library, id: string, name: string): Promise<Reply<Snapshot>>
   remove(library: Library, id: string): Promise<Reply<Snapshot>>
   claim(id: string): Promise<Reply<Snapshot>>
+  configureCollectors(settings: CollectorSettings, library: Library): Promise<Reply<Snapshot>>
+  micBegin(library: Library): Promise<Reply<string>>
+  micWrite(taskId: string, samples: Int16Array): Promise<Reply<void>>
+  micStop(taskId: string): Promise<Reply<Snapshot>>
 }

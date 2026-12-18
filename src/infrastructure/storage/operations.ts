@@ -5,19 +5,18 @@ import type { DatabaseSync } from 'node:sqlite'
 import type { Account, DataScope, Metadata } from '../../contracts/desktop'
 import { displayLabel } from '../../modules/raw-data'
 import { transaction } from './database'
-import { fileError, verifyFile } from './files'
-import { parseScope, scope, spaceKey, StorageError, uuidPattern } from './identity'
+import { fileError, managedName, verifyFile } from './files'
+import { parseScope, scope, spaceKey, StorageError } from './identity'
 
 type Verified = { metadata: Metadata; path: string }
 type Trash = (path: string) => Promise<void>
 
 // All filenames come from the managed space and UUID, never from the renderer.
-function managed(root: string, space: string, id: string) {
+function managed(root: string, space: string, metadata: Metadata) {
   if (space !== 'local') parseScope(space)
   const dir = join(root, space)
-  if (!uuidPattern.test(id) || !lstatSync(dir).isDirectory())
-    throw new StorageError('无效的本地副本位置。')
-  return join(dir, `${id}.m4a`)
+  if (!lstatSync(dir).isDirectory()) throw new StorageError('无效的本地副本位置。')
+  return join(dir, managedName(metadata))
 }
 
 function sameFile(a: string, b: string) {
@@ -60,11 +59,22 @@ export class CopyOperations {
     this.db.prepare('DELETE FROM copy_operations WHERE id=?').run(id)
   }
 
+  private metadata(space: string, id: string): Metadata {
+    const row = this.db
+      .prepare(
+        "SELECT metadata FROM raw_data JOIN local_copies USING(space,id) WHERE space=? AND id=? AND state='ready'",
+      )
+      .get(space, id)
+    if (!row) throw new StorageError('操作日志与本地索引不符。')
+    return JSON.parse(String(row.metadata))
+  }
+
   // A hard link publishes the *same bytes* in the destination without overwriting
   // another file. Only release a redundant name after proving both identities.
   private settleClaim(id: string, key: string, committed: boolean) {
-    const source = managed(this.root, 'local', id)
-    const target = managed(this.root, key, id)
+    const metadata = this.metadata(committed ? key : 'local', id)
+    const source = managed(this.root, 'local', metadata)
+    const target = managed(this.root, key, metadata)
     const keep = committed ? target : source
     const extra = committed ? source : target
     if (!lstatSync(keep, { throwIfNoEntry: false })?.isFile())
@@ -77,11 +87,11 @@ export class CopyOperations {
     const key = scope(account)
     const { metadata, path } = original
     const { id } = metadata
-    if (path !== managed(this.root, 'local', id))
+    if (path !== managed(this.root, 'local', metadata))
       throw new StorageError('转入来源不是本机未归属资料。')
     const dir = join(this.root, key)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const destination = managed(this.root, key, id)
+    const destination = managed(this.root, key, metadata)
     if (
       lstatSync(destination, { throwIfNoEntry: false }) ||
       this.db.prepare('SELECT 1 FROM raw_data WHERE space=? AND id=?').get(key, id)
@@ -113,6 +123,9 @@ export class CopyOperations {
         this.db
           .prepare("UPDATE display_names SET space=? WHERE space='local' AND id=?")
           .run(key, id)
+        this.db
+          .prepare("UPDATE capture_segments SET space=? WHERE space='local' AND id=?")
+          .run(key, id)
         this.db.prepare('INSERT INTO pending_uploads(space,id) VALUES (?,?)').run(key, id)
         this.db.prepare("DELETE FROM local_copies WHERE space='local' AND id=?").run(id)
         this.db.prepare("DELETE FROM raw_data WHERE space='local' AND id=?").run(id)
@@ -128,7 +141,9 @@ export class CopyOperations {
   }
 
   private settleRemove(key: string, id: string) {
-    const missing = !lstatSync(managed(this.root, key, id), { throwIfNoEntry: false })
+    const missing = !lstatSync(managed(this.root, key, this.metadata(key, id)), {
+      throwIfNoEntry: false,
+    })
     transaction(this.db, () => {
       if (missing) {
         this.db.prepare('DELETE FROM pending_uploads WHERE space=? AND id=?').run(key, id)
@@ -149,7 +164,7 @@ export class CopyOperations {
   async remove(owner: DataScope, original: Verified, trash: Trash) {
     const key = spaceKey(owner)
     const id = original.metadata.id
-    if (original.path !== managed(this.root, key, id))
+    if (original.path !== managed(this.root, key, original.metadata))
       throw new StorageError('本地副本与目标不符。')
     this.db
       .prepare("INSERT INTO copy_operations(id,kind,space,phase) VALUES (?,'remove',?,'prepared')")
@@ -171,13 +186,6 @@ export class CopyOperations {
       else {
         parseScope(key)
         const committed = row.phase === 'committed'
-        const keep = committed ? key : 'local'
-        if (
-          !this.db
-            .prepare("SELECT 1 FROM local_copies WHERE space=? AND id=? AND state='ready'")
-            .get(keep, id)
-        )
-          throw new StorageError('转移日志与本地索引不符。')
         this.settleClaim(id, key, committed)
       }
     }

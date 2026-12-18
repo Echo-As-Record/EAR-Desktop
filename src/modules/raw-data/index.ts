@@ -1,11 +1,5 @@
-import type {
-  Account,
-  DataScope,
-  Item,
-  Metadata,
-  Receipt,
-  ImportForm,
-} from '../../contracts/desktop'
+import type { Account, DataScope, Item, Metadata, Receipt } from '../../contracts/desktop'
+import type { AudioArtifact } from '../../contracts/capture'
 
 export function sameSpace(left: DataScope, right: DataScope) {
   if (left === 'local' || right === 'local') return left === right
@@ -27,7 +21,7 @@ export function displayLabel(input: unknown) {
 
 export interface RawStore {
   list(account: DataScope): Item[]
-  save(account: DataScope, path: string, durationMs: number, form: ImportForm): Promise<void>
+  submit(owner: DataScope, artifact: AudioArtifact): Promise<void>
   get(account: DataScope, id: string): { metadata: Metadata; path: string }
   verified(account: DataScope, id: string): Promise<{ metadata: Metadata; path: string }>
   confirm(account: Account, receipt: Receipt): void

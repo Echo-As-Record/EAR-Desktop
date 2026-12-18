@@ -1,4 +1,9 @@
-import { BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import { BrowserWindow, dialog, ipcMain, safeStorage, session } from 'electron'
+import { join } from 'node:path'
+import { fileImport } from '../../collectors/file-import'
+import { microphone } from '../../collectors/microphone'
+import { WavRecorder } from '../../infrastructure/audio/recorder'
+import { spaceKey, uuid7 } from '../../infrastructure/storage/identity'
 import {
   TEST_INSTANCE,
   TEST_ORIGIN,
@@ -9,7 +14,7 @@ import { ApiError, EarApi, InstanceMismatch, discoverInstance } from '../../infr
 import { httpsOrigin, type InstanceBinding } from '../../infrastructure/settings'
 import { LocalStore, inspectAudio } from '../../infrastructure/storage'
 import { failure, publicFailure } from './errors'
-import { CaptureError, FileImport } from '../../modules/capture'
+import { CaptureError, CaptureHost } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
 import { Transfer, TransferError } from '../../modules/transfer'
 import { validCredentials, validForm, validRegistration } from '../ipc/validation'
@@ -52,7 +57,40 @@ export async function registerDesktop(
     return { origin, api, identity, transfer: new Transfer(identity, store, api) }
   }
   let target = bind(initial)
-  const capture = new FileImport(store, inspectAudio)
+  const capture = new CaptureHost(
+    store,
+    {
+      'file-import': fileImport(inspectAudio),
+      microphone: microphone(
+        (id, minutes, submit, owner) =>
+          new WavRecorder(join(root, 'capture-staging', spaceKey(owner)), id, minutes, submit),
+      ),
+    },
+    uuid7,
+    { read: () => settings.collectors(), save: (input) => settings.setCollectors(input) },
+  )
+  const mayRecord = (contents: Electron.WebContents | null) =>
+    !!contents &&
+    capture.recording &&
+    contents === current()?.webContents &&
+    contents.getURL() === pageURL
+  session.defaultSession.setPermissionCheckHandler(
+    (contents, permission, _origin, details) =>
+      permission === 'media' &&
+      details.isMainFrame &&
+      details.mediaType === 'audio' &&
+      mayRecord(contents),
+  )
+  session.defaultSession.setPermissionRequestHandler((contents, permission, reply, details) => {
+    reply(
+      permission === 'media' &&
+        details.isMainFrame &&
+        'mediaTypes' in details &&
+        details.mediaTypes?.length === 1 &&
+        details.mediaTypes[0] === 'audio' &&
+        mayRecord(contents),
+    )
+  })
   const account = () => target.identity.account()
   const library = libraryActions(
     store,
@@ -76,6 +114,7 @@ export async function registerDesktop(
       origin: target.origin,
       items: status.user ? store.list(target.identity.account()) : [],
       localItems: store.list('local'),
+      collectors: capture.state,
     }
   }
   function signedOut() {
@@ -158,6 +197,7 @@ export async function registerDesktop(
       return { snapshot: state(), ...result }
     },
     select: async (window, which) => {
+      capture.assertFileEnabled()
       const owner = libraryScope(which, account)
       capture.clear()
       const choice = await dialog.showOpenDialog(window, {
@@ -172,6 +212,35 @@ export async function registerDesktop(
     save: async (_window, form, which) => {
       if (!validForm(form)) throw new CaptureError('请检查采集时间及说明。')
       await capture.save(libraryScope(which, account), form)
+      return state()
+    },
+    configureCollectors: (_window, input, which) => {
+      libraryScope(which, account)
+      capture.configure(input)
+      return state()
+    },
+    micBegin: async (window, which) => {
+      const owner = libraryScope(which, account)
+      if (!capture.state.settings.microphone.enabled)
+        throw new CaptureError('请先启用麦克风采集器。')
+      const result = await dialog.showMessageBox(window, {
+        type: 'question',
+        buttons: ['取消', '开始录音'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+        message: '允许使用麦克风录音？',
+        detail: `保存位置：${owner === 'local' ? '本机未归属空间' : target.identity.user?.username}。仅本地保存，不会自动上传。请确认已取得相关人员同意。`,
+      })
+      if (result.response !== 1 || current() !== window) throw new CaptureError('已取消录音。')
+      if (owner !== 'local') account()
+      return capture.begin(owner)
+    },
+    micWrite: async (_window, id, data) => {
+      await capture.write(id, data)
+    },
+    micStop: async (_window, id) => {
+      await capture.stop(id)
       return state()
     },
     rename: (_window, which, id, name) => {
@@ -210,7 +279,10 @@ export async function registerDesktop(
         frame.url !== pageURL
       )
         return failure('denied', '不允许的请求来源。')
-      if (busy) return failure('busy', '操作进行中，请稍后再试。')
+      if (capture.recording && !['state', 'micWrite', 'micStop'].includes(name))
+        return failure('busy', '请先停止录音。')
+      if (busy && name !== 'micStop') return failure('busy', '操作进行中，请稍后再试。')
+      const ownsLock = !busy
       busy = true
       try {
         const value = await action(window, ...args)
@@ -225,9 +297,17 @@ export async function registerDesktop(
         diagnostics.record(name, result.code)
         return result
       } finally {
-        busy = false
+        if (ownsLock) busy = false
       }
     })
   }
-  return reset
+  return {
+    reset,
+    recording: () => capture.recording,
+    shutdown: () =>
+      capture.shutdown().catch((error) => {
+        diagnostics.record('micStop', publicFailure(error).code)
+        dialog.showErrorBox('录音保存未完成', '请保留本机资料目录，检查存储空间和录音暂存文件。')
+      }),
+  }
 }

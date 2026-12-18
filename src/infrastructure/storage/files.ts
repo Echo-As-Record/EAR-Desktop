@@ -60,16 +60,53 @@ export async function digest(path: string, sync = false) {
   }
 }
 
-export function copyPath(dir: string, id: string, size: number) {
-  if (!uuidPattern.test(id) || !lstatSync(dir).isDirectory()) throw new CopyError('copy-incomplete')
-  const path = join(dir, `${id}.m4a`)
+export async function validateWave(path: string, size: number, durationMs: number) {
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const header = Buffer.alloc(44)
+    const { bytesRead } = await file.read(header, 0, header.length, 0)
+    const pcmBytes = size - header.length
+    if (
+      bytesRead !== 44 ||
+      pcmBytes <= 0 ||
+      pcmBytes % 2 !== 0 ||
+      header.toString('latin1', 0, 4) !== 'RIFF' ||
+      header.readUInt32LE(4) !== size - 8 ||
+      header.toString('latin1', 8, 16) !== 'WAVEfmt ' ||
+      header.readUInt32LE(16) !== 16 ||
+      header.readUInt16LE(20) !== 1 ||
+      header.readUInt16LE(22) !== 1 ||
+      header.readUInt32LE(24) !== 16000 ||
+      header.readUInt32LE(28) !== 32000 ||
+      header.readUInt16LE(32) !== 2 ||
+      header.readUInt16LE(34) !== 16 ||
+      header.toString('latin1', 36, 40) !== 'data' ||
+      header.readUInt32LE(40) !== pcmBytes ||
+      Math.ceil(pcmBytes / 32) !== durationMs
+    )
+      throw new StorageError('录音分段格式或时长无效。')
+  } finally {
+    await file.close()
+  }
+}
+
+export function managedName(meta: Pick<Metadata, 'id' | 'media_type'>) {
+  if (!uuidPattern.test(meta.id)) throw new CopyError('copy-incomplete')
+  if (meta.media_type === 'audio/wav') return `${meta.id}.wav`
+  if (meta.media_type === 'audio/mp4') return `${meta.id}.m4a`
+  throw new CopyError('copy-incomplete')
+}
+
+export function copyPath(dir: string, meta: Metadata) {
+  if (!lstatSync(dir).isDirectory()) throw new CopyError('copy-incomplete')
+  const path = join(dir, managedName(meta))
   const before = fingerprint(path)
-  if (before.size !== size) throw new CopyError('copy-incomplete')
+  if (before.size !== meta.file_size_bytes) throw new CopyError('copy-incomplete')
   return { path, key: before.key }
 }
 
 export async function verifyFile(dir: string, meta: Metadata, sync: boolean) {
-  const { path, key } = copyPath(dir, meta.id, meta.file_size_bytes)
+  const { path, key } = copyPath(dir, meta)
   if ((await digest(path, sync)) !== meta.sha256 || fingerprint(path).key !== key)
     throw new CopyError('copy-incomplete')
   return path

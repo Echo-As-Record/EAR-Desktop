@@ -40,7 +40,7 @@ function SignedOut({ session }: { session: Session }) {
         <div>
           <div className="eyebrow">EAR / AUDIO WORKSPACE</div>
           <h1>音频工作台</h1>
-          <p>导入 M4A · 保存本地副本 · 手动上传</p>
+          <p>导入 M4A · 麦克风采集 · 手动上传</p>
         </div>
       </section>
       <section className="signin">

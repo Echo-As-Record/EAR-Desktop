@@ -22,7 +22,12 @@ const alt = 'https://desktop-test.invalid'
 const altId = '01941f29-7c00-7a31-8d92-34a6d38c1e71'
 let stored
 // Tests must never touch the system trash or any external file.
-const choices = process.env.EAR_FAKE_STATE === 'library' ? [0, 1, 0, 1] : []
+const choices =
+  process.env.EAR_FAKE_STATE === 'library'
+    ? [0, 1, 0, 1]
+    : process.env.EAR_FAKE_STATE === 'mic'
+      ? [0, 1, 1, 1]
+      : []
 dialog.showMessageBox = async () => ({ response: choices.shift() ?? 0 })
 shell.trashItem = async (file) => {
   const profile = app.getPath('userData')
@@ -92,7 +97,11 @@ globalThis.fetch = async (url, init) => {
       Object.keys(meta).length !== 14 ||
       sha256 !== meta.sha256 ||
       meta.file_size_bytes !== file.size ||
-      meta.source_type !== 'voice_recorder'
+      (process.env.EAR_FAKE_STATE === 'mic'
+        ? meta.source_type !== 'microphone' ||
+          meta.media_type !== 'audio/wav' ||
+          !file.name.endsWith('.wav')
+        : meta.source_type !== 'voice_recorder')
     )
       return new Response(null, { status: 422 })
     if (stored && stored.id !== meta.id) return new Response(null, { status: 409 })

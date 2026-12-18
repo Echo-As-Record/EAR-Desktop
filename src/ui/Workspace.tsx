@@ -4,6 +4,7 @@ import { Brand, Warning, Wave } from './Brand'
 import { Target, Message } from './Connection'
 import type { Session } from './useSession'
 import { LibraryList } from './LibraryList'
+import { CaptureCenter } from './CaptureCenter'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
 const bytes = (n: number) =>
   n < 1024
@@ -91,10 +92,8 @@ function Space({
 }) {
   const { pending, busy, sync, run, snapshot, localExit } = session
   const { user } = snapshot
-  const [file, setFile] = useState<Selection | null>(null)
   const local = library === 'local'
   if (!user && !local) return null
-  const setNotice = (success: string) => session.feedback('', success)
   const logout = (localOnly: boolean) =>
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
   return (
@@ -171,42 +170,52 @@ function Space({
         </div>
       )}
       <div className="panels">
-        <section>
-          <h2>导入录音</h2>
-          <p>
-            {local ? '存入本机未归属空间。' : `存入 ${user?.username} 的账号空间。`}不会自动上传。
-          </p>
-          {file ? (
-            <ImportEditor
-              file={file}
-              busy={busy}
-              cancel={() => setFile(null)}
-              save={(startedAt, voiceRecorder, note) =>
-                void run(
-                  'save',
-                  () => window.ear.save({ startedAt, timezone, voiceRecorder, note }, library),
-                  (next) => {
-                    sync(next)
-                    setFile(null)
-                    setNotice('已保存到本地')
-                  },
-                )
-              }
-            />
-          ) : (
-            <div className="pick">
-              <Wave />
-              <button
-                disabled={busy}
-                onClick={() => void run('select', () => window.ear.select(library), setFile)}
-              >
-                选择 M4A 文件
-              </button>
-            </div>
-          )}
-        </section>
-        <LibraryList session={session} library={library} onClaim={() => change('account')} />
+        <CaptureCenter
+          session={session}
+          library={library}
+          filePanel={<FileImport session={session} library={library} />}
+        />
+        <div inert={pending === 'mic'}>
+          <LibraryList session={session} library={library} onClaim={() => change('account')} />
+        </div>
       </div>
     </div>
+  )
+}
+
+function FileImport({ session, library }: { session: Session; library: Library }) {
+  const [file, setFile] = useState<Selection | null>(null)
+  const { busy, run, sync } = session
+  return (
+    <>
+      {file ? (
+        <ImportEditor
+          file={file}
+          busy={busy}
+          cancel={() => setFile(null)}
+          save={(startedAt, voiceRecorder, note) =>
+            void run(
+              'save',
+              () => window.ear.save({ startedAt, timezone, voiceRecorder, note }, library),
+              (next) => {
+                sync(next)
+                setFile(null)
+                session.feedback('', '已保存到本地')
+              },
+            )
+          }
+        />
+      ) : (
+        <div className="pick">
+          <Wave />
+          <button
+            disabled={busy}
+            onClick={() => void run('select', () => window.ear.select(library), setFile)}
+          >
+            选择 M4A 文件
+          </button>
+        </div>
+      )}
+    </>
   )
 }

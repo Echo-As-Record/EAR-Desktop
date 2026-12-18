@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Account } from '../../contracts/desktop'
+import type { Account, CollectorSettings } from '../../contracts/desktop'
+import { validateSettings } from '../../modules/capture'
 import { scope, StorageError, uuidPattern } from '../storage/identity'
 
 export type Retention = null | 7 | 30 | 90
@@ -67,6 +68,23 @@ export class Settings {
   get paused() {
     const value = this.read('global', 'paused')
     return value !== undefined && value !== 'off'
+  }
+
+  collectors(): CollectorSettings {
+    const raw = this.read('global', 'collectors')
+    if (raw === undefined)
+      return { 'file-import': { enabled: true }, microphone: { enabled: true, segmentMinutes: 30 } }
+    try {
+      return validateSettings(JSON.parse(raw))
+    } catch {
+      return {
+        'file-import': { enabled: false },
+        microphone: { enabled: false, segmentMinutes: 30 },
+      }
+    }
+  }
+  setCollectors(input: CollectorSettings) {
+    this.write('global', 'collectors', JSON.stringify(validateSettings(input)))
   }
 
   set paused(enabled: boolean) {

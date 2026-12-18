@@ -1,10 +1,10 @@
 # EAR Desktop 核心模块与本地隔离
 
-依据 [D001–D009](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。已实现单账号、本机和账号空间的 M4A 管理、确认转入与手动上传。[原件往返](README.md#首版交付条件打通原始数据链路)仍需完成远端查询下载和验证。
+依据 [D001–D009](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。已实现单账号、本机和账号空间的 M4A 导入与 WAV 录音、确认转入与手动上传。[原件往返](README.md#首版交付条件打通原始数据链路)仍需完成远端查询下载和验证。
 
 ## 当前工程边界
 
-`src/shell/main` 加载本地 React 页面，拒绝新窗口、页面发起的导航和权限申请。沙箱 preload 仅暴露[限定操作](src/shell/preload/index.ts)。资料操作只能选择 `local` 或 `account`；账号由主进程取当前会话。主进程检查窗口、主帧、本地页面 URL 和参数，一次执行一个操作。路径由系统对话框和存储层确定。密码只用于当次注册或登录，不保存。令牌不通过 IPC 返回。
+`src/shell/main` 加载本地 React 页面，拒绝新窗口和页面发起的导航。仅在用户确认的麦克风任务中允许当前本地窗口主帧申请纯音频输入，拒绝视频和其他权限。沙箱 preload 仅暴露[限定操作](src/shell/preload/index.ts)。资料操作只能选择 `local` 或 `account`；账号由主进程取当前会话。主进程检查窗口、主帧、本地页面 URL 和参数，操作串行，录音停止可等待在途写入。路径由系统对话框和存储层确定。密码只用于当次注册或登录，不保存。令牌不通过 IPC 返回。
 
 [D009](DECISIONS.md#d009) 将业务 `EarApi` 与[请求传输接口](src/infrastructure/http/transport.ts)分离。传输端绑定通道、地址、实例和协议版本。匿名发现只读 `/info`。每次派发前后检查目标，拒绝重定向和静默回退。当前实际请求只有 HTTPS；EarLink 测试替身不是可用的设备通道。该接口不同于负责账号上传、校验和重试的 Transfer 业务模块。
 
@@ -33,7 +33,11 @@ Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意�
 
 ## 新增采集器
 
-平台静态注册每个采集器的标识、操作界面、所需权限和支持的操作。麦克风界面展示设备与录音控制；文件导入界面选择文件、确认来源与事件时间。独立界面不等于独立窗口或进程。宿主负责导航、通用状态和权限校验。新增采集器不需要改写上传队列或其他采集器。
+平台在主进程静态组装[文件导入](src/collectors/file-import/index.ts)和[麦克风](src/collectors/microphone/index.ts)。[宿主](src/modules/capture/index.ts)管理启用状态、开始时的空间、任务身份和交付。[采集中心](src/ui/CaptureCenter.tsx)按清单显示单次导入与持续录音两种面板。新来源要声明标识、运行模式、权限和产物，注册独立界面和受限采集能力，不能取得数据库、令牌或任意路径的写入权限。
+
+两者通过同一 [AudioArtifact](src/contracts/capture.ts) → `LocalStore.submit` 提交；文件导入核对已选文件指纹，录音校验 WAV 头和帧数。`type=audio`、`source_type=microphone`、`source_id=null`（不猜测具体硬件）、`media_type=audio/wav`、`format=null`。任务与段号只进入本地索引，麦克风文件名用原件 ID，不附加公共字段。手机原件保留 `phone`，不能通过重新导入替代原身份。见[手机提案核对](https://github.com/Echo-As-Record/EarRecorder/pull/27#issuecomment-7837383195)。
+
+录音时主进程拒绝其他业务操作，按任务 ID 接收有限 PCM 块。[AudioWorklet](src/ui/pcm.worklet.ts) 将单声道输入量化为 PCM16，100 毫秒一块，最多 20 块未确认，积压超限停止。主进程[流式写 WAV](src/infrastructure/audio/recorder.ts)，按帧数封段，首块按接收时刻回推，明显缺口（超过 500 毫秒）另起一段；时长向上取整到毫秒。这是近似采集时钟，不是采样设备时间戳。窗口关闭和退出会等待主进程收尾，异常终止不保证末尾音频完整。
 
 一次采集可交付多个文件，每个文件独立建档。任务与分段的关系只在本地维护，不向公共 14 字段增加采集会话 ID。已有 EAR 原件须携带完整字段；不能因缺件而静默变为新导入。
 
@@ -54,7 +58,7 @@ Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意�
 
 ## 本地持久化
 
-**当前实现（SQLite `user_version=3`）：** [数据库入口](src/infrastructure/storage/database.ts)在同一事务内升级 v0、v1 或 v2 联调库。首次运行创建 `installation`；已有库缺少安装身份、版本超前或结构不兼容时停止启动，不自动重置。`spaces` 映射实例与用户；唯一的 `local` 空间不含账号信息。`raw_data` 保存原始字段；`local_copies`、`display_names`、`pending_uploads` 和 `upload_receipts` 按 `(space, id)` 引用原件。待传标记仅用于转入后的手动重试，不是后台队列。
+**当前实现（SQLite `user_version=4`）：** [数据库入口](src/infrastructure/storage/database.ts)在同一事务内升级 v0–v3 联调库。首次运行创建 `installation`；已有库缺少安装身份、版本超前或结构不兼容时停止启动，不自动重置。`spaces` 映射实例与用户；唯一的 `local` 空间不含账号信息。`raw_data` 保存原始字段；`local_copies`、`display_names`、`pending_uploads`、`capture_segments` 和 `upload_receipts` 按 `(space, id)` 引用原件。`(space,task_id,segment)` 唯一；历史资料不回填推测的任务。待传标记仅用于转入后的手动重试，不是后台队列。
 
 - [分域设置](src/infrastructure/settings/index.ts)：全局暂停、HTTPS 来源与实例绑定、选定的当前地址、账号保留期限和采集器授权分别保存。绑定仅允许通过确认流程更换。策略持久化不等于已有自动执行任务。
 - [凭据适配器](src/infrastructure/credentials/index.ts)：主进程使用 Electron `safeStorage` 保护随机密钥，AES-256-GCM 认证加密一份带过期时间的会话；附加认证数据绑定地址、实例、安装和用户。事务替换 `credentials` 唯一快照，拒绝多条、错配或损坏数据。退出清除不依赖解密。SQLite 结构版本不变。

@@ -403,6 +403,60 @@ article button {
   font-size: 13px;
   margin-top: 5px;
 }
+.capture-center .space-switch {
+  display: flex;
+  margin-bottom: 12px;
+}
+.capture-center .space-switch button {
+  flex: 1;
+  padding-inline: 4px;
+}
+.collector-preferences .remember {
+  padding-block: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.microphone {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  border-radius: 14px;
+  color: var(--green);
+  background: #f1f8f4;
+  padding: 20px 14px;
+  text-align: center;
+}
+.microphone output {
+  font:
+    600 32px/1.2 ui-monospace,
+    Consolas,
+    monospace;
+}
+.microphone meter {
+  width: 80%;
+  height: 15px;
+}
+.microphone meter::-webkit-meter-optimum-value {
+  background: var(--green);
+}
+.microphone .is-recording {
+  color: #a53930;
+}
+.microphone .is-recording::before {
+  content: '● ';
+}
+.microphone .stop-recording {
+  background: #a53930;
+}
+.microphone .stop-recording:enabled:hover {
+  background: #832c26;
+}
+.task-info {
+  margin-bottom: 10px;
+}
+.panels > div {
+  min-width: 0;
+}
 .count {
   font-size: 13px;
   color: var(--green);

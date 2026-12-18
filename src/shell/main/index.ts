@@ -1,11 +1,11 @@
-import { app, BrowserWindow, dialog, session } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { registerDesktop } from './desktop'
 
 const page = join(__dirname, '../../ui/index.html')
 let current: BrowserWindow | null = null
-let reset: () => void
+let host: Awaited<ReturnType<typeof registerDesktop>>
 
 async function createWindow() {
   const window = new BrowserWindow({
@@ -26,9 +26,26 @@ async function createWindow() {
   })
 
   current = window
+  let closing = false
+  window.on('close', (event) => {
+    if (!host.recording()) return
+    event.preventDefault()
+    if (closing) return
+    closing = true
+    void host.shutdown().then(() => {
+      if (!window.isDestroyed()) window.close()
+    })
+  })
+  window.webContents.on('render-process-gone', () => {
+    host.reset()
+    void host.shutdown()
+  })
+  window.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace && host.recording()) void host.shutdown()
+  })
   window.on('closed', () => {
     current = null
-    reset()
+    host.reset()
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -48,15 +65,17 @@ app.on('window-all-closed', () => {
 })
 
 async function initialize() {
-  reset = await registerDesktop(
+  host = await registerDesktop(
     join(app.getPath('userData'), 'desktop-dev0-1'),
     pathToFileURL(page).href,
     () => current,
   )
-  session.defaultSession.setPermissionCheckHandler(() => false)
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, reply) =>
-    reply(false),
-  )
+  app.on('before-quit', (event) => {
+    if (host.recording()) {
+      event.preventDefault()
+      void host.shutdown().then(() => app.quit())
+    }
+  })
   openWindow()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow()

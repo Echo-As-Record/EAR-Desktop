@@ -8,6 +8,8 @@ import {
   digest,
   fileError,
   fingerprint,
+  managedName,
+  validateWave,
   verifyFile,
 } from './files'
 import { basename, extname, join } from 'node:path'
@@ -26,8 +28,10 @@ import {
   uuidPattern,
 } from './identity'
 import { CopyOperations } from './operations'
+import type { AudioArtifact } from '../../contracts/capture'
 import type {
   Account,
+  CollectorId,
   DataScope,
   ImportForm,
   Item,
@@ -117,6 +121,7 @@ export async function inspectAudio(path: string): Promise<Selection> {
 export class LocalStore {
   private readonly db: DatabaseSync
   private readonly operations: CopyOperations
+  private readonly submitting = new Map<string, Promise<void>>()
   readonly deviceId: string
 
   static openProfile(root: string, system: SecureStorage) {
@@ -202,10 +207,11 @@ export class LocalStore {
     const known = new Set<string>()
     let incomplete = 0
     for (const row of rows) {
-      known.add(`${row.id}.m4a`)
+      const metadata: Metadata = JSON.parse(String(row.metadata))
+      known.add(managedName(metadata))
       if (row.state === 'writing') continue
       try {
-        await this.verify(space, JSON.parse(String(row.metadata)), String(row.state))
+        await this.verify(space, metadata, String(row.state))
       } catch (error) {
         if (!(error instanceof CopyError) || error.code !== 'copy-incomplete')
           throw fileError(error)
@@ -218,8 +224,9 @@ export class LocalStore {
   list(account: DataScope): Item[] {
     return this.db
       .prepare(
-        `SELECT metadata,receipt,name,p.id AS pending FROM raw_data r JOIN local_copies USING(space,id)
+        `SELECT metadata,receipt,name,p.id AS pending,task_id,collector_id,segment FROM raw_data r JOIN local_copies USING(space,id)
         LEFT JOIN upload_receipts USING(space,id) LEFT JOIN display_names USING(space,id)
+        LEFT JOIN capture_segments USING(space,id)
         LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready' ORDER BY r.rowid DESC`,
       )
       .all(spaceKey(account))
@@ -228,6 +235,13 @@ export class LocalStore {
         receipt: row.receipt === null ? null : JSON.parse(String(row.receipt)),
         ...(typeof row.name === 'string' && { displayName: row.name }),
         ...(row.pending !== null && { pendingUpload: true as const }),
+        ...(row.task_id !== null && {
+          capture: {
+            taskId: String(row.task_id),
+            collectorId: row.collector_id as CollectorId,
+            segment: Number(row.segment),
+          },
+        }),
       }))
   }
 
@@ -237,57 +251,105 @@ export class LocalStore {
     durationMs: number,
     form: ImportForm,
   ): Promise<void> {
+    return this.submit(account, {
+      path,
+      durationMs,
+      form,
+      collectorId: 'file-import',
+      taskId: uuid7(),
+      segment: 1,
+    })
+  }
+
+  async submit(account: DataScope, artifact: AudioArtifact): Promise<void> {
+    const { collectorId, taskId, segment } = artifact
+    if (
+      (collectorId !== 'file-import' && collectorId !== 'microphone') ||
+      !uuidPattern.test(taskId) ||
+      !Number.isSafeInteger(segment) ||
+      segment < 1
+    )
+      throw new StorageError('采集任务或分段编号无效。')
+    // Recheck duplicate submissions against the durable copy, even for concurrent calls.
+    const key = `${spaceKey(account)}:${taskId}:${segment}`
+    const prior = this.submitting.get(key)
+    const write = prior
+      ? prior.then(() => this.saveCopy(account, artifact))
+      : this.saveCopy(account, artifact)
+    this.submitting.set(key, write)
     try {
-      await this.saveCopy(account, path, durationMs, form)
+      await write
     } catch (error) {
       throw fileError(error)
+    } finally {
+      if (this.submitting.get(key) === write) this.submitting.delete(key)
     }
   }
 
-  private async saveCopy(
-    account: DataScope,
-    path: string,
-    durationMs: number,
-    form: ImportForm,
-  ): Promise<void> {
+  private async saveCopy(account: DataScope, artifact: AudioArtifact): Promise<void> {
+    const { path, durationMs, form, collectorId, taskId, segment } = artifact
+    const microphone = collectorId === 'microphone'
     const space = spaceKey(account)
     const endedAt = validate(form, durationMs)
     const selected = selection
     const before = fingerprint(path)
-    if (
+    if (microphone) await validateWave(path, before.size, durationMs)
+    else if (
       selected?.path !== path ||
       selected.key !== before.key ||
       selected.durationMs !== durationMs
     ) {
       throw new StorageError('文件已变化，请重新选择。')
     }
-    await checkSpace(this.root, before.size)
-    const id = uuid7()
-    const dir = join(this.root, space)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    if (!lstatSync(dir).isDirectory()) throw new StorageError('本地存储目录不可用。')
-    const target = join(dir, `${id}.m4a`)
     const sha256 = await digest(path)
     if (fingerprint(path).key !== before.key) {
       throw new StorageError('文件已变化，请重新选择。')
     }
+    const existing = this.db
+      .prepare(
+        `SELECT id,collector_id,metadata,state FROM capture_segments
+       JOIN raw_data USING(space,id) LEFT JOIN local_copies USING(space,id)
+       WHERE space=? AND task_id=? AND segment=?`,
+      )
+      .get(space, taskId, segment)
+    const id = existing ? String(existing.id) : uuid7()
     const metadata: Metadata = {
       id,
       type: 'audio',
-      source_type: form.voiceRecorder ? 'voice_recorder' : null,
+      source_type: microphone ? 'microphone' : form.voiceRecorder ? 'voice_recorder' : null,
       source_id: null,
       capture_device_id: this.deviceId,
       started_at: form.startedAt,
       ended_at: endedAt,
       timezone: form.timezone,
-      file_name: basename(path),
-      media_type: 'audio/mp4',
+      file_name: microphone ? `mic-${id}.wav` : basename(path),
+      media_type: microphone ? 'audio/wav' : 'audio/mp4',
       format: null,
       file_size_bytes: before.size,
       sha256,
       capture_note: form.note || null,
     }
+    const dir = join(this.root, space)
+    const target = join(dir, managedName(metadata))
+    if (existing) {
+      if (existing.collector_id !== collectorId || existing.metadata !== JSON.stringify(metadata))
+        throw new StorageError('采集分段已存在，内容或采集字段不一致。')
+      if (existing.state === null) throw new StorageError('该分段的本地副本已移除。')
+      if (existing.state === 'ready' || lstatSync(target, { throwIfNoEntry: false })) {
+        await this.verify(space, metadata, String(existing.state))
+        return
+      }
+    }
+    await checkSpace(this.root, before.size)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    if (!lstatSync(dir).isDirectory()) throw new StorageError('本地存储目录不可用。')
     transaction(this.db, () => {
+      if (existing) {
+        this.db
+          .prepare("UPDATE local_copies SET state='writing' WHERE space=? AND id=?")
+          .run(space, id)
+        return
+      }
       if (account !== 'local')
         this.db
           .prepare(
@@ -298,6 +360,11 @@ export class LocalStore {
         .prepare('INSERT INTO raw_data(space,id,metadata) VALUES (?,?,?)')
         .run(space, id, JSON.stringify(metadata))
       this.db.prepare("INSERT INTO local_copies VALUES (?,?,'writing')").run(space, id)
+      this.db
+        .prepare(
+          'INSERT INTO capture_segments(space,id,task_id,collector_id,segment) VALUES(?,?,?,?,?)',
+        )
+        .run(space, id, taskId, collectorId, segment)
     })
     try {
       await copyFile(path, target, constants.COPYFILE_EXCL)
@@ -319,7 +386,7 @@ export class LocalStore {
     const metadata: Metadata = JSON.parse(String(row.metadata))
     if (metadata.id !== id) throw new StorageError('本地索引不一致。')
     try {
-      const { path } = copyPath(join(this.root, space), id, metadata.file_size_bytes)
+      const { path } = copyPath(join(this.root, space), metadata)
       return { metadata, path }
     } catch (error) {
       const safe = fileError(error)

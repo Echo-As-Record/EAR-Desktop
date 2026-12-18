@@ -159,7 +159,11 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
           <small>
             {new Date(m.started_at).toLocaleString('zh-CN')} ·{' '}
             {(m.file_size_bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} KB ·{' '}
-            {m.source_type === 'voice_recorder' ? '录音笔' : '未知来源'}
+            {m.source_type === 'voice_recorder'
+              ? '录音笔'
+              : m.source_type === 'microphone'
+                ? '麦克风'
+                : '未知来源'}
           </small>
         </div>
         {snapshot.user && (
@@ -226,7 +230,20 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
           }
         />
       )}
-      {details && <Details metadata={m} />}
+      {details && (
+        <>
+          <Details metadata={m} />
+          {item.capture && (
+            <div className="task-info">
+              <small>
+                本地采集任务 · {item.capture.collectorId === 'microphone' ? '麦克风' : '文件导入'} ·
+                分段 {item.capture.segment}
+              </small>
+              <code>{item.capture.taskId}</code>
+            </div>
+          )}
+        </>
+      )}
     </article>
   )
 }
@@ -286,6 +303,7 @@ export function LibraryList(props: LibraryProps) {
         <select aria-label="筛选来源" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="all">全部来源</option>
           <option value="voice_recorder">录音笔</option>
+          <option value="microphone">麦克风</option>
           <option value="unknown">未知来源</option>
         </select>
         {!local && (

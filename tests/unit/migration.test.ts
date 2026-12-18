@@ -59,15 +59,24 @@ function demo() {
 
 // Build the actual account-only layout. Never infer an old schema by downgrading
 // user_version on a database produced by today's code.
-function priorSchema(version: 1 | 2) {
+function priorSchema(version: 1 | 2 | 3) {
   demo()
   const db = new DatabaseSync(path)
   try {
     db.exec(`
-      CREATE TABLE spaces(
+      ${
+        version === 3
+          ? `CREATE TABLE spaces (
+        space TEXT PRIMARY KEY, instance_id TEXT, user_id INTEGER, UNIQUE(instance_id,user_id),
+        CHECK ((space='local' AND instance_id IS NULL AND user_id IS NULL) OR
+               (space<>'local' AND instance_id IS NOT NULL AND user_id IS NOT NULL AND user_id>0
+                AND space=instance_id || '_' || user_id))
+      ) STRICT;`
+          : `CREATE TABLE spaces(
         space TEXT PRIMARY KEY, instance_id TEXT NOT NULL, user_id INTEGER NOT NULL CHECK(user_id>0),
         UNIQUE(instance_id,user_id), CHECK(space=instance_id || '_' || user_id)
-      ) STRICT;
+      ) STRICT;`
+      }
       CREATE TABLE raw_data(
         space TEXT NOT NULL REFERENCES spaces(space), id TEXT NOT NULL,
         metadata TEXT NOT NULL CHECK(json_valid(metadata) AND json_extract(metadata, '$.id') IS id),
@@ -91,7 +100,7 @@ function priorSchema(version: 1 | 2) {
       DROP TABLE items;
       PRAGMA user_version=1;
     `)
-    if (version === 2) {
+    if (version >= 2) {
       db.exec(`
         CREATE TABLE settings(scope TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,name)) STRICT;
         CREATE TABLE credentials(instance_id TEXT NOT NULL,user_id INTEGER NOT NULL CHECK(user_id>0),
@@ -103,12 +112,25 @@ function priorSchema(version: 1 | 2) {
         PRAGMA user_version=2;
       `)
     }
+    if (version === 3) {
+      db.exec(`
+        INSERT INTO spaces VALUES ('local',NULL,NULL);
+        CREATE TABLE display_names(space TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,
+          PRIMARY KEY(space,id),FOREIGN KEY(space,id) REFERENCES raw_data(space,id)) STRICT;
+        CREATE TABLE pending_uploads(space TEXT NOT NULL CHECK(space<>'local'),id TEXT NOT NULL,
+          PRIMARY KEY(space,id),FOREIGN KEY(space,id) REFERENCES raw_data(space,id)) STRICT;
+        CREATE TABLE copy_operations(id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('claim','remove')),
+          space TEXT NOT NULL,phase TEXT NOT NULL CHECK(phase IN ('prepared','committed'))) STRICT;
+        INSERT INTO display_names SELECT space,id,'本地展示名' FROM raw_data;
+        PRAGMA user_version=3;
+      `)
+    }
   } finally {
     db.close()
   }
 }
 
-it('v1 升级至 v3 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
+it('v1 升级至 v4 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
   priorSchema(1)
   const unavailable = {
     isEncryptionAvailable: () => false,
@@ -152,7 +174,7 @@ it('v1 升级至 v3 后原件、回执和安装身份不变，配置可跨启动
   }
   const check = new DatabaseSync(path, { readOnly: true })
   try {
-    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
     expect(check.prepare('SELECT code FROM diagnostics').get()?.code).toBe('secure-storage')
   } finally {
     check.close()
@@ -163,7 +185,7 @@ it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，�
   priorSchema(2)
   const db = openDatabase(path, false)
   try {
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
     expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1)
     expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
     expect(
@@ -219,6 +241,42 @@ it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，�
     expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
   } finally {
     reopened.close()
+  }
+})
+
+it('v3 资料升级保留展示名称和历史回执，不补造采集关联；任务表不能跨空间引用', () => {
+  priorSchema(3)
+  const store = new LocalStore(root)
+  try {
+    expect(store.list(account)).toEqual([{ metadata: meta, receipt, displayName: '本地展示名' }])
+  } finally {
+    store.close()
+  }
+  const db = openDatabase(path, false)
+  try {
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(4)
+    expect(db.prepare('SELECT * FROM capture_segments').all()).toEqual([])
+    expect(() =>
+      db
+        .prepare('INSERT INTO capture_segments VALUES (?,?,?,?,?)')
+        .run('local', id, device, 'file-import', 1),
+    ).toThrow(/FOREIGN KEY/)
+  } finally {
+    db.close()
+  }
+})
+
+it('v3 新建任务表失败，旧 schema 及原件不变', () => {
+  priorSchema(3)
+  const db = new DatabaseSync(path)
+  try {
+    db.exec('CREATE VIEW capture_segments AS SELECT 1')
+    expect(() => openDatabase(path, false)).toThrow(/capture_segments/)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(db.prepare('SELECT name FROM display_names').get()?.name).toBe('本地展示名')
+    expect(readFileSync(file, 'utf8')).toBe('abc')
+  } finally {
+    db.close()
   }
 })
 

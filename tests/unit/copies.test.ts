@@ -60,6 +60,8 @@ it.each(['low', 'copy'] as const)('磁盘空间不足 %s：不发布，不操作
 
 it('上传前拦截同大小损坏，主动检查可恢复原件与既有回执', async () => {
   const { path, metadata } = await save()
+  const capture = store.list(account)[0]?.capture
+  expect(capture).toMatchObject({ collectorId: 'file-import', segment: 1 })
   const receipt = {
     id: metadata.id,
     sha256: metadata.sha256,
@@ -78,7 +80,7 @@ it('上传前拦截同大小损坏，主动检查可恢复原件与既有回执'
   expect(readFileSync(path)).toEqual(damaged)
   writeFileSync(path, audio)
   expect(await store.audit(account)).toEqual({ incomplete: 0, orphaned: 0 })
-  expect(store.list(account)).toEqual([{ metadata, receipt }])
+  expect(store.list(account)).toEqual([{ metadata, receipt, capture }])
   expect((await store.verified(account, metadata.id)).metadata.sha256).toBe(
     createHash('sha256').update(audio).digest('hex'),
   )

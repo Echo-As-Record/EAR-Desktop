@@ -16,6 +16,14 @@ const initial: Snapshot = {
   remembered: false,
   expiresAt: null,
   warning: null,
+  collectors: {
+    modules: [],
+    settings: {
+      'file-import': { enabled: false },
+      microphone: { enabled: false, segmentMinutes: 30 },
+    },
+    recording: false,
+  },
 }
 export type Session = ReturnType<typeof useSession>
 
@@ -34,7 +42,13 @@ export function useSession() {
   }
   function sync(next: Snapshot) {
     if (next.user && !(Date.parse(next.expiresAt ?? '') > Date.now())) {
-      setSnapshot({ ...initial, origin: next.origin, info: next.info, localItems: next.localItems })
+      setSnapshot({
+        ...initial,
+        origin: next.origin,
+        info: next.info,
+        localItems: next.localItems,
+        collectors: next.collectors,
+      })
       feedback('会话已过期，请重新登录。')
       setLocalExit(false)
       return
@@ -115,6 +129,7 @@ export function useSession() {
         origin: snapshot.origin,
         info: snapshot.info,
         localItems: snapshot.localItems,
+        collectors: snapshot.collectors,
       })
       feedback('会话已过期，请重新登录。')
     }

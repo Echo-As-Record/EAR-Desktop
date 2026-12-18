@@ -13,7 +13,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { LocalStore, inspectAudio } from '../../src/infrastructure/storage'
-import { FileImport } from '../../src/modules/capture'
+import { CaptureHost } from '../../src/modules/capture'
+import { fileImport } from '../../src/collectors/file-import'
+import { microphone } from '../../src/collectors/microphone'
+import { uuid7 } from '../../src/infrastructure/storage/identity'
 import { TEST_INSTANCE } from '../../src/contracts/desktop'
 
 const a = { instanceId: TEST_INSTANCE, userId: 1 }
@@ -41,14 +44,31 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true })
 })
 async function local() {
-  const capture = new FileImport(store, inspectAudio)
+  const capture = new CaptureHost(
+    store,
+    {
+      'file-import': fileImport(inspectAudio),
+      microphone: microphone(() => {
+        throw new Error('unexpected mic')
+      }),
+    },
+    uuid7,
+    {
+      read: () => ({
+        'file-import': { enabled: true },
+        microphone: { enabled: false, segmentMinutes: 30 },
+      }),
+      save: () => {},
+    },
+  )
   await capture.select('local', fixture)
   await expect(capture.save(a, form)).rejects.toThrow('重新选择')
   await capture.save('local', form)
-  const { metadata } = store.list('local')[0]!
+  const { metadata, capture: task } = store.list('local')[0]!
+  expect(task).toMatchObject({ collectorId: 'file-import', segment: 1 })
   const id = metadata.id
   const source = store.get('local', id).path
-  return { id, metadata, source, target: join(root, key, id + '.m4a') }
+  return { id, metadata, task, source, target: join(root, key, id + '.m4a') }
 }
 async function restart() {
   store.close()
@@ -59,6 +79,8 @@ async function restart() {
 
 it('登录不转入，展示名与原件分离，转移与待上传状态持久化且仅由原账号回执解除', async () => {
   const { id, metadata, source, target } = await local()
+  const capture = store.list('local')[0]?.capture
+  expect(capture).toMatchObject({ collectorId: 'file-import', segment: 1 })
   expect(() => store.rename(a, id, 'fail')).toThrow()
   expect(() => store.rename('local', id, 'a\n')).toThrow()
   store.rename('local', id, '临时展示')
@@ -75,7 +97,7 @@ it('登录不转入，展示名与原件分离，转移与待上传状态持久�
   expect(store.list('local')).toEqual([])
   expect(store.list(b)).toEqual([])
   expect(store.list(a)).toEqual([
-    { metadata, displayName: '合成演示', pendingUpload: true, receipt: null },
+    { metadata, displayName: '合成演示', pendingUpload: true, receipt: null, capture },
   ])
   const receipt = {
     id,
@@ -86,7 +108,7 @@ it('登录不转入，展示名与原件分离，转移与待上传状态持久�
   expect(() => store.confirm(b, receipt)).toThrow()
   expect(store.list(a)[0]?.pendingUpload).toBe(true)
   store.confirm(a, receipt)
-  expect(store.list(a)).toEqual([{ metadata, displayName: '合成演示', receipt }])
+  expect(store.list(a)).toEqual([{ metadata, displayName: '合成演示', receipt, capture }])
   await store.remove(
     a,
     id,

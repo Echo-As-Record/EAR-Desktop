@@ -18,5 +18,10 @@ const bridge: DesktopBridge = {
   rename: (library, id, name) => ipcRenderer.invoke('ear:rename', library, id, name),
   remove: (library, id) => ipcRenderer.invoke('ear:remove', library, id),
   claim: (id) => ipcRenderer.invoke('ear:claim', id),
+  configureCollectors: (settings, library) =>
+    ipcRenderer.invoke('ear:configureCollectors', settings, library),
+  micBegin: (library) => ipcRenderer.invoke('ear:micBegin', library),
+  micWrite: (id, samples) => ipcRenderer.invoke('ear:micWrite', id, samples),
+  micStop: (id) => ipcRenderer.invoke('ear:micStop', id),
 }
 contextBridge.exposeInMainWorld('ear', bridge)

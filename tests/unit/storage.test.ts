@@ -43,6 +43,11 @@ it('原件独立保存，身份、14 个字段和已核对的回执可跨重启�
   const item = store.list(account)[0]!
   const id = item.metadata.id
   const deviceId = store.deviceId
+  expect(item.capture).toEqual({
+    collectorId: 'file-import',
+    taskId: expect.stringMatching(uuid7),
+    segment: 1,
+  })
   expect(id).toMatch(uuid7)
   expect(deviceId).toMatch(uuid7)
   expect(id).not.toBe(deviceId)
@@ -72,7 +77,7 @@ it('原件独立保存，身份、14 个字段和已核对的回执可跨重启�
   store.close()
   store = new LocalStore(root)
   expect(store.deviceId).toBe(deviceId)
-  expect(store.list(account)).toEqual([{ metadata: item.metadata, receipt }])
+  expect(store.list(account)).toEqual([{ metadata: item.metadata, receipt, capture: item.capture }])
   expect(readFileSync(store.get(account, id).path, 'utf8')).toBe('abc')
   for (const target of [
     other,
