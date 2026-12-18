@@ -1,10 +1,12 @@
 # EAR Desktop 核心模块与本地隔离
 
-依据 [D001–D007](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。当前仅实现应用骨架，以下业务模块和[原件往返](README.md#首版交付条件打通原始数据链路)尚未实现。
+依据 [D001–D007](DECISIONS.md)。模块是职责边界，不要求分别启动进程或单独发布。当前已实现登录后首次导入 M4A 和手动上传，以下完整生命周期及[原件往返](README.md#首版交付条件打通原始数据链路)仍是设计目标。
 
 ## 当前工程边界
 
-`src/shell/main` 负责窗口生命周期和权限，加载 `src/ui` 构建出的本地页面。没有 preload、IPC 或远端内容；拒绝新窗口、页面发起的导航和权限申请。引入首个特权操作时需同时增加受限桥接、主进程校验和越权测试。
+`src/shell/main` 加载本地 React 页面，拒绝新窗口、页面发起的导航和权限申请。沙箱 preload 仅暴露[七个限定操作](src/shell/preload/index.ts)。主进程检查当前窗口、主帧、本地页面 URL 和参数，一次执行一个操作；渲染进程不能指定路径、任意请求 URL 或目标用户 ID。文件由主进程的系统对话框选择。密码仅用于本次登录；令牌只在主进程内存，关闭窗口后重新登录。暂不持久化凭据。
+
+当前 `Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 管理本次选择；`Raw Data` 通过 SQLite 索引和分账号原件目录保存 14 字段。`Transfer` 在手动发送时校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。收到 `201` 或 `200` 且 ID、大小、摘要一致后才持久保存回执。失败保留本地副本，手动重试；`409` 不覆盖。现阶段不执行任何自动清理。
 
 后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
 

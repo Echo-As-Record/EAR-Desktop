@@ -1,8 +1,8 @@
 # EAR Desktop 重构
 
-**工程初始化阶段，暂不合并。** 本分支从 `dev` 的 [6b8a9bb](https://github.com/Echo-As-Record/EAR-Desktop/tree/6b8a9bb840ce904f1f31d9021b65289b39b90ef7) 开始，保留历史，从空工程重写。首个提交只清空旧工程；请从其后的提交审阅新版内容。
+**登录与手动上传联调版，暂不合并。** 本分支从 `dev` 的 [6b8a9bb](https://github.com/Echo-As-Record/EAR-Desktop/tree/6b8a9bb840ce904f1f31d9021b65289b39b90ef7) 开始，保留历史，从空工程重写。首个提交只清空旧工程；请从其后的提交审阅新版内容。
 
-## 运行工程骨架
+## 演示：登录并上传合成音频
 
 在 macOS 或 Windows 上使用 Node.js 24 LTS 或 26 和 npm，在仓库根目录运行：
 
@@ -11,7 +11,15 @@ npm ci
 npm run dev
 ```
 
-预期出现标题为 EAR Desktop 的空白窗口。首轮可能需要从 GitHub 下载 Electron。当前仅实现本地窗口与 React 挂载，无需账号、服务端或采集权限。尚未实现以下业务功能。执行 `npm run check` 做完整工程检查，详见[贡献指南](CONTRIBUTING.md)。
+首轮可能需要从 GitHub 下载 Electron。当前仅连接[服务端指定的 HTTPS 测试实例](https://github.com/Echo-As-Record/Echo-As-Record/pull/111#issuecomment-7830321856)。**禁止使用个人密码、录音、姓名或私人文件名。** 测试库不保证长期保留或定期清理。
+
+1. 使用自己的专用测试账号。没有账号时，在[测试实例 Swagger UI](https://vps-hw.hangjuan.cn:20002/docs) 的 `POST /api/dev0-1/auth/register` 使用随机测试用户名和专用密码注册。不要在 PR 或聊天中粘贴凭据。Desktop 内暂无注册入口。
+2. 等待连接成功，输入测试用户名和密码登录。客户端核对 `normal`、固定实例 ID、`dev0-1` 和当前用户。不匹配时停止操作，不改用旧 HTTP 地址。
+3. 选择仓库附带的[合成 M4A](tests/fixtures/ear-synthetic.m4a)（440 Hz 正弦波，5,777 字节），填入合成事件时间，例如本机时区 `2026-12-17 14:00`，选择「录音笔」模拟来源，点「保存到本地」。这一步不会上传。
+4. 在「本地副本」核对目标账号，点「上传」。展开回执查看 ID、大小、摘要和时间。点「重传验证」会用同一 ID 再次发送，不要重新导入。若服务器副本此前被删除，重传可能重建副本。
+5. 点击「退出登录」撤销会话。仅关闭窗口会清除本机内存令牌，**不保证撤销远端会话**。重新登录同一账号可看到已保存副本和回执。列表来自本地 SQLite，不是云端查询结果。
+
+当前只实现登录后的 M4A 首次导入、手动上传和重传，不自动清理。未登录采集、麦克风、跨重启凭据恢复、自动队列、服务端原件查询及下载仍是后续目标。工程检查见[贡献指南](CONTRIBUTING.md)。
 
 ## 产品定位（方案 A：以 EAR 服务为核心的客户端）
 
@@ -29,7 +37,7 @@ Desktop 负责采集、导入、本地副本的基础管理和服务端交互。
 
 ## 技术基线
 
-采用 Electron、React 和严格模式 TypeScript。后续由 Node.js 承担本地 I/O，业务规则不依赖 Electron。每个 Desktop 配置计划使用一个 SQLite 数据库，按数据空间隔离索引和任务；原件按空间分目录保存。详见 [D001：技术选型](DECISIONS.md#d001) 和 [D006：本地持久化](DECISIONS.md#d006)。
+采用 Electron、React 和严格模式 TypeScript。由 Node.js 承担本地 I/O，业务规则不依赖 Electron。每个 Desktop 配置使用一个 SQLite 数据库，按数据空间隔离索引和回执；原件按空间分目录保存。详见 [D001：技术选型](DECISIONS.md#d001) 和 [D006：本地持久化](DECISIONS.md#d006)。
 
 ## 模块扩展边界
 
@@ -41,7 +49,7 @@ Desktop 是内置采集器宿主、数据管理客户端和应用展示入口。
 
 ## 首版交付条件：打通原始数据链路
 
-**采集或导入 → 本地保存 → 上传 → 服务端持久化 → 查询 → 下载。** 必须从 Desktop 实际走完这条链路。仅有界面、Mock 响应或服务端自测不算交付。以下是验收要求，当前均未验证。
+**采集或导入 → 本地保存 → 上传 → 服务端持久化 → 查询 → 下载。** 必须从 Desktop 实际走完这条链路。仅有界面、Mock 响应或服务端自测不算交付。当前已在 macOS 用合成 M4A 验证登录、首次上传与主动重传；以下复合场景尚未全部通过。
 
 用合成音频和独立的 `normal` 实例验收，以同一份原件的 ID、字节数和 SHA-256 贯穿全程：
 
@@ -56,5 +64,5 @@ Desktop 是内置采集器宿主、数据管理客户端和应用展示入口。
 ## 协作与验证
 
 - 本轮依据服务端 [PR #111](https://github.com/Echo-As-Record/Echo-As-Record/pull/111) 的 `67e7841`，遵循[三端开发规范](https://github.com/Echo-As-Record/Echo-As-Record/blob/67e7841f3cfd9ed5a6c96b4894a6e8e5b0860f5d/EAR-Engineering-Standard.md)和 [HTTP 契约](https://github.com/Echo-As-Record/Echo-As-Record/blob/67e7841f3cfd9ed5a6c96b4894a6e8e5b0860f5d/API-Standard.md)。当前协议为 `dev0-1`，运行版本以目标实例的 `/info` 和 OpenAPI 为准。
-- 只用合成数据。公开联调入口仅供查阅文档，禁止发送凭据或原件。真实业务在独立的 `normal` 实例验证。EarLink 签收、Mock 回执或未知模式均不能作为清理本地原件的依据。
+- 当前 HTTPS 联调实例已切换为 `normal`，仅用合成数据。禁止使用原 HTTP 入口。EarLink 签收、Mock 回执或未知模式均不能作为清理本地原件的依据。
 - [新版完整数据交换 #112](https://github.com/Echo-As-Record/Echo-As-Record/issues/112) 和[旧版迁移 #113](https://github.com/Echo-As-Record/Echo-As-Record/issues/113) 分开讨论，不阻塞首期单文件上传。此分支不执行用户数据迁移或清理。

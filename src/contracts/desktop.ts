@@ -1,0 +1,37 @@
+import type { components } from './api.generated'
+type Schema = components['schemas']
+export const TEST_ORIGIN = 'https://vps-hw.hangjuan.cn:20002'
+export const TEST_INSTANCE = '01a2876b-0107-700f-a334-300d288c7b2c'
+export type User = Schema['User']
+export type Info = Schema['InfoResponse'] & { mode: 'normal' }
+export type Login = Schema['LoginResponse']
+export type Account = { instanceId: string; userId: number }
+export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
+  type: 'audio'
+  source_type: 'voice_recorder' | null
+  source_id: null
+  ended_at: string
+  file_name: string
+  media_type: 'audio/mp4'
+  format: null
+}
+export type Receipt = Schema['Receipt']
+export type Item = { metadata: Metadata; receipt: Receipt | null }
+export type Selection = { fileName: string; size: number; durationMs: number }
+export type ImportForm = {
+  startedAt: string
+  timezone: string | null
+  voiceRecorder: boolean
+  note: string
+}
+export type Snapshot = { info: Info | null; user: User | null; items: Item[] }
+export type Reply<T> = { ok: true; value: T } | { ok: false; error: string }
+export interface DesktopBridge {
+  state(): Promise<Reply<Snapshot>>
+  connect(): Promise<Reply<Info>>
+  login(username: string, password: string): Promise<Reply<Snapshot>>
+  logout(localOnly: boolean): Promise<Reply<Snapshot>>
+  select(): Promise<Reply<Selection | null>>
+  save(form: ImportForm): Promise<Reply<Snapshot>>
+  upload(id: string): Promise<Reply<Snapshot>>
+}
