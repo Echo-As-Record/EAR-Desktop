@@ -63,6 +63,9 @@ function priorSchema(version: 1 | 2 | 3 | 4) {
   demo()
   const db = new DatabaseSync(path)
   try {
+    // Batch only the fixture DDL and seed rows. The migration under test still
+    // opens a fresh database connection after the old schema is committed.
+    db.exec('BEGIN')
     db.exec(`
       ${
         version >= 3
@@ -133,6 +136,7 @@ function priorSchema(version: 1 | 2 | 3 | 4) {
          INSERT INTO capture_segments SELECT space,id,id,'file-import',1 FROM raw_data;
          PRAGMA user_version=4;`)
     }
+    db.exec('COMMIT')
   } finally {
     db.close()
   }
