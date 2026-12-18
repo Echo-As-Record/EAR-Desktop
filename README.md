@@ -18,7 +18,7 @@ Desktop 负责采集、导入、本地副本的基础管理和服务端交互。
 
 ## 技术基线
 
-采用 Electron、React 和严格模式 TypeScript，Node.js 承担本地 I/O。业务规则不依赖 Electron；SQLite 保存本地索引及任务，文件系统保存原件。详见 [D001：技术选型、职责边界与验证](DECISIONS.md#d001)。这是已确认的设计，不是已实现的工程。
+采用 Electron、React 和严格模式 TypeScript，Node.js 承担本地 I/O。业务规则不依赖 Electron。每个 Desktop 配置使用一个 SQLite 数据库，按数据空间隔离索引和任务；原件按空间分目录保存。详见 [D001：技术选型](DECISIONS.md#d001) 和 [D006：本地持久化](DECISIONS.md#d006)。这是已确认的设计，不是已实现的工程。
 
 ## 模块扩展边界
 
