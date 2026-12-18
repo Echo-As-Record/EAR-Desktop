@@ -12,7 +12,7 @@ export type AudioArtifact = {
 
 export type Publish = (artifact: AudioArtifact) => Promise<void>
 export interface Recording {
-  write(samples: Int16Array): Promise<void>
+  write(samples: Int16Array, capturedAt?: number): Promise<void>
   stop(): Promise<void>
 }
 export interface FileCollector {

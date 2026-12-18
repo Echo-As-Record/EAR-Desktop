@@ -138,7 +138,7 @@ function Preferences({
         <small>
           {status.cleanupAllowed
             ? '从首次确认服务器保存时起算。到期后须再次核验远端副本，缩短保留期须确认。'
-            : '此测试实例不允许自动清理，本机原件将继续保留。'}
+            : '联调或用途未确认的服务不允许自动清理，本机原件将继续保留。'}
         </small>
         <button className="wide" disabled={busy || view.editing || !changed(draft, status.policy)}>
           保存传输设置

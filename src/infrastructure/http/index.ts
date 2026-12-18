@@ -131,13 +131,24 @@ function problem(
   return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
 }
 
-async function readObject(response: Response, maximum = 64 * 1024) {
+async function readObject(response: Response, maximum = 64 * 1024, uploadReceipt = false) {
   const reader = response.body?.getReader()
   if (!reader) invalid()
   const bytes = new Uint8Array(maximum)
   let size = 0
   while (true) {
-    const { done, value } = await reader.read()
+    const { done, value } = await reader.read().catch(() => {
+      // Only an interrupted stream makes an accepted PUT ambiguous. Malformed
+      // JSON or an invalid receipt must still fail closed without replay.
+      if (!uploadReceipt) return invalid()
+      const interrupted = new ApiError(
+        '读取上传回执中断，服务端可能已经保存原件。',
+        false,
+        'transfer',
+      )
+      interrupted.retryableUpload = true
+      throw interrupted
+    })
     if (done) break
     if (size + value.length > bytes.length) {
       await reader.cancel()
@@ -224,9 +235,11 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
       if (!response.ok) {
         let type: unknown
         if (mime === 'application/problem+json') {
-          const error = await readObject(response)
-          if (error.status === response.status) type = error.type
-        } else await response.body?.cancel()
+          // Status and Retry-After survive even when the optional problem body
+          // is interrupted. Never infer revocation from a bare 401.
+          const error = await readObject(response).catch(() => null)
+          if (error?.status === response.status) type = error.type
+        } else await response.body?.cancel().catch(() => undefined)
         const failure = problem(response, type, token !== undefined, path)
         failure.status = response.status
         const hint = response.headers.get('retry-after')
@@ -257,8 +270,10 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
       return await readObject(
         response,
         path.startsWith(`${api}/raw-data?`) ? 1024 * 1024 : 64 * 1024,
+        method === 'PUT',
       )
     } catch (error) {
+      if (cancel?.aborted) throw new ApiError('已停止传输，在途请求可能已送达。', false, 'paused')
       if (error instanceof ApiError) throw error
       invalid()
     }
@@ -378,6 +393,7 @@ export class EarApi {
     destination: string | null,
     signal: AbortSignal,
     onBytes: (received: number) => void,
+    guard?: () => void,
   ): Promise<Receipt> {
     if (!uuid7.test(item.id)) invalid()
     await this.send(
@@ -386,7 +402,7 @@ export class EarApi {
       token,
       undefined,
       signal,
-      (response, current) => receiveFile(response, item, destination, current, onBytes),
+      (response, current) => receiveFile(response, item, destination, current, onBytes, guard),
     )
     return {
       id: item.id,

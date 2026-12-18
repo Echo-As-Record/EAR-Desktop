@@ -21,8 +21,16 @@ const bridge: DesktopBridge = {
   configureCollectors: (settings, library) =>
     ipcRenderer.invoke('ear:configureCollectors', settings, library),
   micBegin: (library) => ipcRenderer.invoke('ear:micBegin', library),
-  micWrite: (id, samples) => ipcRenderer.invoke('ear:micWrite', id, samples),
-  micStop: (id) => ipcRenderer.invoke('ear:micStop', id),
+  micWrite: (id, samples, capturedAt) =>
+    ipcRenderer.invoke('ear:micWrite', id, samples, capturedAt),
+  onMicShutdown: (callback) => {
+    const listener = () => callback()
+    ipcRenderer.on('ear:micShutdown', listener)
+    return () => {
+      ipcRenderer.removeListener('ear:micShutdown', listener)
+    }
+  },
+  micStop: (id, incomplete) => ipcRenderer.invoke('ear:micStop', id, incomplete),
   transfers: () => ipcRenderer.invoke('ear:transfers'),
   setPolicy: (policy) => ipcRenderer.invoke('ear:setPolicy', policy),
   control: (id, command) => ipcRenderer.invoke('ear:control', id, command),

@@ -8,25 +8,24 @@ import './styles.css'
 
 function App() {
   const session = useSession()
-  const { user, origin } = session.snapshot
+  const { user } = session.snapshot
+  const [local, setLocal] = useState(false)
+  const change = (next: boolean) => {
+    session.feedback('')
+    setLocal(next)
+  }
   return (
     <main aria-label="EAR Desktop">
-      {user ? (
-        <Workspace session={session} key={`${origin}/${user.id}`} />
+      {user || local || session.pending === 'local-mic' ? (
+        <Workspace session={session} back={() => change(false)} />
       ) : (
-        <SignedOut session={session} />
+        <SignedOut session={session} change={change} />
       )}
     </main>
   )
 }
 
-function SignedOut({ session }: { session: Session }) {
-  const [local, setLocal] = useState(false)
-  function change(value: boolean) {
-    session.feedback('')
-    setLocal(value)
-  }
-  if (local) return <Workspace session={session} back={() => change(false)} />
+function SignedOut({ session, change }: { session: Session; change: (next: boolean) => void }) {
   return (
     <div className="login">
       <section className="art">
@@ -46,7 +45,13 @@ function SignedOut({ session }: { session: Session }) {
       <section className="signin">
         <div>
           <div className="server-line">
-            <div className="eyebrow">测试环境</div>
+            <div className="eyebrow">
+              {session.snapshot.environment === 'staging'
+                ? '内部联调'
+                : session.snapshot.environment === 'production'
+                  ? '正式服务'
+                  : '自定义服务 · 用途未核实'}
+            </div>
             <button
               className="quiet local-entry"
               disabled={session.busy && session.pending !== 'init'}

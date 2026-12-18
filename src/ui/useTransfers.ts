@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Reply, Transfers } from '../contracts/desktop'
 import type { Session } from './useSession'
 
-// Owned by Workspace, which is unmounted on logout and keyed by server + user.
+// Owned by Workspace. A local recording can outlive login; discard account data.
 // Polling and task controls must stay independent of a pending upload / download.
 export function useTransfers(session: Session) {
   const [status, setStatus] = useState<Transfers | null>(null)
@@ -48,13 +48,22 @@ export function useTransfers(session: Session) {
 
   const loggedIn = Boolean(session.snapshot.user)
   useEffect(() => {
-    if (!loggedIn) return
+    if (!loggedIn) {
+      setStatus(null)
+      setProblem('')
+      revision.current = null
+      return
+    }
     active.current = true
     let timer: number
     let stopped = false
     const poll = async () => {
       if (stopped || !active.current) return
-      if (!locked.current && current.current.pending !== 'mic') {
+      if (
+        !locked.current &&
+        current.current.pending !== 'mic' &&
+        current.current.pending !== 'local-mic'
+      ) {
         const seq = ++request.current
         try {
           const reply = await window.ear.transfers()

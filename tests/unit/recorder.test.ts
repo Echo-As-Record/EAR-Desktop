@@ -92,12 +92,67 @@ it('跨越五分钟边界时准确拆分，不丢弃块内余帧', async () => {
   }
   end += 10001
   await recorder.write(new Int16Array(160016))
-  expect(outputs).toHaveLength(1)
   await recorder.stop()
   expect(outputs.map((f) => [f.segment, f.durationMs, Date.parse(f.form.startedAt)])).toEqual([
     [1, 300000, start],
     [2, 1, start + 300000],
   ])
+})
+
+it('上段异步归档时继续写下一段；模拟 800ms 延迟不改变采样时间，停止等待归档', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const outputs: AudioArtifact[] = []
+  let wall = start + 300000
+  const recorder = new WavRecorder(
+    root,
+    task,
+    5,
+    async (file) => {
+      outputs.push(file)
+      if (file.segment === 1) await blocked
+    },
+    () => wall,
+  )
+  await recorder.write(new Int16Array(segmentFrames), start + 300000)
+  await vi.waitFor(() => expect(outputs).toHaveLength(1))
+  wall += 900
+  await recorder.write(new Int16Array(1600), start + 300100)
+  expect(statSync(join(root, task, `mic-${task}-2.wav`)).size).toBe(44 + 3200)
+  const stopped = recorder.stop()
+  expect(outputs).toHaveLength(1)
+  release()
+  await stopped
+  expect(outputs.map((f) => [f.segment, Date.parse(f.form.startedAt), f.durationMs])).toEqual([
+    [1, start, 300000],
+    [2, start + 300000, 100],
+  ])
+  expect(readdirSync(root)).toEqual([])
+})
+
+it('先前异步归档失败，后段仍封口且不重复交付，保留两份恢复说明', async () => {
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const publish = vi.fn(async () => {
+    await blocked
+    throw new Error('模拟磁盘故障')
+  })
+  const recorder = new WavRecorder(root, task, 5, publish)
+  await recorder.write(new Int16Array(1600), start + 100)
+  await recorder.write(new Int16Array(1600), start + 2100)
+  const stopped = recorder.stop()
+  release()
+  await expect(stopped).rejects.toMatchObject({ code: 'storage-io' })
+  expect(publish).toHaveBeenCalledOnce()
+  for (const index of [1, 2]) {
+    const path = join(root, task, `mic-${task}-${index}.wav`)
+    expect(readFileSync(path).readUInt32LE(40)).toBe(3200)
+    expect(existsSync(path + '.json')).toBe(true)
+  }
 })
 
 it('明显断录时独立封段，不把无音频的空档纳入区间', async () => {

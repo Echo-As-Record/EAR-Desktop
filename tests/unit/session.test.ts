@@ -68,6 +68,7 @@ it('拒绝 IPC 越界输入并按 Unicode 码点统计说明', () => {
 
 function remembered() {
   let saved: Login | null = null
+  let onlineOnly = false
   const { api } = setup()
   const policy: SessionPolicy = {
     read: () => saved,
@@ -77,18 +78,123 @@ function remembered() {
     clear: () => {
       saved = null
     },
+    requireOnline: (required) => {
+      onlineOnly = required
+    },
+    requiresOnline: () => onlineOnly,
     classify: (e) =>
-      e === 'offline'
-        ? 'offline'
-        : e === 'revoked'
-          ? 'revoked'
-          : e === 'untrusted'
-            ? 'untrusted'
-            : 'other',
+      e === 'temporary'
+        ? 'temporary'
+        : e === 'offline'
+          ? 'offline'
+          : e === 'revoked'
+            ? 'revoked'
+            : e === 'untrusted'
+              ? 'untrusted'
+              : 'other',
   }
   const open = () => new Identity(api, 'device', TEST_INSTANCE, policy)
   return { api, policy, open }
 }
+
+it('重验临时失败锁定，不丢快照；重启断网不解锁，在线复核后可恢复', async () => {
+  const { api, open, policy } = remembered()
+  const current = open()
+  await current.login(user.username, 'synthetic', true)
+  const saved = policy.read()
+  api.me.mockRejectedValueOnce('temporary')
+  await expect(current.refresh()).rejects.toBe('temporary')
+  expect(current.status).toMatchObject({ user: null, offline: false })
+  expect(current.pendingRecheck).toBe(true)
+  expect(policy.read()).toEqual(saved)
+  expect(policy.requiresOnline?.()).toBe(true)
+  const next = open()
+  api.me.mockRejectedValueOnce('offline')
+  await expect(next.restore()).rejects.toBe('offline')
+  expect(next.user).toBeNull()
+  expect(next.pendingRecheck).toBe(true)
+  await next.refresh()
+  expect(next.status).toMatchObject({ user, offline: false, remembered: true })
+  expect(next.pendingRecheck).toBe(false)
+  expect(policy.requiresOnline?.()).toBe(false)
+  expect(policy.read()).toEqual(saved)
+})
+
+it.each(['revoked', 'untrusted', 'logout'])(
+  '临时锁定期间 %s 必须同时清除快照和待验标志',
+  async (reason) => {
+    const { api, open, policy } = remembered()
+    await open().login(user.username, 'synthetic', true)
+    const current = open()
+    api.me.mockRejectedValueOnce('temporary')
+    await expect(current.restore()).rejects.toBe('temporary')
+    if (reason === 'logout') await current.logout(true)
+    else {
+      api.me.mockRejectedValueOnce(reason)
+      await expect(current.refresh()).rejects.toBe(reason)
+    }
+    expect(current.user).toBeNull()
+    expect(current.pendingRecheck).toBe(false)
+    expect(policy.read()).toBeNull()
+    expect(policy.requiresOnline?.()).toBe(false)
+  },
+)
+
+it('传输前重验临时失败会锁定，已通过核验后的业务 503 不撤销用户', async () => {
+  const { api, open, policy } = remembered()
+  const current = open()
+  await current.login(user.username, 'synthetic', true)
+  const account = current.account()
+  await expect(
+    current.authorized(account, async () => {
+      throw 'temporary'
+    }),
+  ).rejects.toBe('temporary')
+  expect(current.user).toEqual(user)
+  expect(policy.requiresOnline?.()).toBe(false)
+  api.me.mockRejectedValueOnce('temporary')
+  const send = vi.fn()
+  await expect(current.authorized(account, send)).rejects.toBe('temporary')
+  expect(send).not.toHaveBeenCalled()
+  expect(current.user).toBeNull()
+  expect(current.pendingRecheck).toBe(true)
+  await current.login(user.username, 'synthetic', true)
+  expect(current.pendingRecheck).toBe(false)
+  expect(policy.requiresOnline?.()).toBe(false)
+})
+
+it('锁定期间快照过期时重验不访问服务，清除失效凭据', async () => {
+  const { api, open, policy } = remembered()
+  const current = open()
+  await current.login(user.username, 'synthetic', true)
+  api.me.mockRejectedValueOnce('temporary')
+  await expect(current.refresh()).rejects.toBe('temporary')
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(Date.parse('2099-01-01T00:00:00Z'))
+    api.me.mockClear()
+    await current.refresh()
+    expect(api.me).not.toHaveBeenCalled()
+    expect(policy.read()).toBeNull()
+    expect(policy.requiresOnline?.()).toBe(false)
+    expect(current.user).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('持久化重验要求失败时不保留可离线读取的旧快照', async () => {
+  const { api, open, policy } = remembered()
+  const current = open()
+  await current.login(user.username, 'synthetic', true)
+  policy.requireOnline = () => {
+    throw new Error('write error')
+  }
+  api.me.mockRejectedValueOnce('temporary')
+  await expect(current.refresh()).rejects.toThrow('write error')
+  expect(policy.read()).toBeNull()
+  expect(current.user).toBeNull()
+})
 
 it('会话精确到期后即使断网也不可恢复或上传', async () => {
   vi.useFakeTimers()

@@ -1,0 +1,1 @@
+export { WavRecorder } from './recorder'

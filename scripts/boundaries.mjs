@@ -34,12 +34,22 @@ export function checkImport(file, specifier) {
     if (specifier.startsWith('node:') || builtinModules.includes(specifier)) {
       return from === 'infrastructure' || from === 'shell/main'
     }
-    return ['infrastructure', 'ui', 'shell/main'].includes(from) || specifier === 'zod'
+    return (
+      (specifier === 'music-metadata' && inside(file, 'infrastructure/storage')) ||
+      specifier === 'zod'
+    )
   }
 
   const target = path.join(path.dirname(file), specifier).replace(/\.[cm]?[jt]sx?$/, '')
   const to = layer(`${target}/`)
   if (!to) return false
+  if (/^contracts\/api\.generated(?:\.d)?$/.test(target)) return inside(file, 'infrastructure/http')
+  if (
+    from === 'shell/main' &&
+    to === 'infrastructure' &&
+    !/^infrastructure\/[^/]+(?:\/index)?$/.test(target)
+  )
+    return false
   if (to === from) {
     return to !== 'collectors' || file.split('/')[1] === target.split('/')[1]
   }
@@ -53,6 +63,18 @@ export function violations(file, text) {
   if (!layer(file)) errors.push(`${file}: 未登记的模块目录`)
   function visit(node) {
     let ref
+    if (!inside(file, 'infrastructure/http') && file !== 'shell/main/desktop.ts') {
+      const name = ts.isIdentifier(node)
+        ? node.text
+        : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)
+          ? node.argumentExpression.text
+          : null
+      if (
+        name &&
+        ['fetch', 'XMLHttpRequest', 'EventSource', 'WebSocket', 'sendBeacon'].includes(name)
+      )
+        errors.push(`${file}: 网络请求须经统一传输层 ${name}`)
+    }
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) ref = node.moduleSpecifier
     if (ts.isImportTypeNode(node)) ref = node.argument.literal
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {

@@ -3,7 +3,7 @@ import { link } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Account, DataScope, Metadata } from '../../contracts/desktop'
-import { displayLabel } from '../../modules/raw-data'
+import { decodeMetadata, displayLabel, LibraryError } from '../../modules/raw-data'
 import { transaction } from './database'
 import { fileError, managedName, verifyFile } from './files'
 import { parseScope, scope, spaceKey, StorageError } from './identity'
@@ -60,13 +60,15 @@ export class CopyOperations {
   }
 
   private metadata(space: string, id: string): Metadata {
+    // An older build may have marked a copy incomplete after trash moved it.
+    // The immutable record, not the current availability flag, defines its path.
     const row = this.db
-      .prepare(
-        "SELECT metadata FROM raw_data JOIN local_copies USING(space,id) WHERE space=? AND id=? AND state='ready'",
-      )
+      .prepare('SELECT metadata FROM raw_data WHERE space=? AND id=?')
       .get(space, id)
     if (!row) throw new StorageError('操作日志与本地索引不符。')
-    return JSON.parse(String(row.metadata))
+    const metadata = decodeMetadata(String(row.metadata))
+    if (metadata.id !== id) throw new StorageError('操作日志与原件编号不符。')
+    return metadata
   }
 
   // A hard link publishes the *same bytes* in the destination without overwriting
@@ -181,15 +183,29 @@ export class CopyOperations {
   }
 
   recover() {
+    let unresolved = false
     for (const row of this.db.prepare('SELECT * FROM copy_operations').all()) {
       const key = String(row.space),
         id = String(row.id)
-      if (row.kind === 'remove') this.settleRemove(key, id)
-      else {
-        parseScope(key)
-        const committed = row.phase === 'committed'
-        this.settleClaim(id, key, committed)
+      try {
+        if (row.kind === 'remove') this.settleRemove(key, id)
+        else {
+          parseScope(key)
+          const committed = row.phase === 'committed'
+          this.settleClaim(id, key, committed)
+        }
+      } catch (error) {
+        // Preserve the journal and all uncertain bytes. Only isolate a single
+        // bad record / unavailable path; database errors still abort startup.
+        if (!(
+          error instanceof StorageError ||
+          error instanceof LibraryError ||
+          (error as NodeJS.ErrnoException)?.syscall
+        ))
+          throw error
+        unresolved = true
       }
     }
+    return unresolved
   }
 }

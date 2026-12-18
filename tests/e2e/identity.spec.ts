@@ -41,6 +41,20 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
     await page.getByRole('button', { name: '确认切换' }).click()
     await expect(page.getByText('服务器已切换，请登录。')).toBeVisible()
     await login(page)
+    await expect(page.getByText('用途未核实', { exact: true })).toBeVisible()
+    expect(await page.evaluate(() => window.ear.transfers())).toMatchObject({
+      ok: true,
+      value: { cleanupAllowed: false },
+    })
+    expect(
+      await page.evaluate(() =>
+        window.ear.setPolicy({
+          paused: false,
+          auto: { microphone: false, 'file-import': false },
+          retention: 7,
+        }),
+      ),
+    ).toMatchObject({ ok: false })
     expect(await page.evaluate(() => window.ear.discover('https://example.org'))).toMatchObject({
       ok: false,
     })
@@ -61,6 +75,26 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
   })
   await launch('offline', async (page) => {
     await expect(page.getByLabel('用户名')).toBeVisible()
+  })
+})
+
+test('服务维护锁定资料，重启后不能借离线解锁；显式在线复核可恢复原登录', async () => {
+  await launch('online', login)
+  await launch('maintenance', async (page) => {
+    await expect(page.getByRole('button', { name: '重新验证已保存的登录' })).toBeEnabled()
+    expect(await page.evaluate(() => window.ear.state())).toMatchObject({
+      ok: true,
+      value: { user: null, items: [], pendingRecheck: true },
+    })
+  })
+  await launch('offline', async (page) => {
+    await expect(page.getByRole('button', { name: '重新验证已保存的登录' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '账号资料' })).toHaveCount(0)
+  })
+  await launch('maintenance', async (page) => {
+    await page.getByRole('button', { name: '重新验证已保存的登录' }).click()
+    await expect(page.getByText(/已记住登录/)).toBeVisible()
+    await expect(page.getByRole('button', { name: '账号资料' })).toBeVisible()
   })
 })
 

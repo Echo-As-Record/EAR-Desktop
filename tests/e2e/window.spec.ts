@@ -42,6 +42,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'micBegin',
       'micStop',
       'micWrite',
+      'onMicShutdown',
       'refresh',
       'register',
       'remoteDetail',

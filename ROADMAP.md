@@ -1,6 +1,6 @@
 # EAR Desktop 重构路线图
 
-**阶段 6 传输功能已实现。** 已用 macOS Desktop 验证合成 M4A 真实往返；阶段 7 仍需补齐整体验收，不把客户端重启当作服务端重启。
+**阶段 6.5 已完成客户端可靠性整改。** 阶段 6 在 macOS 验证过合成 M4A 真实往返；阶段 7 仍需补齐整体验收，不把客户端重启当作服务端重启。
 
 | 阶段 | 进度 | 进入下一阶段前需要证明 |
 | --- | --- | --- |
@@ -11,14 +11,23 @@
 | 4 原始数据 | 本机与账号资料已实现 | 见下方覆盖范围；真实系统回收站和断电演练另验 |
 | 5 采集器 | 已有麦克风与文件导入 | 共享原件提交、隔离、转移和手动上传；硬件与系统权限须另验 |
 | 6 传输 | 已实现，真实 M4A 往返通过 | 见下方验证范围 |
+| 6.5 可靠性 | 客户端实现和合成回归已完成 | 生产实例、发布协议与联调重启窗口待[服务端 #115](https://github.com/Echo-As-Record/Echo-As-Record/issues/115)确认 |
 | 7 界面与验收 | 仅联调界面 | 按[首版交付条件](README.md#首版交付条件打通原始数据链路)完成双平台验证，区分模拟和真实实例证据 |
+
+## 阶段 6.5 审计整改
+
+- [x] [只读源、单件恢复隔离、操作互斥及旧日志结算](tests/unit/storage-recovery.test.ts)。
+- [x] [下载发布前重验](tests/unit/remote.test.ts)、[回执中断](tests/unit/http.test.ts)、[维护期间登录锁定及重启](tests/e2e/identity.spec.ts)。
+- [x] [原生关窗排空](tests/e2e/microphone.spec.ts)、[本机录音跨登录过期](tests/e2e/local-recording.spec.ts)、[连续帧和延迟封段](tests/unit/recorder.test.ts)。
+- [x] [环境分类与原件解码](tests/unit/environment.test.ts)、[按件复核及授权策略](tests/unit/transfer-policy.test.ts)、[分层约束](tests/unit/boundaries.test.ts)。当前无生产绑定，未确认用途的服务不触发清理。
+- [ ] 真实服务和设备验收另做；不以合成时钟、模拟回收或测试环境替代生产数据保障。正式构建的应用身份、安装和升级仍在阶段 7。
 
 ## 阶段 6 检查表
 
 - [x] 6.1–6.3 [SQLite v5 持久任务](tests/unit/queue-store.test.ts)、[暂停取消、重试及账号隔离](tests/unit/queue.test.ts)。进度为本次已读取字节，恢复重发整份文件。
 - [x] 6.4 独立授权并在首次保存时创建任务，不补发历史或本机未归属资料。
 - [x] 6.5–6.6 [远端分页、详情、流式下载、取消及防覆盖](tests/unit/remote.test.ts)。
-- [x] 6.7 [保留策略](tests/unit/retention.test.ts)：默认永久，非联调实例可设 7/30/90 天。只用合成替身验证，不在真实数据上执行清理测试。
+- [x] 6.7 [保留策略](tests/unit/retention.test.ts)：默认永久，7/30/90 天仅用于受信目标，阶段 6.5 收紧环境判定。只用合成替身验证，不在真实数据上执行清理测试。
 - [x] 6.8 macOS HTTPS `normal`：合成 M4A 5,777 字节，首次 201 后注入回执丢失，重新核验后重试 200 与原回执一致；同 ID 改采集说明 409。重启客户端、登录、列表唯一、详情 14 字段一致，独立下载逐字节比对通过。
 - [ ] 阶段 7 补验：服务端协同重启后再次读取、Windows 真实联调、真实硬件与异常网络、安装包。队列自动流转与清理策略的模拟验证不等于真实跨平台验收。
 
@@ -39,7 +48,7 @@
 - [x] 4.6 主动移入回收站、取消与失败保护。无远程删除和自动清理。
 - [x] 4.7 [合成故障场景](tests/unit/library.test.ts)与[模拟窗口回归](tests/e2e/library.spec.ts)，不等于真实回收站、断电或公网联调。
 
-并行架构事项：[方案 C](DECISIONS.md#d009) 已建立统一传输入口，当前仅 HTTPS 可用。真实 EarLink 需等[服务端确认](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7836534485)与 SDK 验证。多来源适配和自动调度分别属于阶段 5、6。
+并行架构事项：[方案 C](DECISIONS.md#d009) 已获[服务端认可](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7843484573)，仍只有 HTTPS 可用。接入 EarLink 前另行核对通道契约和 SDK。
 
 ## 阶段 3 检查表
 

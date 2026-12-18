@@ -99,7 +99,7 @@ Tauri 的包体和常驻资源开销可能更低，但会增加 Rust 边界及�
 
 保留期限独立于上传授权：默认永久保留，用户可主动选择 7、30 或 90 天，从客户端首次确认对应服务器副本已持久化时算起。到期只触发安全复核，不直接删除。详见[上传策略](ARCHITECTURE.md#上传策略)和[副本清理](ARCHITECTURE.md#用户主动开启自动清理)。
 
-实施补记：关闭某采集器自动上传会暂停该来源未完成的自动任务，重新启用不自动补发，用户可逐个恢复。为避免历史回执误触发清理，缺少首次确认时间的副本不进入到期候选；共享联调实例硬性禁止自动清理。其他目标清理前重新下载并核对摘要，优先保护原件，代价是额外网络流量。
+实施补记：关闭某采集器自动上传会暂停该来源未完成的自动任务，重新启用不自动补发，用户可逐个恢复。缺少首次确认时间的副本不进入到期候选。阶段 6.5 将清理资格收紧为明确受信的正式绑定，当前内测构建无此绑定。`normal` 不等于生产环境，正式端点和保留保障请[服务端 #115](https://github.com/Echo-As-Record/Echo-As-Record/issues/115)确认。将来受信目标清理前仍须完整下载核对摘要。
 
 ## D008
 
@@ -115,4 +115,4 @@ Tauri 的包体和常驻资源开销可能更低，但会增加 Rust 边界及�
 
 只使用 HTTPS 无法覆盖未来的设备直连场景；强制所有请求依赖 EarLink 会阻塞现有 HTTPS 服务和本地开发。当前实现仅启用 HTTPS，EarLink 预留适配边界，不提供无效连接选项，也不自动切换通道。接入前须与服务端核对可信目标与通道绑定、流式文件、超时取消、响应状态及内容完整性，复验身份隔离和同 ID 重传。不因更换路径迁移令牌、账号或待传任务。
 
-跟踪：[服务端确认请求](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7836534485) · [传输接口](src/infrastructure/http/transport.ts) · [合成传输测试](tests/unit/transport.test.ts)。
+跟踪：[服务端已认可 D009](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7843484573)，建议未来按同一套业务能力适配 EarLink，不作为 HTTPS 直连的前置条件。详见[传输接口](src/infrastructure/http/transport.ts)和[合成传输测试](tests/unit/transport.test.ts)。

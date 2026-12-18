@@ -19,7 +19,9 @@ export interface SessionPolicy {
   read(): Login | null
   save(session: Login): void
   clear(): void
-  classify(error: unknown): 'offline' | 'revoked' | 'untrusted' | 'other'
+  classify(error: unknown): 'offline' | 'temporary' | 'revoked' | 'untrusted' | 'other'
+  requiresOnline?(): boolean
+  requireOnline?(required: boolean): void
 }
 
 // A session is never published to callers before the remote owner is verified or
@@ -31,6 +33,7 @@ export class Identity {
   private cached = false
   private disconnected = false
   private notice: string | null = null
+  private awaitingCheck = false
 
   constructor(
     private readonly api: IdentityApi,
@@ -41,6 +44,9 @@ export class Identity {
 
   get info() {
     return this.server
+  }
+  get pendingRecheck() {
+    return this.awaitingCheck
   }
   get user() {
     if (this.active && !this.valid(this.active)) this.invalidate('会话已到期，请重新登录。')
@@ -75,7 +81,31 @@ export class Identity {
   private invalidate(reason: string) {
     this.lock()
     this.notice = reason
+    this.forget()
+  }
+  private forget() {
     this.policy?.clear()
+    this.policy?.requireOnline?.(false)
+    this.awaitingCheck = false
+  }
+  // A transient HTTP failure is not token revocation and is not an offline
+  // login grant. A remembered session must next pass an online identity check.
+  private deferVerification(remembered: boolean) {
+    this.lock()
+    this.server = null
+    if (!remembered) {
+      this.notice = '暂时无法核验账号，请稍后重新登录。'
+      return
+    }
+    this.awaitingCheck = true
+    this.notice = '暂时无法核验账号，资料已锁定。请联网后重新验证。'
+    try {
+      this.policy?.requireOnline?.(true)
+    } catch (error) {
+      // Without the durable lock a restart could reopen the snapshot offline.
+      this.policy?.clear()
+      throw error
+    }
   }
   account(): Account {
     const user = this.user
@@ -109,6 +139,7 @@ export class Identity {
 
   private async verify(session: Login, epoch: number) {
     await this.connect()
+    this.check(epoch)
     if (!this.valid(session)) throw new SessionError('会话已到期，请重新登录。')
     const user = await this.api.me(session.access_token)
     this.check(epoch)
@@ -125,7 +156,7 @@ export class Identity {
 
   async login(username: string, password: string, remember = false) {
     if (this.user) throw new SessionError('请先退出当前账号。')
-    this.policy?.clear()
+    this.forget()
     this.lock()
     const epoch = this.epoch
     await this.connect()
@@ -149,6 +180,7 @@ export class Identity {
     let saved: Login | null
     try {
       saved = this.policy.read()
+      this.awaitingCheck = !!saved && (this.awaitingCheck || !!this.policy.requiresOnline?.())
     } catch {
       this.notice = '无法安全恢复上次的会话，请重新登录。'
       return
@@ -165,11 +197,24 @@ export class Identity {
     const epoch = this.epoch
     try {
       await this.verify(session, epoch)
+      this.check(epoch)
+      if (this.awaitingCheck) {
+        this.policy?.requireOnline?.(false)
+        this.awaitingCheck = false
+      }
       this.disconnected = false
       if (this.cached || remembered) this.notice = null
     } catch (error) {
       if (this.epoch !== epoch) throw error
-      if (this.policy?.classify(error) !== 'offline' || !this.valid(session)) {
+      const kind = this.policy?.classify(error)
+      if (
+        this.valid(session) &&
+        (kind === 'temporary' || (this.awaitingCheck && kind === 'offline'))
+      ) {
+        this.deferVerification(remembered)
+        throw error
+      }
+      if (kind !== 'offline' || !this.valid(session)) {
         this.invalidate('无法确认当前会话，已锁定本地资料，请重新登录。')
         throw error
       }
@@ -183,27 +228,41 @@ export class Identity {
 
   async refresh() {
     if (this.user && this.active) await this.revalidate(this.active, this.cached)
+    else if (this.awaitingCheck) await this.restore()
   }
 
-  async authorized<T>(account: Account, operation: (token: string) => Promise<T>) {
+  async authorized<T>(
+    account: Account,
+    operation: (token: string, guard: () => void) => Promise<T>,
+  ) {
     const session = this.active
     if (!session || this.user?.id !== account.userId || account.instanceId !== this.instanceId)
       throw new SessionError('传输目标不匹配。')
     const epoch = this.epoch
+    const owner = account.userId
+    const guard = () => {
+      this.check(epoch)
+      if (this.active !== session || this.user?.id !== owner)
+        throw new SessionError('会话已变化，未确认传输。')
+    }
+    let verified = false
     try {
       await this.verify(session, epoch)
+      guard()
+      verified = true
       this.disconnected = false
-      const result = await operation(session.access_token)
-      if (this.active !== session || !this.user) throw new SessionError('会话已变化，未确认传输。')
+      const result = await operation(session.access_token, guard)
+      guard()
       return result
     } catch (error) {
       if (this.epoch === epoch) {
         const kind = this.policy?.classify(error)
-        if (kind === 'offline') {
+        if (!this.valid(session)) this.invalidate('会话已到期，请重新登录。')
+        else if (!verified && kind === 'temporary') this.deferVerification(this.cached)
+        else if (kind === 'offline') {
           this.disconnected = true
           this.server = null
-        }
-        if (kind === 'revoked' || kind === 'untrusted')
+        } else if (kind === 'revoked' || kind === 'untrusted')
           this.invalidate('当前会话不可用，请重新登录。')
       }
       throw error
@@ -223,6 +282,6 @@ export class Identity {
     }
     this.check(epoch)
     this.lock()
-    this.policy?.clear()
+    this.forget()
   }
 }

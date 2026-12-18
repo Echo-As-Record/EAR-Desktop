@@ -12,14 +12,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     ...fs,
     open: (...args: Parameters<typeof fs.open>) => {
       if (faults.denied) throw Object.assign(new Error('private-path'), { code: 'EACCES' })
+      if (faults.copy && args[1] === 'wx')
+        throw Object.assign(new Error('ENOSPC: private-name'), { code: 'ENOSPC' })
       return fs.open(...args)
     },
     statfs: (...args: Parameters<typeof fs.statfs>) =>
       faults.low ? Promise.resolve({ bavail: 0n, bsize: 4096n }) : fs.statfs(...args),
-    copyFile: (...args: Parameters<typeof fs.copyFile>) => {
-      if (faults.copy) throw Object.assign(new Error('ENOSPC: private-name'), { code: 'ENOSPC' })
-      return fs.copyFile(...args)
-    },
   }
 })
 

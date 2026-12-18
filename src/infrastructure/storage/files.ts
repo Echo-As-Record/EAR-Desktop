@@ -45,11 +45,34 @@ export function fingerprint(path: string) {
   }
 }
 
+// copyFile inherits the source mode. A read-only recorder export must not leave
+// the managed copy read-only, or prevent syncing it on the next launch.
+export async function copyExclusive(source: string, destination: string) {
+  const input = await open(source, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const output = await open(destination, 'wx', 0o600)
+    try {
+      for await (const chunk of input.createReadStream({ autoClose: false }))
+        await output.writeFile(chunk)
+      await output.sync()
+    } finally {
+      await output.close()
+    }
+  } finally {
+    await input.close()
+  }
+}
+
 export async function digest(path: string, sync = false) {
-  const file = await open(
-    path,
-    (sync ? constants.O_RDWR : constants.O_RDONLY) | (constants.O_NOFOLLOW ?? 0),
-  )
+  const flags = constants.O_NOFOLLOW ?? 0
+  // Pre-fix copies may already be read-only. On filesystems permitting fsync
+  // on a read handle, recover those bytes without chmod or a second copy.
+  const file = sync
+    ? await open(path, constants.O_RDWR | flags).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EACCES' && error.code !== 'EPERM') throw error
+        return open(path, constants.O_RDONLY | flags)
+      })
+    : await open(path, constants.O_RDONLY | flags)
   try {
     const hash = createHash('sha256')
     for await (const chunk of file.createReadStream({ autoClose: false })) hash.update(chunk)

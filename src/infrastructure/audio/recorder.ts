@@ -8,6 +8,7 @@ const rate = 16_000
 const headerSize = 44
 const framesPerMs = rate / 1000
 const gapMs = 500
+const maxPending = 2
 
 function wavHeader(frames: number) {
   const bytes = frames * 2
@@ -41,6 +42,7 @@ async function writeAll(file: FileHandle, bytes: Buffer, position: number) {
 }
 
 type Segment = {
+  index: number
   file: FileHandle
   path: string
   started: number
@@ -48,7 +50,7 @@ type Segment = {
   frames: number
 }
 
-/** The producer awaits each write. Only one block is in flight, including publication. */
+/** One PCM write in flight, one sequential publisher, at most two detached segments. */
 export class WavRecorder {
   private readonly limit: number
   private readonly directory: string
@@ -56,6 +58,9 @@ export class WavRecorder {
   private current: Segment | undefined
   private writing: Promise<void> | undefined
   private stopping: Promise<void> | undefined
+  private sealing = Promise.resolve()
+  private pending = 0
+  private failure?: StorageError
 
   constructor(
     private readonly root: string,
@@ -106,7 +111,7 @@ export class WavRecorder {
       await journal.close()
     }
     const file = await open(path, 'wx', 0o600)
-    this.current = { file, path, started, timezone, frames: 0 }
+    this.current = { file, path, started, timezone, frames: 0, index: this.segment }
     await writeAll(file, wavHeader(0), 0)
     return this.current
   }
@@ -114,19 +119,37 @@ export class WavRecorder {
   private async finish() {
     const part = this.current
     if (!part) return
+    // Keep staging bounded under sustained backpressure. The ordinary rollover
+    // never waits on hashing or copying the previous segment.
+    if (this.pending >= maxPending) await this.sealing
     this.current = undefined
+    this.pending++
+    this.sealing = this.sealing
+      .then(() => this.seal(part))
+      .catch((error) => {
+        this.failure ??= fileError(error)
+      })
+      .finally(() => {
+        this.pending--
+      })
+  }
+
+  private async seal(part: Segment) {
     try {
       await writeAll(part.file, wavHeader(part.frames), 0)
       await part.file.sync()
     } finally {
       await part.file.close()
     }
+    // After a prior failure, finish the header but leave later audio staged
+    // with its journal rather than publishing a misleading partial sequence.
+    if (this.failure) return
     const key = fingerprint(part.path).key
     const journalKey = fingerprint(part.path + '.json').key
     await this.publish({
       collectorId: 'microphone',
       taskId: this.taskId,
-      segment: this.segment,
+      segment: part.index,
       path: part.path,
       durationMs: Math.ceil(part.frames / framesPerMs),
       form: {
@@ -147,10 +170,10 @@ export class WavRecorder {
     }
   }
 
-  private async append(samples: Int16Array, received: number) {
+  private async append(samples: Int16Array, capturedAt: number) {
     if (!(samples instanceof Int16Array) || !samples.length)
       throw new StorageError('录音块应为非空 PCM16。')
-    let started = received - Math.ceil(samples.length / framesPerMs)
+    let started = capturedAt - Math.ceil(samples.length / framesPerMs)
     const part = this.current
     if (part && started - (part.started + part.frames / framesPerMs) > gapMs) await this.finish()
     // Fixed-size encoding buffer, even if a caller supplies a block spanning segments.
@@ -169,15 +192,17 @@ export class WavRecorder {
     }
   }
 
-  async write(samples: Int16Array): Promise<void> {
+  async write(samples: Int16Array, capturedAt = this.now()): Promise<void> {
     if (this.stopping || this.writing) throw new StorageError('录音已停止或仍在写入。')
-    this.writing = this.append(samples, this.now()).catch(async (error) => {
+    if (this.failure) throw this.failure
+    this.writing = this.append(samples, capturedAt).catch(async (error) => {
       await this.current?.file.close().catch(() => undefined)
       this.current = undefined
       throw fileError(error)
     })
     await this.writing
     this.writing = undefined
+    if (this.failure) throw this.failure
   }
 
   stop(): Promise<void> {
@@ -187,8 +212,13 @@ export class WavRecorder {
 
   private async finalize() {
     try {
-      await this.writing
-      await this.finish()
+      try {
+        await this.writing
+        await this.finish()
+      } finally {
+        await this.sealing
+      }
+      if (this.failure) throw this.failure
       if (this.segment) await rmdir(this.directory).catch(() => undefined)
     } catch (error) {
       throw fileError(error)

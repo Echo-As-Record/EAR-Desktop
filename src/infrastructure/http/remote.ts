@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { open, link, unlink } from 'node:fs/promises'
+import { linkSync } from 'node:fs'
+import { open, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { RemoteItem, RemotePage } from '../../contracts/desktop'
 import { ApiError } from './errors'
@@ -101,6 +102,7 @@ export async function receiveFile(
   destination: string | null,
   signal: AbortSignal,
   onBytes: (n: number) => void,
+  guard?: () => void,
 ) {
   const reader = response.body?.getReader()
   if (!reader) invalid()
@@ -136,8 +138,16 @@ export async function receiveFile(
       await file.sync()
       await file.close()
       file = undefined
+      // Finish all blocking writes before checking authority. Do not yield to
+      // another event between that check and exclusive destination creation.
       signal.throwIfAborted()
-      await link(temp, destination)
+      try {
+        guard?.()
+      } catch {
+        throw new ApiError('会话已变化，下载未保存。', false, 'session')
+      }
+      signal.throwIfAborted()
+      linkSync(temp, destination)
     }
   } catch (error) {
     if (signal.aborted) throw new ApiError('下载已停止，未确认保存。', false, 'paused')

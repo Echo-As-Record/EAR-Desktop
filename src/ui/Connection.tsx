@@ -10,6 +10,13 @@ export function Target({ snapshot }: { snapshot: Snapshot }) {
         {offline ? '离线' : info ? '已连接' : '未连接'}
       </span>
       <code>{origin}</code>
+      <small>
+        {snapshot.environment === 'staging'
+          ? '联调实例'
+          : snapshot.environment === 'production'
+            ? '正式实例'
+            : '用途未核实'}
+      </small>
     </div>
   )
 }
@@ -155,6 +162,20 @@ export function Connection({ session }: { session: Session }) {
         </button>
       </div>
       <Message session={session} />
+      {snapshot.pendingRecheck && !registering && (
+        <div className="actions">
+          <button disabled={busy} onClick={() => session.refresh()}>
+            重新验证已保存的登录
+          </button>
+          <button
+            disabled={busy}
+            className="quiet"
+            onClick={() => void run('local', () => window.ear.logout(true), sync)}
+          >
+            忘记此登录
+          </button>
+        </div>
+      )}
       <form key={mode} onSubmit={submit} autoComplete="off">
         <label htmlFor="username">用户名</label>
         <input

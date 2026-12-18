@@ -90,7 +90,7 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
   const status = local
     ? '本机未归属'
     : pendingUpload
-      ? '已转入 · 上传待确认'
+      ? '已入队 · 上传待确认'
       : r
         ? '已上传'
         : '待上传'

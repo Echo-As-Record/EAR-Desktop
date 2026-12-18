@@ -61,6 +61,9 @@ export class Microphone {
     context.onstatechange = () => {
       if (context.state !== 'running') this.stop('音频设备中断，录音已停止。')
     }
+    // Anchor the audio graph once. Worklet frame positions, not main-process
+    // arrival times, carry the sample clock across IPC and slow disk writes.
+    const epoch = Date.now() - context.currentTime * 1000
     const processor = new AudioWorkletNode(context, 'ear-mono16', {
       channelCount: 1,
       channelCountMode: 'explicit',
@@ -73,20 +76,28 @@ export class Microphone {
         this.flushed.resolve()
         return
       }
-      if (!(data instanceof Int16Array) || !data.length || data.length > 16000) {
+      const { chunk, endFrame } = data ?? {}
+      if (
+        !(chunk instanceof Int16Array) ||
+        !chunk.length ||
+        chunk.length > 16000 ||
+        !Number.isSafeInteger(endFrame) ||
+        endFrame < chunk.length
+      ) {
         this.stop('音频数据异常，录音已停止。')
         return
       }
-      this.frames += data.length
+      const capturedAt = Math.round(epoch + endFrame / 16)
+      this.frames += chunk.length
       if (!this.stopping) {
         let peak = 0
-        for (const s of data) peak = Math.max(peak, Math.abs(s))
+        for (const s of chunk) peak = Math.max(peak, Math.abs(s))
         this.view({ phase: 'running', seconds: this.frames / 16000, level: peak / 32768 })
       }
       this.writes = this.writes.then(async () => {
         if (this.failedWrite) return
         try {
-          const result = await window.ear.micWrite(task, data)
+          const result = await window.ear.micWrite(task, chunk, capturedAt)
           if (result.ok) {
             processor.port.postMessage('ack')
             return
@@ -137,10 +148,14 @@ export class Microphone {
       await this.context?.close().catch(() => undefined)
     }
     await this.writes
-    const result = await window.ear.micStop(task)
+    const result = await window.ear.micStop(task, !!this.error || !this.frames)
+    if (!result.ok)
+      return {
+        ...result,
+        error: `录音保存未完成：${result.error} 请保留录音暂存并检查已保存的分段。${this.error && this.error !== result.error ? ' ' + this.error : ''}`,
+      }
     if (this.error) return { ok: false, code: 'capture', error: this.error }
-    if (result.ok && !this.frames)
-      return { ok: false, code: 'capture', error: '未收到音频，未保存录音。' }
+    if (!this.frames) return { ok: false, code: 'capture', error: '未收到音频，未保存录音。' }
     return result
   }
 }

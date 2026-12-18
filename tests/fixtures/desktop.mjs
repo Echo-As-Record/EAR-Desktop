@@ -42,6 +42,7 @@ shell.trashItem = async (file) => {
   await rename(file, path.join(profile, 'trash-' + path.basename(file)))
 }
 let rejectFirst = process.env.EAR_FAKE_STATE === 'library'
+let maintenance = process.env.EAR_FAKE_STATE === 'maintenance'
 dialog.showOpenDialog = async () => ({
   canceled: false,
   filePaths: [path.join(import.meta.dirname, 'ear-synthetic.m4a')],
@@ -81,6 +82,10 @@ globalThis.fetch = async (url, init) => {
   if (init.headers.get('authorization') !== `Bearer ${token}`)
     return new Response(null, { status: 401 })
   if (url === prefix + '/users/me') {
+    if (maintenance) {
+      maintenance = false
+      return new Response(null, { status: 503 })
+    }
     if (process.env.EAR_FAKE_STATE === 'revoked')
       return Response.json(
         { status: 401, type: 'https://example.com/problems/unauthorized' },

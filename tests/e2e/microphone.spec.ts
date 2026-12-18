@@ -70,6 +70,24 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
     await button('上传').first().click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
     await expect(button('重传验证')).toHaveCount(1)
+    // Keep the window open only on the second close, after native drain has
+    // finished. This tests the real close event without shutting down Playwright.
+    await button('本机资料').click()
+    await button('麦克风').click()
+    await button('开始录音').click()
+    await expect(page.getByRole('timer')).not.toHaveText('00:00:00', { timeout: 8500 })
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0]!
+      window.once('close', () => {
+        window.once('close', (event) => event.preventDefault())
+      })
+      window.close()
+    })
+    await expect(page.getByRole('status')).toHaveText('录音已保存到本地')
+    const saved = await page.evaluate(() => window.ear.state())
+    if (!saved.ok) throw new Error(saved.error)
+    expect(saved.value.collectors.recording).toBe(false)
+    expect(saved.value.localItems[0]?.metadata.file_size_bytes).toBeGreaterThanOrEqual(32044)
   } finally {
     await app.close()
   }

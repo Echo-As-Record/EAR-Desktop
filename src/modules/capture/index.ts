@@ -27,9 +27,20 @@ export function validateSettings(value: unknown): CollectorSettings {
   }
 }
 
+type ActiveTask = {
+  id: string
+  recorder: Recording
+  started: number
+  lastEnd?: number
+  stopping?: Promise<void>
+  incomplete?: boolean
+  notify?: (result: Promise<void>) => void
+  completion?: Promise<void>
+}
+
 export class CaptureHost {
   private selected?: { account: DataScope; path: string; file: Selection; taskId: string }
-  private active?: { id: string; recorder: Recording; stopping?: Promise<void> }
+  private active?: ActiveTask
   constructor(
     private readonly store: Pick<RawStore, 'submit'>,
     private readonly registry: CollectorRegistry,
@@ -94,28 +105,62 @@ export class CaptureHost {
       },
       fixed,
     )
-    this.active = { id, recorder }
+    this.active = { id, recorder, started: Date.now() }
     return id
   }
-  async write(id: unknown, data: unknown) {
+  async write(id: unknown, data: unknown, capturedAt?: unknown) {
     const current = this.active
     if (!current || current.id !== id || current.stopping)
       throw new CaptureError('录音任务已结束。')
     if (!(data instanceof Int16Array) || !data.length || data.length > 16000)
       throw new CaptureError('音频数据块无效。')
-    await current.recorder.write(data)
+    // Only accept ordered sample times from this session. Allow one millisecond
+    // of rounding and a small lead for Web Audio's render-ahead buffer.
+    if (capturedAt !== undefined) {
+      if (
+        typeof capturedAt !== 'number' ||
+        !Number.isSafeInteger(capturedAt) ||
+        capturedAt < current.started - 1000 ||
+        capturedAt > Date.now() + 2000 ||
+        (current.lastEnd !== undefined &&
+          capturedAt < current.lastEnd + Math.floor(data.length / 16) - 1)
+      )
+        throw new CaptureError('采样时间无效或顺序错误。')
+      current.lastEnd = capturedAt
+    } else if (current.lastEnd !== undefined) throw new CaptureError('缺少采样时间。')
+    await current.recorder.write(data, capturedAt)
   }
-  async stop(id: unknown) {
+  // A native close must wait for the renderer to call stop, not start sealing
+  // before the final AudioWorklet message and queued IPC writes have arrived.
+  awaitStop(): Promise<void> {
+    const task = this.active
+    if (!task) return Promise.resolve()
+    task.completion ??=
+      task.stopping ??
+      new Promise<void>((resolve) => {
+        task.notify = resolve
+      })
+    return task.completion.then(() => {
+      if (task.incomplete) throw new CaptureError('录音未完整送达。')
+    })
+  }
+  async stop(id: unknown, incomplete?: unknown) {
     if (!this.active || this.active.id !== id) throw new CaptureError('录音任务不匹配。')
+    if (incomplete !== undefined && typeof incomplete !== 'boolean')
+      throw new CaptureError('录音结束状态无效。')
+    this.active.incomplete ||= incomplete === true
     await this.shutdown()
   }
   async shutdown() {
     this.clear()
     const task = this.active
     if (!task) return
-    task.stopping ??= task.recorder.stop().finally(() => {
-      if (this.active === task) delete this.active
-    })
+    task.stopping ??= Promise.resolve()
+      .then(() => task.recorder.stop())
+      .finally(() => {
+        if (this.active === task) delete this.active
+      })
+    task.notify?.(task.stopping)
     return task.stopping
   }
 }

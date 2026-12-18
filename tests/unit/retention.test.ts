@@ -32,6 +32,8 @@ function setup() {
   const port = {
     account,
     days: 7 as const,
+    trusted: true,
+    classify: () => 'stop' as const,
     eligible: vi.fn(() => true),
     due: vi.fn<(before: number) => Item[]>(() => [item]),
     detail: vi.fn(async () => remote),
@@ -54,6 +56,7 @@ it.each([7, 30, 90] as const)('期限 %i 天，删除前重查条件和字节证
 
 it.each([
   'test',
+  'untrusted',
   'offline',
   'pending',
   'no-receipt',
@@ -64,6 +67,7 @@ it.each([
 ])('不满足清理条件 %s 时保留本地副本', async (reason) => {
   const { item, remote, receipt, port } = setup()
   if (reason === 'test') port.account.instanceId = TEST_INSTANCE
+  if (reason === 'untrusted') port.trusted = false
   if (reason === 'offline') port.eligible.mockReturnValue(false)
   if (reason === 'pending') item.pendingUpload = true
   if (reason === 'no-receipt') item.receipt = null

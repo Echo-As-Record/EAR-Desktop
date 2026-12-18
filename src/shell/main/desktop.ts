@@ -2,17 +2,12 @@ import { BrowserWindow, dialog, ipcMain, safeStorage, session } from 'electron'
 import { join } from 'node:path'
 import { fileImport } from '../../collectors/file-import'
 import { microphone } from '../../collectors/microphone'
-import { WavRecorder } from '../../infrastructure/audio/recorder'
-import { spaceKey, uuid7 } from '../../infrastructure/storage/identity'
-import {
-  TEST_INSTANCE,
-  TEST_ORIGIN,
-  type DesktopBridge,
-  type Snapshot,
-} from '../../contracts/desktop'
+import { WavRecorder } from '../../infrastructure/audio'
+import { build, environmentFor, profileFor } from './environment'
+import { type DesktopBridge, type Snapshot } from '../../contracts/desktop'
 import { ApiError, EarApi, InstanceMismatch, discoverInstance } from '../../infrastructure/http'
 import { httpsOrigin, type InstanceBinding } from '../../infrastructure/settings'
-import { LocalStore, inspectAudio } from '../../infrastructure/storage'
+import { LocalStore, inspectAudio, spaceKey, uuid7 } from '../../infrastructure/storage'
 import { failure, publicFailure } from './errors'
 import { CaptureError, CaptureHost } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
@@ -28,8 +23,9 @@ export async function registerDesktop(
   current: () => BrowserWindow | null,
 ) {
   const { store, settings, credentials, diagnostics } = LocalStore.openProfile(root, safeStorage)
+  const { defaultTarget } = profileFor(build)
   const initial = settings.selectedInstance(
-    settings.ensureInstance(TEST_ORIGIN, TEST_INSTANCE, 'dev0-1'),
+    settings.ensureInstance(defaultTarget.origin, defaultTarget.instanceId, 'dev0-1'),
   )
   try {
     await store.recover()
@@ -46,10 +42,20 @@ export async function registerDesktop(
       read: () => credentials.loadSession(origin, instanceId, deviceId)?.login ?? null,
       save: (login) => credentials.saveSession({ origin, instanceId, deviceId, login }),
       clear: () => credentials.forgetSession(),
+      requiresOnline: () => settings.requiresOnline,
+      requireOnline: (required) => {
+        settings.requiresOnline = required
+      },
       classify(error) {
         if (error instanceof InstanceMismatch) return 'untrusted'
         if (error instanceof ApiError) {
           if (error.unauthorized) return 'revoked'
+          if (
+            error.status === 408 ||
+            error.status === 429 ||
+            (error.status !== undefined && error.status >= 500 && error.status < 600)
+          )
+            return 'temporary'
           if (error.code === 'network' || error.code === 'timeout') return 'offline'
         }
         return 'other'
@@ -57,6 +63,7 @@ export async function registerDesktop(
     })
     return {
       origin,
+      environment: environmentFor(origin, instanceId),
       api,
       identity,
       transfer: transferActions(root, origin, store, settings, identity, api),
@@ -118,6 +125,9 @@ export async function registerDesktop(
     const status = target.identity.status
     return {
       ...status,
+      warning: [status.warning, store.recoveryWarning].filter(Boolean).join(' ') || null,
+      environment: target.environment,
+      pendingRecheck: target.identity.pendingRecheck,
       origin: target.origin,
       items: status.user ? store.list(target.identity.account()) : [],
       localItems: store.list('local'),
@@ -128,7 +138,7 @@ export async function registerDesktop(
     if (target.identity.user) throw new SessionError('请先退出当前账号。')
   }
   const actions: Record<
-    keyof DesktopBridge,
+    Exclude<keyof DesktopBridge, 'onMicShutdown'>,
     (window: BrowserWindow, ...args: unknown[]) => unknown
   > = {
     state: async () => {
@@ -245,11 +255,11 @@ export async function registerDesktop(
       if (owner !== 'local') account()
       return capture.begin(owner)
     },
-    micWrite: async (_window, id, data) => {
-      await capture.write(id, data)
+    micWrite: async (_window, id, data, capturedAt) => {
+      await capture.write(id, data, capturedAt)
     },
-    micStop: async (_window, id) => {
-      await capture.stop(id)
+    micStop: async (_window, id, incomplete) => {
+      await capture.stop(id, incomplete)
       return state()
     },
     rename: (_window, which, id, name) => {
@@ -286,6 +296,7 @@ export async function registerDesktop(
   let ticking = false
   const idle = () => !busy && !capture.recording && !!current() && !restorePending
   setInterval(() => {
+    if (!target.identity.user) target.transfer.cancelDownload()
     if (ticking || !idle()) return
     ticking = true
     void target.transfer
@@ -339,6 +350,7 @@ export async function registerDesktop(
   }
   return {
     reset,
+    awaitMicStop: () => capture.awaitStop(),
     recording: () => capture.recording,
     shutdown: () =>
       capture.shutdown().catch((error) => {

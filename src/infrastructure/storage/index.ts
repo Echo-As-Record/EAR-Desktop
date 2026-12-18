@@ -1,8 +1,10 @@
-import { constants, lstatSync, mkdirSync, readdirSync } from 'node:fs'
-import { copyFile } from 'node:fs/promises'
+import { lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
+import { decodeMetadata, LibraryError } from '../../modules/raw-data'
 import {
   checkSpace,
   CopyError,
+  copyExclusive,
   copyPath,
   countUnknown,
   digest,
@@ -41,11 +43,11 @@ import type {
   UploadJob,
 } from '../../contracts/desktop.js'
 
-export { StorageError, CopyError, digest }
+export { StorageError, CopyError, digest, uuid7, spaceKey }
 
 function storedItem(row: Record<string, SQLOutputValue>): Item {
   return {
-    metadata: JSON.parse(String(row.metadata)),
+    metadata: decodeMetadata(String(row.metadata)),
     receipt: row.receipt === null ? null : JSON.parse(String(row.receipt)),
     ...(typeof row.name === 'string' && { displayName: row.name }),
     ...(row.pending !== null && { pendingUpload: true }),
@@ -63,7 +65,12 @@ const itemQuery = `SELECT metadata,receipt,name,p.id AS pending,task_id,collecto
   FROM raw_data r JOIN local_copies USING(space,id)
   LEFT JOIN upload_receipts u USING(space,id) LEFT JOIN display_names USING(space,id)
   LEFT JOIN capture_segments USING(space,id)
-  LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready'`
+  LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready'
+  AND NOT EXISTS (SELECT 1 FROM copy_operations o WHERE o.id=r.id
+    AND (o.space=r.space OR (o.kind='claim' AND r.space='local')))`
+
+const recoveryNotice =
+  '部分本地资料暂时无法恢复。请保留资料目录，检查权限、空间和备份后重启或检查副本。'
 
 function timestamp(value: string) {
   const time = Date.parse(value)
@@ -146,6 +153,10 @@ export class LocalStore {
   private readonly operations: CopyOperations
   private readonly settings: Settings
   private readonly submitting = new Map<string, Promise<void>>()
+  // One store per profile. Hold mutations across awaits; verify/upload may
+  // share reads, but neither can overlap a move or an unpublished write.
+  private readonly access = new Map<string, number>()
+  recoveryWarning: string | null = null
   readonly deviceId: string
 
   static openProfile(root: string, system: SecureStorage) {
@@ -190,27 +201,72 @@ export class LocalStore {
         .run(to, space, id, from)
   }
 
-  private async verify(space: string, metadata: Metadata, state: string, auto?: CollectorId) {
+  private unavailable(space: string, id: string) {
+    return (
+      this.access.get(`${space}:${id}`) === -1 ||
+      !!this.db
+        .prepare(
+          `SELECT 1 FROM copy_operations WHERE id=? AND (space=? OR (kind='claim' AND ?='local'))`,
+        )
+        .get(id, space, space)
+    )
+  }
+
+  private assertAvailable(space: string, id: string) {
+    if (this.unavailable(space, id))
+      throw new StorageError('该副本正在变更或等待恢复，请稍后重试。')
+  }
+
+  private async withCopy<T>(
+    space: string,
+    id: string,
+    mode: 'read' | 'write',
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    this.assertAvailable(space, id)
+    const key = `${space}:${id}`
+    const readers = this.access.get(key) ?? 0
+    if (mode === 'write' && readers) throw new StorageError('该副本正在使用，请稍后重试。')
+    this.access.set(key, mode === 'write' ? -1 : readers + 1)
     try {
-      const path = await verifyFile(join(this.root, space), metadata, state === 'writing')
-      if (auto) {
-        transaction(this.db, () => {
-          this.enqueue(parseScope(space), metadata.id, auto)
-          this.setState(space, metadata.id, state, 'ready')
-        })
-      } else this.setState(space, metadata.id, state, 'ready')
-      return { metadata, path }
+      return await operation()
+    } finally {
+      const count = this.access.get(key)!
+      if (count > 1) this.access.set(key, count - 1)
+      else this.access.delete(key)
+    }
+  }
+
+  private async verify(
+    space: string,
+    metadata: Metadata,
+    state: string,
+    auto?: CollectorId,
+    synced = false,
+  ) {
+    let path: string
+    try {
+      path = await verifyFile(join(this.root, space), metadata, state === 'writing' && !synced)
     } catch (error) {
       const safe = fileError(error)
       if (safe instanceof CopyError && safe.code === 'copy-incomplete')
         this.setState(space, metadata.id, state, 'incomplete')
       throw safe
     }
+    // Database errors must not be mistaken for a single unavailable file.
+    if (auto) {
+      transaction(this.db, () => {
+        this.enqueue(parseScope(space), metadata.id, auto)
+        this.setState(space, metadata.id, state, 'ready')
+      })
+    } else this.setState(space, metadata.id, state, 'ready')
+    return { metadata, path }
   }
 
   // Called once at startup before opening IPC. Never delete or redispatch uncertain copies.
   async recover() {
-    this.operations.recover()
+    if (this.access.size) throw new StorageError('正在使用本地副本，无法启动恢复。')
+    let unresolved = this.operations.recover()
     const rows = this.db
       .prepare(
         `SELECT space,id,metadata FROM raw_data JOIN local_copies USING(space,id) WHERE state='writing'`,
@@ -218,13 +274,19 @@ export class LocalStore {
       .all()
     for (const row of rows) {
       const space = row.space === 'local' ? 'local' : scope(parseScope(String(row.space)))
-      const metadata: Metadata = JSON.parse(String(row.metadata))
       try {
+        const metadata = decodeMetadata(String(row.metadata))
+        if (metadata.id !== row.id || this.unavailable(space, metadata.id)) {
+          unresolved = true
+          continue
+        }
         await this.verify(space, metadata, 'writing')
       } catch (error) {
-        if (!(error instanceof CopyError) || error.code !== 'copy-incomplete') throw error
+        if (!(error instanceof CopyError || error instanceof LibraryError)) throw error
+        unresolved = true
       }
     }
+    this.recoveryWarning = unresolved ? recoveryNotice : null
   }
 
   async audit(account: DataScope): Promise<{ incomplete: number; orphaned: number }> {
@@ -237,13 +299,18 @@ export class LocalStore {
     const known = new Set<string>()
     let incomplete = 0
     for (const row of rows) {
-      const metadata: Metadata = JSON.parse(String(row.metadata))
-      known.add(managedName(metadata))
-      if (row.state === 'writing') continue
       try {
-        await this.verify(space, metadata, String(row.state))
+        const metadata = decodeMetadata(String(row.metadata))
+        known.add(managedName(metadata))
+        if (row.state === 'writing' || this.unavailable(space, metadata.id)) continue
+        await this.withCopy(space, metadata.id, 'read', () =>
+          this.verify(space, metadata, String(row.state)),
+        )
       } catch (error) {
-        if (!(error instanceof CopyError) || error.code !== 'copy-incomplete')
+        if (
+          !(error instanceof LibraryError) &&
+          (!(error instanceof CopyError) || error.code !== 'copy-incomplete')
+        )
           throw fileError(error)
         incomplete++
       }
@@ -251,29 +318,40 @@ export class LocalStore {
     return { incomplete, orphaned: await countUnknown(join(this.root, space), known) }
   }
 
+  private readable(rows: Record<string, SQLOutputValue>[]): Item[] {
+    const items: Item[] = []
+    for (const row of rows) {
+      try {
+        items.push(storedItem(row))
+      } catch (error) {
+        if (!(error instanceof LibraryError)) throw error
+        this.recoveryWarning = recoveryNotice
+      }
+    }
+    return items
+  }
+
   list(account: DataScope): Item[] {
-    return this.db
-      .prepare(`${itemQuery} ORDER BY r.rowid DESC`)
-      .all(spaceKey(account))
-      .map(storedItem)
+    return this.readable(
+      this.db.prepare(`${itemQuery} ORDER BY r.rowid DESC`).all(spaceKey(account)),
+    )
   }
 
   due(account: Account, beforeMs: number): Item[] {
     if (!Number.isSafeInteger(beforeMs)) throw new StorageError('保留期限无效。')
-    return this.db
-      .prepare(
-        `${itemQuery} AND confirmed_at_ms <= ? AND p.id IS NULL
-         AND NOT EXISTS (SELECT 1 FROM copy_operations WHERE id=r.id AND space=r.space)
+    return this.readable(
+      this.db
+        .prepare(
+          `${itemQuery} AND confirmed_at_ms <= ? AND p.id IS NULL
          ORDER BY confirmed_at_ms,r.id`,
-      )
-      .all(scope(account), beforeMs)
-      .map(storedItem)
-      .filter(
-        ({ metadata, receipt }) =>
-          receipt?.id === metadata.id &&
-          receipt.sha256 === metadata.sha256 &&
-          receipt.file_size_bytes === metadata.file_size_bytes,
-      )
+        )
+        .all(scope(account), beforeMs),
+    ).filter(
+      ({ metadata, receipt }) =>
+        receipt?.id === metadata.id &&
+        receipt.sha256 === metadata.sha256 &&
+        receipt.file_size_bytes === metadata.file_size_bytes,
+    )
   }
 
   jobs(account: Account): UploadJob[] {
@@ -282,7 +360,8 @@ export class LocalStore {
         `SELECT p.id,status,attempts,retry_at_ms,retry_not_before_ms,auto_collector,error,
         json_extract(metadata,'$.file_size_bytes') AS total
         FROM pending_uploads p JOIN raw_data USING(space,id)
-        WHERE p.space=? ORDER BY p.rowid`,
+         WHERE p.space=? AND NOT EXISTS (SELECT 1 FROM copy_operations o WHERE o.space=p.space AND o.id=p.id)
+         ORDER BY p.rowid`,
       )
       .all(scope(account))
       .map((row) => ({
@@ -328,6 +407,7 @@ export class LocalStore {
   }
 
   updateJob(account: Account, job: UploadJob) {
+    if (job.state === 'sending') this.assertAvailable(scope(account), job.id)
     if (
       [job.attempts, job.retryAt ?? 0, job.retryNotBefore ?? 0].some(
         (value) => !Number.isSafeInteger(value) || value < 0,
@@ -425,77 +505,93 @@ export class LocalStore {
       )
       .get(space, taskId, segment)
     const id = existing ? String(existing.id) : uuid7()
-    const metadata: Metadata = {
-      id,
-      type: 'audio',
-      source_type: microphone ? 'microphone' : form.voiceRecorder ? 'voice_recorder' : null,
-      source_id: null,
-      capture_device_id: this.deviceId,
-      started_at: form.startedAt,
-      ended_at: endedAt,
-      timezone: form.timezone,
-      file_name: microphone ? `mic-${id}.wav` : basename(path),
-      media_type: microphone ? 'audio/wav' : 'audio/mp4',
-      format: null,
-      file_size_bytes: before.size,
-      sha256,
-      capture_note: form.note || null,
-    }
-    const dir = join(this.root, space)
-    const target = join(dir, managedName(metadata))
-    if (existing) {
-      if (existing.collector_id !== collectorId || existing.metadata !== JSON.stringify(metadata))
-        throw new StorageError('采集分段已存在，内容或采集字段不一致。')
-      if (existing.state === null) throw new StorageError('该分段的本地副本已移除。')
-      if (existing.state === 'ready' || lstatSync(target, { throwIfNoEntry: false })) {
-        await this.verify(space, metadata, String(existing.state))
-        return
+    return this.withCopy(space, id, 'write', async () => {
+      const metadata: Metadata = {
+        id,
+        type: 'audio',
+        source_type: microphone ? 'microphone' : form.voiceRecorder ? 'voice_recorder' : null,
+        source_id: null,
+        capture_device_id: this.deviceId,
+        started_at: form.startedAt,
+        ended_at: endedAt,
+        timezone: form.timezone,
+        file_name: microphone ? `mic-${id}.wav` : basename(path),
+        media_type: microphone ? 'audio/wav' : 'audio/mp4',
+        format: null,
+        file_size_bytes: before.size,
+        sha256,
+        capture_note: form.note || null,
       }
-    }
-    await checkSpace(this.root, before.size)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    if (!lstatSync(dir).isDirectory()) throw new StorageError('本地存储目录不可用。')
-    transaction(this.db, () => {
+      const dir = join(this.root, space)
+      const target = join(dir, managedName(metadata))
       if (existing) {
-        this.db
-          .prepare("UPDATE local_copies SET state='writing' WHERE space=? AND id=?")
-          .run(space, id)
-        return
+        if (
+          existing.collector_id !== collectorId ||
+          !isDeepStrictEqual(decodeMetadata(String(existing.metadata)), metadata)
+        )
+          throw new StorageError('采集分段已存在，内容或采集字段不一致。')
+        if (existing.state === null) throw new StorageError('该分段的本地副本已移除。')
+        if (existing.state === 'ready' || lstatSync(target, { throwIfNoEntry: false })) {
+          await this.verify(space, metadata, String(existing.state))
+          return
+        }
       }
-      if (account !== 'local')
+      await checkSpace(this.root, before.size)
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      if (!lstatSync(dir).isDirectory()) throw new StorageError('本地存储目录不可用。')
+      transaction(this.db, () => {
+        if (existing) {
+          this.db
+            .prepare("UPDATE local_copies SET state='writing' WHERE space=? AND id=?")
+            .run(space, id)
+          return
+        }
+        if (account !== 'local')
+          this.db
+            .prepare(
+              'INSERT INTO spaces(space,instance_id,user_id) VALUES (?,?,?) ON CONFLICT(space) DO NOTHING',
+            )
+            .run(space, account.instanceId, account.userId)
+        this.db
+          .prepare('INSERT INTO raw_data(space,id,metadata) VALUES (?,?,?)')
+          .run(space, id, JSON.stringify(metadata))
+        this.db.prepare("INSERT INTO local_copies VALUES (?,?,'writing')").run(space, id)
         this.db
           .prepare(
-            'INSERT INTO spaces(space,instance_id,user_id) VALUES (?,?,?) ON CONFLICT(space) DO NOTHING',
+            'INSERT INTO capture_segments(space,id,task_id,collector_id,segment) VALUES(?,?,?,?,?)',
           )
-          .run(space, account.instanceId, account.userId)
-      this.db
-        .prepare('INSERT INTO raw_data(space,id,metadata) VALUES (?,?,?)')
-        .run(space, id, JSON.stringify(metadata))
-      this.db.prepare("INSERT INTO local_copies VALUES (?,?,'writing')").run(space, id)
-      this.db
-        .prepare(
-          'INSERT INTO capture_segments(space,id,task_id,collector_id,segment) VALUES(?,?,?,?,?)',
-        )
-        .run(space, id, taskId, collectorId, segment)
+          .run(space, id, taskId, collectorId, segment)
+      })
+      try {
+        await copyExclusive(path, target)
+      } catch (error) {
+        this.setState(space, id, 'writing', 'incomplete')
+        throw error
+      }
+      await this.verify(
+        space,
+        metadata,
+        'writing',
+        auto && !existing ? collectorId : undefined,
+        true,
+      )
     })
-    try {
-      await copyFile(path, target, constants.COPYFILE_EXCL)
-    } catch (error) {
-      this.setState(space, id, 'writing', 'incomplete')
-      throw error
-    }
-    await this.verify(space, metadata, 'writing', auto && !existing ? collectorId : undefined)
   }
 
   get(account: DataScope, id: string): { metadata: Metadata; path: string } {
     const space = spaceKey(account)
+    this.assertAvailable(space, id)
+    return this.lookup(space, id)
+  }
+
+  private lookup(space: string, id: string) {
     const row = this.db
       .prepare(
         "SELECT metadata FROM raw_data JOIN local_copies USING(space,id) WHERE space=? AND id=? AND state='ready'",
       )
       .get(space, id)
     if (!row || !uuidPattern.test(id)) throw new StorageError('未找到本地录音。')
-    const metadata: Metadata = JSON.parse(String(row.metadata))
+    const metadata = decodeMetadata(String(row.metadata))
     if (metadata.id !== id) throw new StorageError('本地索引不一致。')
     try {
       const { path } = copyPath(join(this.root, space), metadata)
@@ -509,17 +605,35 @@ export class LocalStore {
   }
 
   async verified(account: DataScope, id: string) {
-    const { metadata } = this.get(account, id)
-    return this.verify(spaceKey(account), metadata, 'ready')
+    const space = spaceKey(account)
+    return this.withCopy(space, id, 'read', () =>
+      this.verify(space, this.lookup(space, id).metadata, 'ready'),
+    )
+  }
+
+  async withUpload<T>(
+    account: Account,
+    id: string,
+    send: (copy: { metadata: Metadata; path: string }) => Promise<T>,
+  ) {
+    const space = scope(account)
+    return this.withCopy(space, id, 'read', async () =>
+      send(await this.verify(space, this.lookup(space, id).metadata, 'ready')),
+    )
   }
 
   rename(owner: DataScope, id: string, name: string) {
+    this.assertAvailable(spaceKey(owner), id)
     this.operations.rename(owner, id, name)
   }
 
   async claim(account: Account, id: string, guard: () => void) {
-    const original = await this.verified('local', id)
-    return this.operations.claim(account, original, guard)
+    return this.withCopy('local', id, 'write', () =>
+      this.withCopy(scope(account), id, 'write', async () => {
+        const original = await this.verify('local', this.lookup('local', id).metadata, 'ready')
+        return this.operations.claim(account, original, guard)
+      }),
+    )
   }
 
   async remove(
@@ -528,9 +642,12 @@ export class LocalStore {
     trash: (path: string) => Promise<void>,
     guard: () => void,
   ) {
-    const original = await this.verified(owner, id)
-    guard()
-    return this.operations.remove(owner, original, trash)
+    const space = spaceKey(owner)
+    return this.withCopy(space, id, 'write', async () => {
+      const original = await this.verify(space, this.lookup(space, id).metadata, 'ready')
+      guard()
+      return this.operations.remove(owner, original, trash)
+    })
   }
 
   confirm(account: Account, receipt: Receipt): void {

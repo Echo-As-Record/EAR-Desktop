@@ -96,3 +96,36 @@ it('停用、伪造任务、重复启动、并发关闭及错误采样都不能�
   await expect(host.write(task, new Int16Array(10))).rejects.toThrow()
   expect(submit).not.toHaveBeenCalled()
 })
+
+it('关窗等待渲染端末块；拒绝越界、乱序和缺失的采样时刻', async () => {
+  const { host, stop, submit } = setup()
+  const task = host.begin('local'),
+    block = new Int16Array(1600),
+    now = Date.now()
+  const closed = host.awaitStop()
+  for (const clock of [0, Infinity, now + 60000, NaN, now + 0.5, '2026'])
+    await expect(host.write(task, block, clock)).rejects.toThrow('采样时间')
+  await host.write(task, block, now)
+  await expect(host.write(task, block, now - 500)).rejects.toThrow('采样时间')
+  await expect(host.write(task, block)).rejects.toThrow('采样时间')
+  expect(stop).not.toHaveBeenCalled()
+  await host.write(task, new Int16Array(160), now + 10)
+  await Promise.all([host.stop(task, false), closed])
+  expect(submit).toHaveBeenCalledTimes(2)
+  expect(stop).toHaveBeenCalledOnce()
+})
+
+it('原生关窗等待者能区分末块遗失与最终落盘失败', async () => {
+  const { host, stop } = setup()
+  const first = host.begin('local')
+  const incomplete = host.awaitStop()
+  await expect(host.stop(first, 'wrong')).rejects.toThrow('结束状态')
+  await host.stop(first, true)
+  await expect(incomplete).rejects.toThrow('未完整送达')
+  const next = host.begin('local')
+  stop.mockRejectedValueOnce(new Error('磁盘空间不足'))
+  const closing = host.awaitStop()
+  await expect(host.stop(next, true)).rejects.toThrow('磁盘空间不足')
+  await expect(closing).rejects.toThrow('磁盘空间不足')
+  expect(host.recording).toBe(false)
+})

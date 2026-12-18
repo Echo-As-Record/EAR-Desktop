@@ -1,15 +1,36 @@
-import type { components } from './api.generated'
 import type { Failure } from './errors'
-type Schema = components['schemas']
 export const TEST_ORIGIN = 'https://vps-hw.hangjuan.cn:20002'
 export const TEST_INSTANCE = '01a2876b-0107-700f-a334-300d288c7b2c'
-export type User = Schema['User']
-export type Info = Schema['InfoResponse'] & { mode: 'normal' }
-export type Login = Schema['LoginResponse']
+export type User = { id: number; username: string; display_name: string; is_admin: boolean }
+export type Info = {
+  instance_id: string
+  server_version: string
+  api_versions: string[]
+  mode: 'normal'
+}
+export type Login = { user: User; access_token: string; expires_at: string }
 export type Account = { instanceId: string; userId: number }
 export type DataScope = Account | 'local'
 export type Library = 'local' | 'account'
-export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
+// A local capture is an explicit, immutable 14-field projection. New API fields
+// must not silently change the on-disk format or an idempotent retransmission.
+export type CaptureFields = {
+  id: string
+  type: string
+  source_type: string | null
+  source_id: string | null
+  capture_device_id: string
+  started_at: string
+  ended_at: string | null
+  timezone: string | null
+  file_name: string | null
+  media_type: string | null
+  format: string | null
+  file_size_bytes: number
+  sha256: string
+  capture_note: string | null
+}
+export type Metadata = CaptureFields & {
   type: 'audio'
   source_type: 'voice_recorder' | 'microphone' | null
   source_id: string | null
@@ -18,8 +39,8 @@ export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
   media_type: 'audio/mp4' | 'audio/wav'
   format: null
 }
-export type Receipt = Schema['Receipt']
-export type RemoteItem = Schema['RawData']
+export type Receipt = { id: string; file_size_bytes: number; sha256: string; uploaded_at: string }
+export type RemoteItem = CaptureFields & { user_id: number; uploaded_at: string }
 export type RemotePage = { items: RemoteItem[]; next_cursor: string | null }
 export type UploadJob = {
   id: string
@@ -85,6 +106,8 @@ export type Snapshot = {
   remembered: boolean
   expiresAt: string | null
   warning: string | null
+  environment: 'staging' | 'unverified' | 'production'
+  pendingRecheck: boolean
   collectors: CollectorState
 }
 export type Registration = { username: string; password: string; displayName?: string }
@@ -108,8 +131,9 @@ export interface DesktopBridge {
   claim(id: string): Promise<Reply<Snapshot>>
   configureCollectors(settings: CollectorSettings, library: Library): Promise<Reply<Snapshot>>
   micBegin(library: Library): Promise<Reply<string>>
-  micWrite(taskId: string, samples: Int16Array): Promise<Reply<void>>
-  micStop(taskId: string): Promise<Reply<Snapshot>>
+  micWrite(taskId: string, samples: Int16Array, capturedAt?: number): Promise<Reply<void>>
+  onMicShutdown(callback: () => void): () => void
+  micStop(taskId: string, incomplete?: boolean): Promise<Reply<Snapshot>>
   transfers(): Promise<Reply<Transfers>>
   setPolicy(policy: Policy): Promise<Reply<Transfers>>
   control(id: string, command: 'pause' | 'resume' | 'cancel'): Promise<Reply<Transfers>>

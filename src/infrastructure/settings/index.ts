@@ -71,6 +71,15 @@ export class Settings {
     return value !== undefined && value !== 'off'
   }
 
+  // A profile stores only one encrypted login. Unrecognized flags must fail closed.
+  get requiresOnline() {
+    const value = this.read('global', 'session-online-required')
+    return value !== undefined && value !== 'off'
+  }
+  set requiresOnline(value: boolean) {
+    this.write('global', 'session-online-required', flag(value))
+  }
+
   collectors(): CollectorSettings {
     const raw = this.read('global', 'collectors')
     if (raw === undefined)

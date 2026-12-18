@@ -3,6 +3,8 @@ import type { ErrorCode } from '../../contracts/errors'
 export class ApiError extends Error {
   status?: number
   retryAfterMs?: number
+  // Retrying an idempotent PUT is independent of eligibility for offline login.
+  retryableUpload = false
   constructor(
     message: string,
     readonly unauthorized = false,

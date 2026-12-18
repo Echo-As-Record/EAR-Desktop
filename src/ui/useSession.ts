@@ -8,6 +8,8 @@ declare global {
 }
 const initial: Snapshot = {
   origin: TEST_ORIGIN,
+  pendingRecheck: false,
+  environment: 'staging',
   user: null,
   items: [],
   localItems: [],
@@ -41,6 +43,7 @@ export function useSession() {
     setSnapshot({
       ...initial,
       origin: snapshot.origin,
+      environment: snapshot.environment,
       localItems: snapshot.localItems,
       collectors: snapshot.collectors,
     })
@@ -56,6 +59,7 @@ export function useSession() {
       setSnapshot({
         ...initial,
         origin: next.origin,
+        environment: next.environment,
         info: next.info,
         localItems: next.localItems,
         collectors: next.collectors,
@@ -75,12 +79,20 @@ export function useSession() {
     if (key !== 'background') feedback('')
     try {
       const response = await action()
-      if (expired.current) return
+      if (expired.current && key !== 'local-mic') {
+        if (key === 'mic')
+          feedback(
+            response.ok
+              ? '会话已过期，录音已保存至原账号，请重新登录。'
+              : `会话已过期。${response.error}`,
+          )
+        return
+      }
       if (response.ok) apply(response.value)
       else {
         if (key === 'logout') setLocalExit(true)
         const current = await window.ear.state()
-        if (expired.current) return
+        if (expired.current && key !== 'local-mic') return
         sync(current.ok ? current.value : initial)
         if (key !== 'background' || !current.ok || !current.value.user)
           feedback(
@@ -106,6 +118,7 @@ export function useSession() {
         const current = await window.ear.state()
         if (!current.ok || current.value.user) return current
         sync(current.value)
+        if (current.value.pendingRecheck) return current
         if (current.value.info && first) return current
         const result = await window.ear.connect()
         if (!result.ok) return result
@@ -138,11 +151,14 @@ export function useSession() {
       sync({
         ...initial,
         origin: snapshot.origin,
+        environment: snapshot.environment,
         info: snapshot.info,
         localItems: snapshot.localItems,
         collectors: snapshot.collectors,
       })
-      feedback('会话已过期，请重新登录。')
+      feedback(
+        pending === 'local-mic' ? '登录已过期，本机录音仍在继续。' : '会话已过期，请重新登录。',
+      )
     }
     check()
     window.addEventListener('focus', check)
@@ -150,7 +166,14 @@ export function useSession() {
       window.clearTimeout(timer)
       window.removeEventListener('focus', check)
     }
-  }, [snapshot.user, snapshot.expiresAt, snapshot.origin, snapshot.info, snapshot.localItems])
+  }, [
+    snapshot.user,
+    snapshot.expiresAt,
+    snapshot.origin,
+    snapshot.info,
+    snapshot.localItems,
+    pending,
+  ])
 
   function refresh(background = false) {
     void run(

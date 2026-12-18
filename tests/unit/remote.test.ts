@@ -3,8 +3,14 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { TEST_ORIGIN, type Metadata, type RemoteItem } from '../../src/contracts/desktop'
+import {
+  TEST_INSTANCE,
+  TEST_ORIGIN,
+  type Metadata,
+  type RemoteItem,
+} from '../../src/contracts/desktop'
 import { EarApi } from '../../src/infrastructure/http'
+import { Identity } from '../../src/modules/identity'
 
 const base = TEST_ORIGIN + '/api/dev0-1/raw-data'
 const token = 'synthetic-session'
@@ -185,6 +191,73 @@ describe('原件流式传输（仅独立临时目录）', () => {
     ).rejects.toMatchObject({ code: 'conflict' })
     expect(await readFile(file, 'utf8')).toBe('keep')
     expect(await readdir(root)).toEqual(['selected.bin'])
+  })
+
+  it.each(['expiry', 'lock', 'same-account-login'])(
+    '会话变化 %s 时完整下载也不得发布目标文件',
+    async (reason) => {
+      const user = { id: userId, username: 'synthetic', display_name: 'Test', is_admin: false }
+      const expires = Date.now() + 60000
+      const identity = new Identity(
+        {
+          info: async () => ({
+            instance_id: TEST_INSTANCE,
+            mode: 'normal',
+            server_version: 'test',
+            api_versions: ['dev0-1'],
+          }),
+          login: async () => ({
+            user,
+            access_token: token,
+            expires_at: new Date(expires).toISOString(),
+          }),
+          me: async () => user,
+          logout: async () => {},
+        },
+        item.capture_device_id,
+        TEST_INSTANCE,
+      )
+      await identity.login('synthetic', 'test-only')
+      const api = new EarApi(async () => splitResponse())
+      const clock = vi.spyOn(Date, 'now')
+      try {
+        await expect(
+          identity.authorized(identity.account(), async (t, guard) => {
+            if (reason === 'same-account-login') {
+              await identity.logout(true)
+              await identity.login('synthetic', 'test-only')
+            }
+            return api.download(
+              t,
+              item,
+              file,
+              new AbortController().signal,
+              (n) => {
+                if (n === data.length) {
+                  if (reason === 'expiry') clock.mockReturnValue(expires)
+                  if (reason === 'lock') identity.lock()
+                }
+              },
+              guard,
+            )
+          }),
+        ).rejects.toMatchObject({ code: 'session' })
+        expect(await readdir(root)).toEqual([])
+      } finally {
+        clock.mockRestore()
+      }
+    },
+  )
+
+  it('最终授权检查触发取消时仍不发布临时件', async () => {
+    const cancel = new AbortController()
+    const api = new EarApi(async () => splitResponse())
+    const guard = vi.fn(() => cancel.abort())
+    await expect(
+      api.download(token, item, file, cancel.signal, vi.fn(), guard),
+    ).rejects.toMatchObject({ code: 'paused' })
+    expect(guard).toHaveBeenCalledOnce()
+    expect(await readdir(root)).toEqual([])
   })
 
   it.each([data.subarray(1), Buffer.alloc(data.length), Buffer.concat([data, data])])(

@@ -214,7 +214,7 @@ function Space({
             policy={view.status?.policy}
             filePanel={<FileImport session={session} library={tab} />}
           />
-          <div inert={pending === 'mic'}>
+          <div inert={pending === 'mic' || pending === 'local-mic'}>
             <LibraryList session={session} library={tab} onClaim={() => change('account')} />
           </div>
         </div>
@@ -240,7 +240,13 @@ function FileImport({ session, library }: { session: Session; library: Library }
               (next) => {
                 sync(next)
                 setFile(null)
-                session.feedback('', '已保存到本地')
+                session.feedback(
+                  '',
+                  '已保存到本地' +
+                    (library === 'account' && next.items[0]?.pendingUpload
+                      ? '，已按授权加入上传队列'
+                      : ''),
+                )
               },
             )
           }

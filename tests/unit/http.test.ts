@@ -295,6 +295,64 @@ describe('EarApi（仅模拟请求）', () => {
     })
     expect(request).toHaveBeenCalledTimes(1)
   })
+  function interrupted(status: number) {
+    let first = true
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (first) {
+            controller.enqueue(new TextEncoder().encode('{"status":'))
+            first = false
+          } else controller.error(Object.assign(new Error('private'), { code: 'ECONNRESET' }))
+        },
+      }),
+      {
+        status,
+        headers: {
+          'Content-Type': status < 300 ? 'application/json' : 'application/problem+json',
+          'Retry-After': '43',
+        },
+      },
+    )
+  }
+  it.each([200, 201])('PUT %i 后回执中断仅允许队列有界重试，不标记离线', async (status) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(interrupted(status))
+    await expect(new EarApi(request).upload(token, meta, path)).rejects.toMatchObject({
+      code: 'transfer',
+      retryableUpload: true,
+      unauthorized: false,
+      message: expect.not.stringContaining('private'),
+    })
+    expect(request).toHaveBeenCalledOnce()
+  })
+  it('收到完整但格式错误的 PUT 回执不是网络中断，不自动重试', async () => {
+    const request = async () =>
+      new Response('invalid', { status: 201, headers: { 'Content-Type': 'application/json' } })
+    await expect(new EarApi(request).upload(token, meta, path)).rejects.toMatchObject({
+      code: 'api',
+      retryableUpload: false,
+    })
+  })
+  it('相同的中断发生在身份核验时不允许离线解锁或上传重试', async () => {
+    await expect(new EarApi(async () => interrupted(200)).me(token)).rejects.toMatchObject({
+      code: 'api',
+      retryableUpload: false,
+      unauthorized: false,
+    })
+  })
+  it.each([408, 429, 500, 503, 409, 401])(
+    '错误正文中断仍保留 %i 与 Retry-After，但不推断撤销',
+    async (status) => {
+      await expect(
+        new EarApi(async () => interrupted(status)).upload(token, meta, path),
+      ).rejects.toMatchObject({
+        status,
+        retryAfterMs: 43000,
+        unauthorized: false,
+        retryableUpload: false,
+      })
+    },
+  )
   it.each([
     { id: meta.capture_device_id },
     { sha256: 'a'.repeat(64) },

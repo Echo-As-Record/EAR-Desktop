@@ -1,14 +1,17 @@
 // A standalone AudioWorklet module, not a renderer or Node.js entry point.
+export {}
 declare class AudioWorkletProcessor {
   readonly port: MessagePort
 }
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void
+declare const currentFrame: number
 
 class Mono16 extends AudioWorkletProcessor {
   private block = new Int16Array(1600)
   private length = 0
   private outstanding = 0
   private stopped = false
+  private endFrame = 0
 
   constructor() {
     super()
@@ -32,7 +35,7 @@ class Mono16 extends AudioWorkletProcessor {
     }
     const chunk = this.block.slice(0, this.length)
     this.outstanding++
-    this.port.postMessage(chunk, [chunk.buffer])
+    this.port.postMessage({ chunk, endFrame: this.endFrame }, [chunk.buffer])
     this.length = 0
   }
 
@@ -40,7 +43,11 @@ class Mono16 extends AudioWorkletProcessor {
     if (this.stopped) return false
     const channel = inputs[0]?.[0]
     if (channel) {
+      if (this.length && this.endFrame !== currentFrame) this.flush()
+      if (this.stopped) return false
+      this.endFrame = currentFrame
       for (const sample of channel) {
+        this.endFrame++
         this.block[this.length++] = Math.max(-32768, Math.min(32767, Math.round(sample * 32768)))
         if (this.length === this.block.length) this.flush()
         if (this.stopped) return false

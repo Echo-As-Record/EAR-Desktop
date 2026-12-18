@@ -77,8 +77,10 @@ function MicPanel({ session, library }: Props) {
   const { busy, run, snapshot, sync, feedback } = session
   useEffect(() => {
     const stop = () => recording.current?.stop()
+    const unsubscribe = window.ear.onMicShutdown(stop)
     window.addEventListener('pagehide', stop)
     return () => {
+      unsubscribe()
       window.removeEventListener('pagehide', stop)
       stop()
     }
@@ -86,7 +88,7 @@ function MicPanel({ session, library }: Props) {
   function start() {
     if (busy || recording.current || document.hidden) return
     void run(
-      'mic',
+      library === 'local' ? 'local-mic' : 'mic',
       async () => {
         const microphone = new Microphone(setView)
         recording.current = microphone
