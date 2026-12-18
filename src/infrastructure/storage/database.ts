@@ -74,6 +74,29 @@ function migrateInitial(db: DatabaseSync, tables: string[]) {
   db.exec('PRAGMA user_version = 1')
 }
 
+const v1Tables = 'installation,local_copies,raw_data,spaces,upload_receipts'
+const v2Tables =
+  'credentials,diagnostics,installation,local_copies,raw_data,settings,spaces,upload_receipts'
+
+function migrateSettings(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE settings (
+      scope TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
+      PRIMARY KEY(scope,name)
+    ) STRICT;
+    CREATE TABLE credentials (
+      instance_id TEXT NOT NULL, user_id INTEGER NOT NULL CHECK(user_id > 0),
+      ciphertext BLOB NOT NULL CHECK(length(ciphertext) > 0),
+      PRIMARY KEY(instance_id,user_id)
+    ) STRICT;
+    CREATE TABLE diagnostics (
+      sequence INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL,
+      operation TEXT NOT NULL, code TEXT NOT NULL
+    ) STRICT;
+    PRAGMA user_version = 2;
+  `)
+}
+
 export function openDatabase(path: string, allowCreate: boolean) {
   const db = new DatabaseSync(path)
   try {
@@ -88,11 +111,12 @@ export function openDatabase(path: string, allowCreate: boolean) {
         .map((row) => String(row.name))
       if (!allowCreate && !tables.length)
         throw new StorageError('本地数据库为空，不能重建安装身份。')
-      if (version === 0) migrateInitial(db, tables)
-      else if (
-        version !== 1 ||
-        tables.join(',') !== 'installation,local_copies,raw_data,spaces,upload_receipts'
-      ) {
+      if (version === 0) {
+        migrateInitial(db, tables)
+        migrateSettings(db)
+      } else if (version === 1 && tables.join(',') === v1Tables) {
+        migrateSettings(db)
+      } else if (version !== 2 || tables.join(',') !== v2Tables) {
         throw new StorageError('本地数据库版本或结构不兼容，请勿重建。')
       }
       installationId(db)

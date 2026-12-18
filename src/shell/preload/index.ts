@@ -9,5 +9,6 @@ const bridge: DesktopBridge = {
   select: () => ipcRenderer.invoke('ear:select'),
   save: (form) => ipcRenderer.invoke('ear:save', form),
   upload: (id) => ipcRenderer.invoke('ear:upload', id),
+  audit: () => ipcRenderer.invoke('ear:audit'),
 }
 contextBridge.exposeInMainWorld('ear', bridge)

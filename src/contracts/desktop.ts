@@ -1,4 +1,5 @@
 import type { components } from './api.generated'
+import type { Failure } from './errors'
 type Schema = components['schemas']
 export const TEST_ORIGIN = 'https://vps-hw.hangjuan.cn:20002'
 export const TEST_INSTANCE = '01a2876b-0107-700f-a334-300d288c7b2c'
@@ -25,7 +26,8 @@ export type ImportForm = {
   note: string
 }
 export type Snapshot = { info: Info | null; user: User | null; items: Item[] }
-export type Reply<T> = { ok: true; value: T } | { ok: false; error: string }
+export type Reply<T> = { ok: true; value: T } | Failure
+export type AuditResult = { snapshot: Snapshot; incomplete: number; orphaned: number }
 export interface DesktopBridge {
   state(): Promise<Reply<Snapshot>>
   connect(): Promise<Reply<Info>>
@@ -34,4 +36,5 @@ export interface DesktopBridge {
   select(): Promise<Reply<Selection | null>>
   save(form: ImportForm): Promise<Reply<Snapshot>>
   upload(id: string): Promise<Reply<Snapshot>>
+  audit(): Promise<Reply<AuditResult>>
 }

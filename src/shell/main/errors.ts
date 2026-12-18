@@ -1,0 +1,28 @@
+import type { ErrorCode, Failure } from '../../contracts/errors'
+import { CredentialError } from '../../infrastructure/credentials'
+import { ApiError, InstanceMismatch } from '../../infrastructure/http'
+import { CopyError, StorageError } from '../../infrastructure/storage'
+import { CaptureError } from '../../modules/capture'
+import { SessionError } from '../../modules/identity'
+import { TransferError } from '../../modules/transfer'
+
+export function failure(code: ErrorCode, error: string): Failure {
+  return { ok: false, code, error }
+}
+
+export function publicFailure(error: unknown): Failure {
+  if (error instanceof InstanceMismatch) return failure('instance-mismatch', error.message)
+  if (error instanceof ApiError || error instanceof CopyError)
+    return failure(error.code, error.message)
+  if (error instanceof CredentialError) return failure('secure-storage', error.message)
+  if (error instanceof SessionError) return failure('session', error.message)
+  if (error instanceof CaptureError) return failure('capture', error.message)
+  if (error instanceof TransferError) return failure(error.code, error.message)
+  if (error instanceof StorageError) return failure('storage', error.message)
+  if (error instanceof Error && 'code' in error && error.code === 'ERR_SQLITE_ERROR') {
+    if ('errcode' in error && error.errcode === 13)
+      return failure('storage-full', '本地存储空间不足，操作未完成。')
+    return failure('storage-io', '无法访问本地数据库。')
+  }
+  return failure('internal', '操作未完成，请检查本地文件和存储空间。')
+}

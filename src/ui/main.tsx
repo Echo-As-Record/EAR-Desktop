@@ -220,7 +220,11 @@ function App() {
       const response = await action()
       if (response.ok) apply(response.value)
       else {
-        setError(response.error)
+        setError(
+          response.code === 'copy-incomplete'
+            ? `${response.error} 可使用「检查副本」重新核验。`
+            : response.error,
+        )
         if (key === 'logout') setLocalExit(true)
         const current = await window.ear.state()
         sync(current.ok ? current.value : empty)
@@ -419,6 +423,24 @@ function App() {
                 本地副本 <span className="count">{items.length}</span>
               </h2>
               <p>点击上传，将所选录音发送至当前测试账号。</p>
+              <button
+                className="quiet"
+                disabled={busy}
+                onClick={() =>
+                  void run(
+                    'audit',
+                    () => window.ear.audit(),
+                    ({ snapshot, incomplete, orphaned }) => {
+                      sync(snapshot)
+                      setNotice(
+                        `检查完成：${snapshot.items.length} 份可用，${incomplete} 份缺失或损坏，${orphaned} 个未登记文件。未删除任何文件。`,
+                      )
+                    },
+                  )
+                }
+              >
+                {pending === 'audit' ? '正在检查…' : '检查副本'}
+              </button>
               {items.length === 0 ? (
                 <div className="empty">暂无录音</div>
               ) : (

@@ -28,6 +28,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(await page.evaluate(() => window.open('about:blank') === null)).toBe(true)
     expect(desktop.windows()).toHaveLength(1)
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
+      'audit',
       'connect',
       'login',
       'logout',
@@ -37,6 +38,10 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'upload',
     ])
     expect(await page.evaluate(async () => (await window.ear.select()).ok)).toBe(false)
+    expect(await page.evaluate(() => window.ear.audit())).toMatchObject({
+      ok: false,
+      code: 'session',
+    })
     await page.getByLabel('用户名').fill('test_user')
     await page.getByLabel('密码').fill('not-correct')
     await page.getByRole('button', { name: '登录', exact: true }).click()
@@ -48,6 +53,8 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     await page.getByLabel('来源').selectOption('voice_recorder')
     await page.getByRole('button', { name: '保存到本地' }).click()
     await expect(page.getByRole('status')).toHaveText('已保存到本地')
+    await page.getByRole('button', { name: '检查副本' }).click()
+    await expect(page.getByRole('status')).toContainText('1 份可用，0 份缺失或损坏')
     await page.getByRole('button', { name: '上传', exact: true }).click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
     const receipt = await page.locator('article code').textContent()

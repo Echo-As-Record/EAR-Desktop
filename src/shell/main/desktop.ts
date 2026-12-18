@@ -1,7 +1,13 @@
-import { BrowserWindow, dialog, ipcMain } from 'electron'
-import type { DesktopBridge, Snapshot } from '../../contracts/desktop'
+import { BrowserWindow, dialog, ipcMain, safeStorage } from 'electron'
+import {
+  TEST_INSTANCE,
+  TEST_ORIGIN,
+  type DesktopBridge,
+  type Snapshot,
+} from '../../contracts/desktop'
 import { ApiError, EarApi, InstanceMismatch } from '../../infrastructure/http'
-import { LocalStore, StorageError, inspectAudio, digest } from '../../infrastructure/storage'
+import { LocalStore, inspectAudio } from '../../infrastructure/storage'
+import { failure, publicFailure } from './errors'
 import { CaptureError, FileImport } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
 import { Transfer, TransferError } from '../../modules/transfer'
@@ -12,12 +18,19 @@ export async function registerDesktop(
   pageURL: string,
   current: () => BrowserWindow | null,
 ) {
-  const api = new EarApi()
-  const store = new LocalStore(root)
-  await store.recover()
-  const identity = new Identity(api, store.deviceId)
+  const { store, settings, credentials, diagnostics } = LocalStore.openProfile(root, safeStorage)
+  const binding = settings.ensureInstance(TEST_ORIGIN, TEST_INSTANCE, 'dev0-1')
+  const api = new EarApi(fetch, binding)
+  try {
+    await store.recover()
+  } catch (error) {
+    diagnostics.record('startup', publicFailure(error).code)
+    store.close()
+    throw error
+  }
+  const identity = new Identity(api, store.deviceId, binding.instanceId)
   const capture = new FileImport(store, inspectAudio)
-  const transfer = new Transfer(identity, store, api, digest)
+  const transfer = new Transfer(identity, store, api)
   const reset = () => {
     identity.lock()
     capture.clear()
@@ -44,13 +57,20 @@ export async function registerDesktop(
     },
     logout: async (_window, localOnly) => {
       if (typeof localOnly !== 'boolean') throw new SessionError('退出参数无效。')
+      const owner = identity.user ? identity.account() : null
       try {
         await identity.logout(localOnly)
       } catch (e) {
         if (!(e instanceof ApiError && e.unauthorized)) throw e
         reset()
       }
+      if (owner) credentials.clear(owner)
       return state()
+    },
+    audit: async () => {
+      const result = await store.audit(identity.account())
+      identity.account()
+      return { snapshot: state(), ...result }
     },
     select: async (window) => {
       const account = identity.account()
@@ -74,6 +94,7 @@ export async function registerDesktop(
         !/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
       )
         throw new TransferError('原件编号无效。')
+      if (settings.paused) throw new TransferError('上传已全局暂停。', 'paused')
       await transfer.send(id)
       return state()
     },
@@ -91,26 +112,22 @@ export async function registerDesktop(
         frame !== event.sender.mainFrame ||
         frame.url !== pageURL
       )
-        return { ok: false, error: '不允许的请求来源。' }
-      if (busy) return { ok: false, error: '操作进行中，请稍后再试。' }
+        return failure('denied', '不允许的请求来源。')
+      if (busy) return failure('busy', '操作进行中，请稍后再试。')
       busy = true
       try {
         const value = await action(window, ...args)
         if (current() !== window) {
           reset()
-          return { ok: false, error: '窗口已关闭。' }
+          return failure('closed', '窗口已关闭。')
         }
         return { ok: true, value }
       } catch (error) {
         if (error instanceof InstanceMismatch || (error instanceof ApiError && error.unauthorized))
           reset()
-        const safe =
-          error instanceof ApiError ||
-          error instanceof SessionError ||
-          error instanceof CaptureError ||
-          error instanceof TransferError ||
-          error instanceof StorageError
-        return { ok: false, error: safe ? error.message : '操作未完成，请检查本地文件和存储空间。' }
+        const result = publicFailure(error)
+        diagnostics.record(name, result.code)
+        return result
       } finally {
         busy = false
       }

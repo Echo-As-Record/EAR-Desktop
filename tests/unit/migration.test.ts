@@ -56,6 +56,50 @@ function demo() {
   writeFileSync(file, 'abc')
 }
 
+it('v1 升级至 v2 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
+  demo()
+  new LocalStore(root).close()
+  const db = new DatabaseSync(path)
+  db.exec(
+    'DROP TABLE settings; DROP TABLE credentials; DROP TABLE diagnostics; PRAGMA user_version=1',
+  )
+  db.close()
+  const unavailable = {
+    isEncryptionAvailable: () => false,
+    encryptString: () => Buffer.alloc(0),
+    decryptString: () => '',
+  }
+  const first = LocalStore.openProfile(root, unavailable)
+  try {
+    first.settings.paused = true
+    first.settings.ensureInstance('https://example.org', account.instanceId, 'dev0-1')
+    first.settings.setRetention(account, 30)
+    expect(() => first.credentials.set(account, 'synthetic')).toThrow()
+    first.diagnostics.record('login', 'secure-storage')
+    expect(first.store.deviceId).toBe(device)
+  } finally {
+    first.store.close()
+  }
+  const second = LocalStore.openProfile(root, unavailable)
+  try {
+    expect(second.settings.paused).toBe(true)
+    expect(second.settings.retention(account)).toBe(30)
+    expect(second.settings.instance('https://example.org')?.instanceId).toBe(account.instanceId)
+    expect(second.credentials.get(account)).toBeNull()
+    expect(second.store.list(account)).toEqual([{ metadata: meta, receipt }])
+    expect(readFileSync(file, 'utf8')).toBe('abc')
+  } finally {
+    second.store.close()
+  }
+  const check = new DatabaseSync(path, { readOnly: true })
+  try {
+    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
+    expect(check.prepare('SELECT code FROM diagnostics').get()?.code).toBe('secure-storage')
+  } finally {
+    check.close()
+  }
+})
+
 it('联调版升级和再次打开均保留安装身份、原件、账号及回执', () => {
   demo()
   for (let n = 0; n < 2; n++) {

@@ -1,9 +1,21 @@
-import { createHash } from 'node:crypto'
-import { constants, createReadStream, lstatSync, mkdirSync, readdirSync } from 'node:fs'
-import { copyFile, open } from 'node:fs/promises'
+import { constants, lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
+import {
+  checkSpace,
+  CopyError,
+  copyPath,
+  countUnknown,
+  digest,
+  fileError,
+  fingerprint,
+  verifyFile,
+} from './files'
 import { basename, extname, join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { openDatabase, transaction } from './database'
+import { Settings } from '../settings'
+import { CredentialVault, type SecureStorage } from '../credentials'
+import { Diagnostics } from '../diagnostics'
 import { installationId, parseScope, scope, StorageError, uuid7, uuidPattern } from './identity'
 import type {
   Account,
@@ -14,13 +26,7 @@ import type {
   Selection,
 } from '../../contracts/desktop.js'
 
-export { StorageError }
-
-export async function digest(path: string) {
-  const hash = createHash('sha256')
-  for await (const chunk of createReadStream(path)) hash.update(chunk)
-  return hash.digest('hex')
-}
+export { StorageError, CopyError, digest }
 
 function timestamp(value: string) {
   const time = Date.parse(value)
@@ -60,17 +66,6 @@ function validate(form: ImportForm, durationMs: number) {
     }
   }
   return new Date(start + durationMs).toISOString()
-}
-
-function fingerprint(path: string) {
-  const stat = lstatSync(path, { bigint: true })
-  if (!stat.isFile() || stat.size < 1 || stat.size > Number.MAX_SAFE_INTEGER) {
-    throw new StorageError('请选择有效的本地音频文件。')
-  }
-  return {
-    size: Number(stat.size),
-    key: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
-  }
 }
 
 // The file picker has one pending selection. Keep its identity out of renderer data.
@@ -113,6 +108,21 @@ export class LocalStore {
   private readonly db: DatabaseSync
   readonly deviceId: string
 
+  static openProfile(root: string, system: SecureStorage) {
+    const store = new LocalStore(root)
+    try {
+      return {
+        store,
+        settings: new Settings(store.db),
+        credentials: new CredentialVault(store.db, system),
+        diagnostics: new Diagnostics(store.db),
+      }
+    } catch (error) {
+      store.close()
+      throw error
+    }
+  }
+
   constructor(private readonly root: string) {
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const database = join(root, 'desktop.sqlite')
@@ -128,28 +138,24 @@ export class LocalStore {
     this.deviceId = installationId(this.db)
   }
 
-  private async publish(space: string, metadata: Metadata) {
-    const dir = join(this.root, space)
-    if (!uuidPattern.test(metadata.id) || !lstatSync(dir).isDirectory())
-      throw new StorageError('本地路径无效。')
-    const path = join(dir, `${metadata.id}.m4a`)
-    const before = fingerprint(path)
-    if (
-      before.size !== metadata.file_size_bytes ||
-      (await digest(path)) !== metadata.sha256 ||
-      fingerprint(path).key !== before.key
-    ) {
-      throw new StorageError('本地副本校验失败，未发布。')
-    }
-    const file = await open(path, 'r+')
+  private setState(space: string, id: string, from: string, to: 'incomplete' | 'ready') {
+    if (from !== to)
+      this.db
+        .prepare('UPDATE local_copies SET state=? WHERE space=? AND id=? AND state=?')
+        .run(to, space, id, from)
+  }
+
+  private async verify(space: string, metadata: Metadata, state: string) {
     try {
-      await file.sync()
-    } finally {
-      await file.close()
+      const path = await verifyFile(join(this.root, space), metadata, state === 'writing')
+      this.setState(space, metadata.id, state, 'ready')
+      return { metadata, path }
+    } catch (error) {
+      const safe = fileError(error)
+      if (safe instanceof CopyError && safe.code === 'copy-incomplete')
+        this.setState(space, metadata.id, state, 'incomplete')
+      throw safe
     }
-    this.db
-      .prepare("UPDATE local_copies SET state='ready' WHERE space=? AND id=? AND state='writing'")
-      .run(space, metadata.id)
   }
 
   // Called once at startup before opening IPC. Never delete or redispatch uncertain copies.
@@ -163,17 +169,34 @@ export class LocalStore {
       const space = scope(parseScope(String(row.space)))
       const metadata: Metadata = JSON.parse(String(row.metadata))
       try {
-        await this.publish(space, metadata)
+        await this.verify(space, metadata, 'writing')
       } catch (error) {
-        if (!(error instanceof StorageError) && (error as NodeJS.ErrnoException).code !== 'ENOENT')
-          throw error
-        this.db
-          .prepare(
-            "UPDATE local_copies SET state='incomplete' WHERE space=? AND id=? AND state='writing'",
-          )
-          .run(space, String(row.id))
+        if (!(error instanceof CopyError) || error.code !== 'copy-incomplete') throw error
       }
     }
+  }
+
+  async audit(account: Account): Promise<{ incomplete: number; orphaned: number }> {
+    const space = scope(account)
+    const rows = this.db
+      .prepare(
+        `SELECT id,metadata,state FROM raw_data JOIN local_copies USING(space,id) WHERE space=?`,
+      )
+      .all(space)
+    const known = new Set<string>()
+    let incomplete = 0
+    for (const row of rows) {
+      known.add(`${row.id}.m4a`)
+      if (row.state === 'writing') continue
+      try {
+        await this.verify(space, JSON.parse(String(row.metadata)), String(row.state))
+      } catch (error) {
+        if (!(error instanceof CopyError) || error.code !== 'copy-incomplete')
+          throw fileError(error)
+        incomplete++
+      }
+    }
+    return { incomplete, orphaned: await countUnknown(join(this.root, space), known) }
   }
 
   list(account: Account): Item[] {
@@ -190,6 +213,19 @@ export class LocalStore {
   }
 
   async save(account: Account, path: string, durationMs: number, form: ImportForm): Promise<void> {
+    try {
+      await this.saveCopy(account, path, durationMs, form)
+    } catch (error) {
+      throw fileError(error)
+    }
+  }
+
+  private async saveCopy(
+    account: Account,
+    path: string,
+    durationMs: number,
+    form: ImportForm,
+  ): Promise<void> {
     const space = scope(account)
     const endedAt = validate(form, durationMs)
     const selected = selection
@@ -201,6 +237,7 @@ export class LocalStore {
     ) {
       throw new StorageError('文件已变化，请重新选择。')
     }
+    await checkSpace(this.root, before.size)
     const id = uuid7()
     const dir = join(this.root, space)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -235,8 +272,13 @@ export class LocalStore {
         .run(space, id, JSON.stringify(metadata))
       this.db.prepare("INSERT INTO local_copies VALUES (?,?,'writing')").run(space, id)
     })
-    await copyFile(path, target, constants.COPYFILE_EXCL)
-    await this.publish(space, metadata)
+    try {
+      await copyFile(path, target, constants.COPYFILE_EXCL)
+    } catch (error) {
+      this.setState(space, id, 'writing', 'incomplete')
+      throw error
+    }
+    await this.verify(space, metadata, 'writing')
   }
 
   get(account: Account, id: string): { metadata: Metadata; path: string } {
@@ -248,15 +290,21 @@ export class LocalStore {
       .get(space, id)
     if (!row || !uuidPattern.test(id)) throw new StorageError('未找到本地录音。')
     const metadata: Metadata = JSON.parse(String(row.metadata))
-    const path = join(this.root, space, `${id}.m4a`)
-    if (
-      metadata.id !== id ||
-      !lstatSync(join(this.root, space)).isDirectory() ||
-      fingerprint(path).size !== metadata.file_size_bytes
-    ) {
-      throw new StorageError('本地录音不完整。')
+    if (metadata.id !== id) throw new StorageError('本地索引不一致。')
+    try {
+      const { path } = copyPath(join(this.root, space), id, metadata.file_size_bytes)
+      return { metadata, path }
+    } catch (error) {
+      const safe = fileError(error)
+      if (safe instanceof CopyError && safe.code === 'copy-incomplete')
+        this.setState(space, id, 'ready', 'incomplete')
+      throw safe
     }
-    return { metadata, path }
+  }
+
+  async verified(account: Account, id: string) {
+    const { metadata } = this.get(account, id)
+    return this.verify(scope(account), metadata, 'ready')
   }
 
   confirm(account: Account, receipt: Receipt): void {

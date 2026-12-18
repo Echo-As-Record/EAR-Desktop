@@ -1,0 +1,127 @@
+import type { DatabaseSync } from 'node:sqlite'
+import type { Account } from '../../contracts/desktop'
+import { scope, StorageError, uuidPattern } from '../storage/identity'
+
+export type Retention = null | 7 | 30 | 90
+export type InstanceBinding = { origin: string; instanceId: string; protocol: 'dev0-1' }
+
+function httpsOrigin(input: string) {
+  // Do not silently strip credentials, query strings, or paths when normalizing.
+  if (
+    typeof input === 'string' &&
+    /^https:\/\/[^\s@/?#\\%]+\/?$/i.test(input) &&
+    URL.canParse(input)
+  ) {
+    return new URL(input).origin
+  }
+  throw new StorageError('服务地址必须是无凭据、无路径的 HTTPS 来源。')
+}
+
+function accountKey(account: Account) {
+  if (!account || typeof account.instanceId !== 'string') throw new StorageError('账号信息无效。')
+  return `account:${scope(account)}`
+}
+
+function collectorKey(account: Account, collectorId: string) {
+  if (
+    typeof collectorId !== 'string' ||
+    !/^[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*$/.test(collectorId) ||
+    collectorId.length > 128
+  )
+    throw new StorageError('采集器标识无效。')
+  return `${accountKey(account)}:collector:${collectorId}`
+}
+
+function flag(enabled: boolean) {
+  if (typeof enabled !== 'boolean') throw new StorageError('开关值无效。')
+  return enabled ? 'on' : 'off'
+}
+
+// Only expose typed settings. No generic public key/value store or credentials.
+export class Settings {
+  constructor(private readonly db: DatabaseSync) {}
+
+  private read(domain: string, name: string) {
+    const row = this.db
+      .prepare(
+        `SELECT CASE WHEN instr(value, char(0)) = 0 THEN value END AS value
+      FROM settings WHERE scope = ? AND name = ?`,
+      )
+      .get(domain, name)
+    if (!row) return undefined
+    if (typeof row.value !== 'string') throw new StorageError('设置已损坏，操作已暂停。')
+    return row.value
+  }
+
+  private write(domain: string, name: string, value: string) {
+    this.db
+      .prepare(
+        `INSERT INTO settings(scope,name,value) VALUES (?,?,?)
+      ON CONFLICT(scope,name) DO UPDATE SET value=excluded.value`,
+      )
+      .run(domain, name, value)
+  }
+
+  get paused() {
+    const value = this.read('global', 'paused')
+    return value !== undefined && value !== 'off'
+  }
+
+  set paused(enabled: boolean) {
+    this.write('global', 'paused', flag(enabled))
+  }
+
+  instance(input: string): InstanceBinding | null {
+    const origin = httpsOrigin(input)
+    const binding = this.read(`instance:${origin}`, 'binding')
+    if (binding === undefined) return null
+    const [instanceId, protocol] = binding.split(':')
+    if (
+      !instanceId ||
+      !uuidPattern.test(instanceId) ||
+      protocol !== 'dev0-1' ||
+      binding !== `${instanceId}:${protocol}`
+    )
+      throw new StorageError('本地服务绑定无效，请重新核对实例。')
+    return { origin, instanceId, protocol }
+  }
+
+  // Bootstrapping a known target must never overwrite an existing identity.
+  ensureInstance(input: string, instanceId: string, protocol: InstanceBinding['protocol']) {
+    const origin = httpsOrigin(input)
+    if (typeof instanceId !== 'string' || !uuidPattern.test(instanceId) || protocol !== 'dev0-1')
+      throw new StorageError('实例标识或协议版本无效。')
+    this.db
+      .prepare(
+        `INSERT INTO settings(scope,name,value) VALUES (?,'binding',?)
+      ON CONFLICT(scope,name) DO NOTHING`,
+      )
+      .run(`instance:${origin}`, `${instanceId}:${protocol}`)
+    const current = this.instance(origin)
+    if (current?.instanceId !== instanceId || current.protocol !== protocol)
+      throw new StorageError('已有服务绑定不匹配，未修改设置。')
+    return current
+  }
+
+  retention(account: Account): Retention {
+    const value = this.read(accountKey(account), 'retention')
+    if (value === '7') return 7
+    if (value === '30') return 30
+    if (value === '90') return 90
+    return null
+  }
+
+  setRetention(account: Account, days: Retention) {
+    if (days !== null && days !== 7 && days !== 30 && days !== 90)
+      throw new StorageError('本地保留期限无效。')
+    this.write(accountKey(account), 'retention', days === null ? 'forever' : String(days))
+  }
+
+  autoUpload(account: Account, collectorId: string) {
+    return this.read(collectorKey(account, collectorId), 'auto_upload') === 'on'
+  }
+
+  setAutoUpload(account: Account, collectorId: string, enabled: boolean) {
+    this.write(collectorKey(account, collectorId), 'auto_upload', flag(enabled))
+  }
+}

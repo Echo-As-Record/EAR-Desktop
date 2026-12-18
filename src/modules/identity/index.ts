@@ -22,6 +22,7 @@ export class Identity {
   constructor(
     private readonly api: IdentityApi,
     private readonly deviceId: string,
+    private readonly instanceId: string = TEST_INSTANCE,
   ) {}
 
   get info() {
@@ -37,7 +38,7 @@ export class Identity {
   account(): Account {
     const user = this.user
     if (!user) throw new SessionError('会话已失效，请重新登录。')
-    return { instanceId: TEST_INSTANCE, userId: user.id }
+    return { instanceId: this.instanceId, userId: user.id }
   }
 
   async connect() {
@@ -45,7 +46,7 @@ export class Identity {
     const info = await this.api.info()
     if (
       info.mode !== 'normal' ||
-      info.instance_id !== TEST_INSTANCE ||
+      info.instance_id !== this.instanceId ||
       !info.api_versions.includes('dev0-1')
     ) {
       this.lock()
@@ -72,7 +73,7 @@ export class Identity {
 
   async authorized<T>(account: Account, operation: (token: string) => Promise<T>) {
     const session = this.active
-    if (!session || this.user?.id !== account.userId || account.instanceId !== TEST_INSTANCE) {
+    if (!session || this.user?.id !== account.userId || account.instanceId !== this.instanceId) {
       throw new SessionError('上传目标不匹配。')
     }
     await this.connect()

@@ -1,4 +1,6 @@
 import { openAsBlob } from 'node:fs'
+import type { InstanceBinding } from '../settings'
+import type { ErrorCode } from '../../contracts/errors'
 import {
   TEST_INSTANCE,
   TEST_ORIGIN,
@@ -19,6 +21,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly unauthorized = false,
+    readonly code: ErrorCode = unauthorized ? 'session' : 'api',
   ) {
     super(message)
     this.name = 'ApiError'
@@ -69,7 +72,7 @@ function problem(status: number, type: unknown, authenticated: boolean): ApiErro
     return new ApiError('登录状态已失效，请重新登录。', true)
   }
   if (status === 401 && !authenticated && type === problems + 'invalid-credentials') {
-    return new ApiError('用户名或密码错误。')
+    return new ApiError('用户名或密码错误。', false, 'invalid-credentials')
   }
   const messages: Record<number, string> = {
     400: '请求格式错误。',
@@ -82,7 +85,13 @@ function problem(status: number, type: unknown, authenticated: boolean): ApiErro
     429: '请求过于频繁，请稍后再试。',
     503: '服务暂不可用，请检查实例配置。',
   }
-  return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。')
+  const codes: Partial<Record<number, ErrorCode>> = {
+    403: 'denied',
+    409: 'conflict',
+    422: 'invalid-input',
+    429: 'rate-limit',
+  }
+  return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
 }
 
 async function readObject(response: Response) {
@@ -106,7 +115,14 @@ async function readObject(response: Response) {
 }
 
 export class EarApi {
-  constructor(private readonly request: typeof fetch = fetch) {}
+  constructor(
+    private readonly request: typeof fetch = fetch,
+    private readonly target: InstanceBinding = {
+      origin: TEST_ORIGIN,
+      instanceId: TEST_INSTANCE,
+      protocol: version,
+    },
+  ) {}
 
   private async send(
     path: string,
@@ -122,7 +138,7 @@ export class EarApi {
     if (typeof body === 'string') headers.set('Content-Type', 'application/json')
     const signal = AbortSignal.timeout(method === 'PUT' ? 20 * 60_000 : 15_000)
     try {
-      const response = await this.request(TEST_ORIGIN + path, {
+      const response = await this.request(this.target.origin + path, {
         method,
         headers,
         signal,
@@ -155,16 +171,16 @@ export class EarApi {
       return await readObject(response)
     } catch (error) {
       if (error instanceof ApiError) throw error
-      if (signal.aborted) throw new ApiError('请求超时，结果尚未确认。')
+      if (signal.aborted) throw new ApiError('请求超时，结果尚未确认。', false, 'timeout')
       if (error instanceof SyntaxError) invalid()
-      throw new ApiError('无法完成请求，请检查网络和服务连接。')
+      throw new ApiError('无法完成请求，请检查网络和服务连接。', false, 'network')
     }
   }
 
   async info(): Promise<Info> {
     const { instance_id, mode, server_version, api_versions } = await this.send('/info', 'GET')
     if (mode !== 'normal') throw new InstanceMismatch('未确认正常服务模式，已停止连接。')
-    if (instance_id !== TEST_INSTANCE)
+    if (instance_id !== this.target.instanceId)
       throw new InstanceMismatch('目标服务实例不匹配，已停止连接。')
     if (
       typeof server_version !== 'string' ||
@@ -173,7 +189,7 @@ export class EarApi {
       !api_versions.every((v) => typeof v === 'string')
     )
       invalid()
-    if (!api_versions.includes(version))
+    if (!api_versions.includes(this.target.protocol))
       throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
     return { instance_id, mode, server_version, api_versions }
   }
@@ -220,7 +236,7 @@ export class EarApi {
     const data = await this.send(`${api}/raw-data/${meta.id}`, 'PUT', token, body)
     const { id, file_size_bytes, sha256, uploaded_at } = data
     if (id !== meta.id || file_size_bytes !== meta.file_size_bytes || sha256 !== meta.sha256)
-      throw new ApiError('上传回执与本地原件不一致，未确认上传成功。')
+      throw new ApiError('上传回执与本地原件不一致，未确认上传成功。', false, 'integrity')
     return { id, file_size_bytes, sha256, uploaded_at: timestamp(uploaded_at) }
   }
 }
