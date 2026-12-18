@@ -15,6 +15,9 @@ const operations = [
   'save',
   'upload',
   'audit',
+  'rename',
+  'remove',
+  'claim',
   'state',
 ] as const satisfies readonly ('startup' | keyof DesktopBridge)[]
 const week = 7 * 24 * 60 * 60 * 1000

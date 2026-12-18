@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react'
-import type { Selection, Item } from '../contracts/desktop'
+import type { Selection, Library } from '../contracts/desktop'
 import { Brand, Warning, Wave } from './Brand'
 import { Target, Message } from './Connection'
 import type { Session } from './useSession'
+import { LibraryList } from './LibraryList'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
 const bytes = (n: number) =>
   n < 1024
@@ -70,56 +71,29 @@ function ImportEditor({
   )
 }
 
-function Row({
-  item,
-  upload,
-  busy,
-  active,
-}: {
-  item: Item
-  upload: () => void
-  busy: boolean
-  active: boolean
-}) {
-  const { metadata: m, receipt: r } = item
-  return (
-    <article>
-      <div className="row">
-        <div>
-          <b>{m.file_name}</b>
-          <small>
-            {new Date(m.started_at).toLocaleString('zh-CN')} · {bytes(m.file_size_bytes)}
-          </small>
-        </div>
-        <button className={r ? 'quiet' : ''} disabled={busy} onClick={upload}>
-          {active ? '上传中…' : r ? '重传验证' : '上传'}
-        </button>
-      </div>
-      {r ? (
-        <details>
-          <summary>已上传 · {new Date(r.uploaded_at).toLocaleString('zh-CN')} · 查看回执</summary>
-          <code>
-            ID：{r.id}
-            <br />
-            大小：{r.file_size_bytes} 字节
-            <br />
-            SHA-256：{r.sha256}
-            <br />
-            上传时间：{r.uploaded_at}
-          </code>
-        </details>
-      ) : (
-        <small>已保存到本地 · 待上传</small>
-      )}
-    </article>
-  )
+export function Workspace({ session, back }: { session: Session; back?: () => void }) {
+  const { user } = session.snapshot
+  const [library, setLibrary] = useState<Library>(user ? 'account' : 'local')
+  // Remount every library-bound form, filter and row when changing scope.
+  return <Space key={library} library={library} session={session} change={setLibrary} back={back} />
 }
 
-export function Workspace({ session }: { session: Session }) {
+function Space({
+  session,
+  back,
+  library,
+  change,
+}: {
+  session: Session
+  back: (() => void) | undefined
+  library: Library
+  change: (library: Library) => void
+}) {
   const { pending, busy, sync, run, snapshot, localExit } = session
-  const { user, items } = snapshot
+  const { user } = snapshot
   const [file, setFile] = useState<Selection | null>(null)
-  if (!user) return null
+  const local = library === 'local'
+  if (!user && !local) return null
   const setNotice = (success: string) => session.feedback('', success)
   const logout = (localOnly: boolean) =>
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
@@ -128,28 +102,66 @@ export function Workspace({ session }: { session: Session }) {
       <header>
         <Brand />
         <div className="account">
-          <b>{user.username}</b>
-          <button className="quiet" disabled={busy} onClick={() => logout(false)}>
-            退出登录
-          </button>
+          {user ? (
+            <>
+              <b>{user.username}</b>
+              <button className="quiet" disabled={busy} onClick={() => logout(false)}>
+                退出登录
+              </button>
+            </>
+          ) : (
+            <button className="quiet" disabled={busy && pending !== 'init'} onClick={back}>
+              返回登录
+            </button>
+          )}
         </div>
       </header>
       <div className="heading">
-        <h1>音频工作台</h1>
-        <Target snapshot={snapshot} />
+        <h1>{user ? '音频工作台' : '本机资料'}</h1>
+        {user && <Target snapshot={snapshot} />}
       </div>
-      <div className="session-line">
-        <span>
-          {snapshot.remembered ? '已记住登录' : '仅本次登录'} · 有效期至{' '}
-          {new Date(snapshot.expiresAt!).toLocaleString('zh-CN')}
-        </span>
-        <button className="link" disabled={busy} onClick={() => session.refresh()}>
-          {pending === 'refresh' || pending === 'background' ? '验证中…' : '重新验证'}
-        </button>
-      </div>
+      {user && (
+        <div className="session-line">
+          <span>
+            {snapshot.remembered ? '已记住登录' : '仅本次登录'} · 有效期至{' '}
+            {new Date(snapshot.expiresAt!).toLocaleString('zh-CN')}
+          </span>
+          <button className="link" disabled={busy} onClick={() => session.refresh()}>
+            {pending === 'refresh' || pending === 'background' ? '验证中…' : '重新验证'}
+          </button>
+        </div>
+      )}
+      {user && (
+        <nav aria-label="资料空间" className="space-switch">
+          {(['account', 'local'] as const).map((scope) => (
+            <button
+              key={scope}
+              disabled={busy}
+              aria-pressed={scope === library}
+              onClick={() => {
+                session.feedback('')
+                change(scope)
+              }}
+            >
+              {scope === 'local' ? '本机资料' : '账号资料'}
+            </button>
+          ))}
+        </nav>
+      )}
+      {local && (
+        <div className="local-privacy">
+          <strong>未归属任何账号</strong> ·
+          共用此系统账户的人也可查看。资料只保存在这台电脑，登录不会自动转入或上传。
+          {user ? '转入账号后将从本机未归属列表移出。' : '请先登录，再选择要转入的资料。'}
+        </div>
+      )}
       {snapshot.offline && <aside>离线模式 · 可以导入和检查本地副本，重新验证后才能上传。</aside>}
       <Warning />
-      <Message session={session} />
+      {!user && pending === 'init' ? (
+        <div role="status">正在读取本机资料…</div>
+      ) : (
+        <Message session={session} />
+      )}
       {localExit && (
         <div className="fallback">
           服务器退出未确认。仅退出本机后，远端会话可能仍有效。
@@ -161,7 +173,9 @@ export function Workspace({ session }: { session: Session }) {
       <div className="panels">
         <section>
           <h2>导入录音</h2>
-          <p>先保存本地副本，不会自动上传。</p>
+          <p>
+            {local ? '存入本机未归属空间。' : `存入 ${user?.username} 的账号空间。`}不会自动上传。
+          </p>
           {file ? (
             <ImportEditor
               file={file}
@@ -170,7 +184,7 @@ export function Workspace({ session }: { session: Session }) {
               save={(startedAt, voiceRecorder, note) =>
                 void run(
                   'save',
-                  () => window.ear.save({ startedAt, timezone, voiceRecorder, note }),
+                  () => window.ear.save({ startedAt, timezone, voiceRecorder, note }, library),
                   (next) => {
                     sync(next)
                     setFile(null)
@@ -184,59 +198,14 @@ export function Workspace({ session }: { session: Session }) {
               <Wave />
               <button
                 disabled={busy}
-                onClick={() => void run('select', () => window.ear.select(), setFile)}
+                onClick={() => void run('select', () => window.ear.select(library), setFile)}
               >
                 选择 M4A 文件
               </button>
             </div>
           )}
         </section>
-        <section>
-          <h2>
-            本地副本 <span className="count">{items.length}</span>
-          </h2>
-          <p>点击上传，将所选录音发送至当前测试账号。</p>
-          <button
-            className="quiet"
-            disabled={busy}
-            onClick={() =>
-              void run(
-                'audit',
-                () => window.ear.audit(),
-                ({ snapshot, incomplete, orphaned }) => {
-                  sync(snapshot)
-                  setNotice(
-                    `检查完成：${snapshot.items.length} 份可用，${incomplete} 份缺失或损坏，${orphaned} 个未登记文件。未删除任何文件。`,
-                  )
-                },
-              )
-            }
-          >
-            {pending === 'audit' ? '正在检查…' : '检查副本'}
-          </button>
-          {items.length === 0 ? (
-            <div className="empty">暂无录音</div>
-          ) : (
-            items.map((item) => (
-              <Row
-                key={item.metadata.id}
-                item={item}
-                busy={busy || snapshot.offline}
-                active={pending === item.metadata.id}
-                upload={() =>
-                  void run(
-                    item.metadata.id,
-                    () => window.ear.upload(item.metadata.id),
-                    (next) => {
-                      sync(next)
-                      setNotice('上传成功')
-                    },
-                  )
-                }
-              />
-            ))
-          )}
-        </section>
+        <LibraryList session={session} library={library} onClaim={() => change('account')} />
       </div>
     </div>
   )

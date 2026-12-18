@@ -11,9 +11,12 @@ const bridge: DesktopBridge = {
     ipcRenderer.invoke('ear:login', username, password, remember),
   refresh: () => ipcRenderer.invoke('ear:refresh'),
   logout: (localOnly) => ipcRenderer.invoke('ear:logout', localOnly),
-  select: () => ipcRenderer.invoke('ear:select'),
-  save: (form) => ipcRenderer.invoke('ear:save', form),
+  select: (library = 'account') => ipcRenderer.invoke('ear:select', library),
+  save: (form, library = 'account') => ipcRenderer.invoke('ear:save', form, library),
   upload: (id) => ipcRenderer.invoke('ear:upload', id),
-  audit: () => ipcRenderer.invoke('ear:audit'),
+  audit: (library = 'account') => ipcRenderer.invoke('ear:audit', library),
+  rename: (library, id, name) => ipcRenderer.invoke('ear:rename', library, id, name),
+  remove: (library, id) => ipcRenderer.invoke('ear:remove', library, id),
+  claim: (id) => ipcRenderer.invoke('ear:claim', id),
 }
 contextBridge.exposeInMainWorld('ear', bridge)

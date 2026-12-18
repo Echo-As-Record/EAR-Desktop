@@ -201,7 +201,7 @@ header {
   padding: 30px 5vw;
   min-width: 0;
 }
-.signin .eyebrow + aside {
+.signin .server-line + aside {
   margin: 12px 0 19px;
 }
 .signin label {
@@ -467,6 +467,111 @@ details code {
   border-radius: 8px;
   margin-top: 8px;
   padding: 10px;
+}
+.local-entry,
+.library-heading button {
+  font-size: 13px;
+  padding: 7px 13px;
+}
+.space-switch {
+  display: inline-flex;
+  gap: 4px;
+  background: #e2ebe6;
+  border-radius: 12px;
+  padding: 4px;
+  margin-top: 16px;
+}
+.space-switch button {
+  color: var(--muted);
+  padding: 7px 20px;
+  background: transparent;
+  border-radius: 9px;
+}
+.space-switch button:enabled:hover {
+  background: #f6faf8;
+}
+.space-switch button[aria-pressed='true'] {
+  color: var(--green);
+  background: white;
+  box-shadow: 0 1px 4px #18393312;
+}
+.local-privacy {
+  font-size: 13px;
+  padding: 12px 16px;
+  background: #e4f1eb;
+  color: #225e50;
+  border-radius: 12px;
+  margin-top: 16px;
+}
+.file-title {
+  min-width: 0;
+}
+.file-title b {
+  font-size: 15px;
+}
+.filters,
+.row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+.filters input,
+.filters select {
+  font-size: 13px;
+  padding: 9px 10px;
+  border-color: var(--line);
+}
+.filters input {
+  flex: 1 1 155px;
+}
+.filters select {
+  width: auto;
+}
+.row-actions {
+  gap: 15px;
+  margin-top: 7px;
+}
+.row-actions button {
+  padding: 4px 0;
+}
+.row-actions .danger {
+  color: #a54436;
+  margin-left: auto;
+}
+.awaiting {
+  color: #8d5e14;
+}
+.rename,
+.fields {
+  padding: 12px 15px;
+  background: #f5f8f6;
+  border-radius: 12px;
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.rename label {
+  margin: 0;
+}
+.rename input {
+  margin-top: 6px;
+  padding: 7px 10px;
+}
+.fields div {
+  display: grid;
+  grid-template-columns: 104px 1fr;
+  gap: 8px;
+  padding: 5px 0;
+}
+.fields dt {
+  color: var(--muted);
+}
+.fields dd {
+  margin: 0;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 820px) {
   .panels,

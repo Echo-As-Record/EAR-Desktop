@@ -33,27 +33,7 @@ function migrateInitial(db: DatabaseSync, tables: string[]) {
     db.prepare('INSERT INTO installation VALUES (1, ?)').run(uuid7())
   }
   installationId(db)
-  db.exec(`
-    CREATE TABLE spaces (
-      space TEXT PRIMARY KEY, instance_id TEXT NOT NULL, user_id INTEGER NOT NULL CHECK(user_id > 0),
-      UNIQUE(instance_id, user_id), CHECK(space = instance_id || '_' || user_id)
-    ) STRICT;
-    CREATE TABLE raw_data (
-      space TEXT NOT NULL REFERENCES spaces(space), id TEXT NOT NULL,
-      metadata TEXT NOT NULL CHECK(json_valid(metadata) AND json_extract(metadata, '$.id') IS id),
-      PRIMARY KEY(space, id)
-    ) STRICT;
-    CREATE TABLE local_copies (
-      space TEXT NOT NULL, id TEXT NOT NULL,
-      state TEXT NOT NULL CHECK(state IN ('writing','ready','incomplete')),
-      PRIMARY KEY(space, id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
-    ) STRICT;
-    CREATE TABLE upload_receipts (
-      space TEXT NOT NULL, id TEXT NOT NULL,
-      receipt TEXT NOT NULL CHECK(json_valid(receipt) AND json_extract(receipt, '$.id') IS id),
-      PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
-    ) STRICT;
-  `)
+  createDataTables(db)
   if (existing) {
     const keys = db.prepare('SELECT space, id FROM items').iterate()
     const spaceInsert = db.prepare(
@@ -71,12 +51,40 @@ function migrateInitial(db: DatabaseSync, tables: string[]) {
       DROP TABLE items;
     `)
   }
-  db.exec('PRAGMA user_version = 1')
+}
+
+function createDataTables(db: DatabaseSync) {
+  db.exec(`
+    CREATE TABLE spaces (
+      space TEXT PRIMARY KEY, instance_id TEXT, user_id INTEGER,
+      UNIQUE(instance_id, user_id),
+      CHECK ((space = 'local' AND instance_id IS NULL AND user_id IS NULL) OR
+             (space <> 'local' AND instance_id IS NOT NULL AND user_id IS NOT NULL AND
+              user_id > 0 AND space = instance_id || '_' || user_id))
+    ) STRICT;
+    CREATE TABLE raw_data (
+      space TEXT NOT NULL REFERENCES spaces(space), id TEXT NOT NULL,
+      metadata TEXT NOT NULL CHECK(json_valid(metadata) AND json_extract(metadata, '$.id') IS id),
+      PRIMARY KEY(space, id)
+    ) STRICT;
+    CREATE TABLE local_copies (
+      space TEXT NOT NULL, id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK(state IN ('writing','ready','incomplete')),
+      PRIMARY KEY(space, id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+    ) STRICT;
+    CREATE TABLE upload_receipts (
+      space TEXT NOT NULL, id TEXT NOT NULL,
+      receipt TEXT NOT NULL CHECK(json_valid(receipt) AND json_extract(receipt, '$.id') IS id),
+      PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+    ) STRICT;
+  `)
 }
 
 const v1Tables = 'installation,local_copies,raw_data,spaces,upload_receipts'
 const v2Tables =
   'credentials,diagnostics,installation,local_copies,raw_data,settings,spaces,upload_receipts'
+const v3Tables =
+  'copy_operations,credentials,diagnostics,display_names,installation,local_copies,pending_uploads,raw_data,settings,spaces,upload_receipts'
 
 function migrateSettings(db: DatabaseSync) {
   db.exec(`
@@ -93,7 +101,47 @@ function migrateSettings(db: DatabaseSync) {
       sequence INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL,
       operation TEXT NOT NULL, code TEXT NOT NULL
     ) STRICT;
-    PRAGMA user_version = 2;
+  `)
+}
+
+// SQLite rewrites FK targets on rename. Rebuild the complete dependency chain,
+// copying parents first and dropping children first with foreign_keys still on.
+function rebuildAccountTables(db: DatabaseSync) {
+  db.exec(`
+    ALTER TABLE spaces RENAME TO old_spaces;
+    ALTER TABLE raw_data RENAME TO old_raw_data;
+    ALTER TABLE local_copies RENAME TO old_local_copies;
+    ALTER TABLE upload_receipts RENAME TO old_upload_receipts;
+  `)
+  createDataTables(db)
+  db.exec(`
+    INSERT INTO spaces SELECT * FROM old_spaces;
+    INSERT INTO raw_data(rowid,space,id,metadata) SELECT rowid,* FROM old_raw_data;
+    INSERT INTO local_copies SELECT * FROM old_local_copies;
+    INSERT INTO upload_receipts SELECT * FROM old_upload_receipts;
+    DROP TABLE old_upload_receipts;
+    DROP TABLE old_local_copies;
+    DROP TABLE old_raw_data;
+    DROP TABLE old_spaces;
+  `)
+}
+
+function addLocalSpace(db: DatabaseSync) {
+  db.exec(`
+    INSERT INTO spaces VALUES ('local', NULL, NULL);
+    CREATE TABLE display_names (
+      space TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
+      PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+    ) STRICT;
+    CREATE TABLE pending_uploads (
+      space TEXT NOT NULL CHECK(space <> 'local'), id TEXT NOT NULL,
+      PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+    ) STRICT;
+    CREATE TABLE copy_operations (
+      id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('claim','remove')),
+      space TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN ('prepared','committed'))
+    ) STRICT;
+    PRAGMA user_version = 3;
   `)
 }
 
@@ -114,12 +162,26 @@ export function openDatabase(path: string, allowCreate: boolean) {
       if (version === 0) {
         migrateInitial(db, tables)
         migrateSettings(db)
-      } else if (version === 1 && tables.join(',') === v1Tables) {
-        migrateSettings(db)
-      } else if (version !== 2 || tables.join(',') !== v2Tables) {
+        addLocalSpace(db)
+      } else if (
+        (version === 1 && tables.join(',') === v1Tables) ||
+        (version === 2 && tables.join(',') === v2Tables)
+      ) {
+        rebuildAccountTables(db)
+        if (version === 1) migrateSettings(db)
+        addLocalSpace(db)
+      } else if (version !== 3 || tables.join(',') !== v3Tables) {
         throw new StorageError('本地数据库版本或结构不兼容，请勿重建。')
       }
       installationId(db)
+      if (
+        !db
+          .prepare(
+            "SELECT 1 FROM spaces WHERE space='local' AND instance_id IS NULL AND user_id IS NULL",
+          )
+          .get()
+      )
+        throw new StorageError('未归属空间损坏，请检查备份。')
       if (db.prepare('PRAGMA foreign_key_check').get())
         throw new StorageError('数据关联损坏，请检查备份。')
     })

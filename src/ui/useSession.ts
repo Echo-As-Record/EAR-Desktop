@@ -10,6 +10,7 @@ const initial: Snapshot = {
   origin: TEST_ORIGIN,
   user: null,
   items: [],
+  localItems: [],
   info: null,
   offline: false,
   remembered: false,
@@ -33,7 +34,7 @@ export function useSession() {
   }
   function sync(next: Snapshot) {
     if (next.user && !(Date.parse(next.expiresAt ?? '') > Date.now())) {
-      setSnapshot({ ...initial, origin: next.origin, info: next.info })
+      setSnapshot({ ...initial, origin: next.origin, info: next.info, localItems: next.localItems })
       feedback('会话已过期，请重新登录。')
       setLocalExit(false)
       return
@@ -79,6 +80,7 @@ export function useSession() {
       async () => {
         const current = await window.ear.state()
         if (!current.ok || current.value.user) return current
+        sync(current.value)
         if (current.value.info && first) return current
         const result = await window.ear.connect()
         if (!result.ok) return result
@@ -108,7 +110,12 @@ export function useSession() {
         return
       }
       expired.current = true
-      sync({ ...initial, origin: snapshot.origin, info: snapshot.info })
+      sync({
+        ...initial,
+        origin: snapshot.origin,
+        info: snapshot.info,
+        localItems: snapshot.localItems,
+      })
       feedback('会话已过期，请重新登录。')
     }
     check()
@@ -117,7 +124,7 @@ export function useSession() {
       window.clearTimeout(timer)
       window.removeEventListener('focus', check)
     }
-  }, [snapshot.user, snapshot.expiresAt, snapshot.origin, snapshot.info])
+  }, [snapshot.user, snapshot.expiresAt, snapshot.origin, snapshot.info, snapshot.localItems])
 
   function refresh(background = false) {
     void run(

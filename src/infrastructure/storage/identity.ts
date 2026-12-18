@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { Account } from '../../contracts/desktop'
+import type { Account, DataScope } from '../../contracts/desktop'
 
 export class StorageError extends Error {}
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -27,6 +27,10 @@ export function scope({ instanceId, userId }: Account) {
     throw new StorageError('账号信息无效。')
   }
   return `${instanceId}_${userId}`
+}
+
+export function spaceKey(target: DataScope): string {
+  return target === 'local' ? 'local' : scope(target)
 }
 
 export function parseScope(value: string): Account {

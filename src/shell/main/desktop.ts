@@ -13,6 +13,8 @@ import { CaptureError, FileImport } from '../../modules/capture'
 import { Identity, SessionError } from '../../modules/identity'
 import { Transfer, TransferError } from '../../modules/transfer'
 import { validCredentials, validForm, validRegistration } from '../ipc/validation'
+import { libraryActions, libraryScope } from './library'
+import { requireId, LibraryError } from '../../modules/raw-data'
 
 export async function registerDesktop(
   root: string,
@@ -51,6 +53,14 @@ export async function registerDesktop(
   }
   let target = bind(initial)
   const capture = new FileImport(store, inspectAudio)
+  const account = () => target.identity.account()
+  const library = libraryActions(
+    store,
+    current,
+    account,
+    () => target.identity.user,
+    () => target.origin,
+  )
   let restorePending = true
   let preview: { origin: string; instanceId: string } | null = null
   const reset = () => {
@@ -61,11 +71,11 @@ export async function registerDesktop(
   }
   function state(): Snapshot {
     const status = target.identity.status
-    if (!status.user) capture.clear()
     return {
       ...status,
       origin: target.origin,
       items: status.user ? store.list(target.identity.account()) : [],
+      localItems: store.list('local'),
     }
   }
   function signedOut() {
@@ -137,16 +147,18 @@ export async function registerDesktop(
     },
     logout: async (_window, localOnly) => {
       if (typeof localOnly !== 'boolean') throw new SessionError('退出参数无效。')
+      capture.clear()
       await target.identity.logout(localOnly)
       return state()
     },
-    audit: async () => {
-      const result = await store.audit(target.identity.account())
-      target.identity.account()
+    audit: async (_window, which) => {
+      const owner = libraryScope(which, account)
+      const result = await store.audit(owner)
+      if (owner !== 'local') account()
       return { snapshot: state(), ...result }
     },
-    select: async (window) => {
-      const account = target.identity.account()
+    select: async (window, which) => {
+      const owner = libraryScope(which, account)
       capture.clear()
       const choice = await dialog.showOpenDialog(window, {
         title: '选择合成测试音频',
@@ -154,21 +166,33 @@ export async function registerDesktop(
         filters: [{ name: 'M4A 音频', extensions: ['m4a'] }],
       })
       if (choice.canceled || !choice.filePaths[0]) return null
-      return capture.select(account, choice.filePaths[0])
+      if (owner !== 'local') account()
+      return capture.select(owner, choice.filePaths[0])
     },
-    save: async (_window, form) => {
+    save: async (_window, form, which) => {
       if (!validForm(form)) throw new CaptureError('请检查采集时间及说明。')
-      await capture.save(target.identity.account(), form)
+      await capture.save(libraryScope(which, account), form)
+      return state()
+    },
+    rename: (_window, which, id, name) => {
+      if (typeof name !== 'string') throw new LibraryError('展示名无效。')
+      store.rename(libraryScope(which, account), requireId(id), name)
+      return state()
+    },
+    remove: async (window, which, id) => {
+      await library.remove(window, which, id)
+      return state()
+    },
+    claim: async (window, input) => {
+      const id = requireId(input)
+      if (settings.paused || target.identity.status.offline)
+        throw new TransferError('请先恢复上传并重新验证当前账号。', 'paused')
+      if (await library.claim(window, id)) await target.transfer.send(id)
       return state()
     },
     upload: async (_window, id) => {
-      if (
-        typeof id !== 'string' ||
-        !/^[a-f0-9]{8}-[a-f0-9]{4}-7[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id)
-      )
-        throw new TransferError('原件编号无效。')
       if (settings.paused) throw new TransferError('上传已全局暂停。', 'paused')
-      await target.transfer.send(id)
+      await target.transfer.send(requireId(id))
       return state()
     },
   }

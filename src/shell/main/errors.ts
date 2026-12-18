@@ -5,12 +5,14 @@ import { CopyError, StorageError } from '../../infrastructure/storage'
 import { CaptureError } from '../../modules/capture'
 import { SessionError } from '../../modules/identity'
 import { TransferError } from '../../modules/transfer'
+import { LibraryError } from '../../modules/raw-data'
 
 export function failure(code: ErrorCode, error: string): Failure {
   return { ok: false, code, error }
 }
 
 export function publicFailure(error: unknown): Failure {
+  if (error instanceof LibraryError) return failure('invalid-input', error.message)
   if (error instanceof InstanceMismatch) return failure('instance-mismatch', error.message)
   if (error instanceof ApiError || error instanceof CopyError)
     return failure(error.code, error.message)

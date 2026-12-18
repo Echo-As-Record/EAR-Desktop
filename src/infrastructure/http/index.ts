@@ -1,5 +1,14 @@
 import { openAsBlob } from 'node:fs'
-import { httpsOrigin, type InstanceBinding } from '../settings'
+import type { InstanceBinding } from '../settings'
+import { ApiError, InstanceMismatch } from './errors'
+import {
+  bindTransport,
+  type BoundTarget,
+  type Endpoint,
+  type RequestTransport,
+  type TransportRequest,
+  type TransportTarget,
+} from './transport'
 import type { ErrorCode } from '../../contracts/errors'
 import {
   TEST_INSTANCE,
@@ -18,22 +27,15 @@ const problems = 'https://example.com/problems/'
 const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const tokenPattern = /^[a-zA-Z0-9._~+/-]+=*$/
 
-export class ApiError extends Error {
-  constructor(
-    message: string,
-    readonly unauthorized = false,
-    readonly code: ErrorCode = unauthorized ? 'session' : 'api',
-  ) {
-    super(message)
-    this.name = 'ApiError'
-  }
-}
-
-export class InstanceMismatch extends ApiError {
-  constructor(message: string) {
-    super(message, false, 'instance-mismatch')
-  }
-}
+export { ApiError, InstanceMismatch } from './errors'
+export {
+  HttpsTransport,
+  type BoundTarget,
+  type Endpoint,
+  type RequestTransport,
+  type TransportRequest,
+  type TransportTarget,
+} from './transport'
 
 function invalid(): never {
   throw new ApiError('服务端响应格式异常，请检查服务版本。')
@@ -178,17 +180,12 @@ function transportError(error: unknown, signal: AbortSignal): ApiError {
   return new ApiError('无法完成请求，请检查网络和服务连接。')
 }
 
-function transport(input: string, request: typeof fetch) {
-  let origin: string
-  try {
-    origin = httpsOrigin(input)
-  } catch {
-    throw new ApiError('服务地址必须是无凭据、无路径的 HTTPS 来源。', false, 'invalid-input')
-  }
+function apiSender(target: TransportTarget, adapter: RequestTransport | typeof fetch) {
+  const request = bindTransport(target, adapter)
 
   return async function send(
     path: string,
-    method: 'GET' | 'POST' | 'PUT',
+    method: TransportRequest['method'],
     token?: string,
     body?: string | FormData,
   ) {
@@ -201,16 +198,15 @@ function transport(input: string, request: typeof fetch) {
     const signal = AbortSignal.timeout(method === 'PUT' ? 20 * 60_000 : 15_000)
     let response: Response
     try {
-      response = await request(origin + path, {
+      response = await request({
+        path,
         method,
         headers,
         signal,
-        redirect: 'error',
-        credentials: 'omit',
-        cache: 'no-store',
         ...(body !== undefined && { body }),
       })
     } catch (error) {
+      if (error instanceof InstanceMismatch) throw error
       throw transportError(error, signal)
     }
     // From here on a server did respond: no malformed body, redirect, HTTP
@@ -248,7 +244,7 @@ function transport(input: string, request: typeof fetch) {
   }
 }
 
-async function readInfo(send: ReturnType<typeof transport>): Promise<Info> {
+async function readInfo(send: ReturnType<typeof apiSender>): Promise<Info> {
   const { instance_id, mode, server_version, api_versions } = await send('/info', 'GET')
   if (mode !== 'normal') throw new InstanceMismatch('未确认正常服务模式，已停止连接。')
   if (typeof instance_id !== 'string' || !uuid7.test(instance_id))
@@ -266,31 +262,43 @@ async function readInfo(send: ReturnType<typeof transport>): Promise<Info> {
 }
 
 export async function discoverInstance(
-  origin: string,
-  request: typeof fetch = fetch,
+  origin: string | Endpoint,
+  request: typeof fetch | RequestTransport = fetch,
 ): Promise<Info> {
-  return readInfo(transport(origin, request))
+  const endpoint: Endpoint =
+    typeof origin === 'string' ? { channel: 'https', address: origin } : origin
+  return readInfo(apiSender({ ...endpoint, instanceId: null, protocol: version }, request))
 }
 
 export class EarApi {
-  private readonly send: ReturnType<typeof transport>
+  private readonly send: ReturnType<typeof apiSender>
+  private readonly target: BoundTarget
   constructor(
-    request: typeof fetch = fetch,
-    private readonly target: InstanceBinding = {
+    request: typeof fetch | RequestTransport = fetch,
+    target: InstanceBinding | BoundTarget = {
       origin: TEST_ORIGIN,
       instanceId: TEST_INSTANCE,
       protocol: version,
     },
   ) {
-    this.send = transport(target.origin, request)
+    if (target.protocol !== version || !uuid7.test(target.instanceId))
+      throw new InstanceMismatch('服务器绑定无效。')
+    this.target =
+      'origin' in target
+        ? {
+            channel: 'https',
+            address: target.origin,
+            instanceId: target.instanceId,
+            protocol: target.protocol,
+          }
+        : { ...target }
+    this.send = apiSender(this.target, request)
   }
 
   async info(): Promise<Info> {
     const info = await readInfo(this.send)
     if (info.instance_id !== this.target.instanceId)
       throw new InstanceMismatch('目标服务实例不匹配，已停止连接。')
-    if (this.target.protocol !== version)
-      throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
     return info
   }
 

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { LocalStore, StorageError } from '../../src/infrastructure/storage'
 import { openDatabase, transaction } from '../../src/infrastructure/storage/database'
+import { spaceKey } from '../../src/infrastructure/storage/identity'
 
 const account = { instanceId: '01941f29-7c00-7a31-8d92-34a6d38c1e71', userId: 8 }
 const device = '01941f29-7c00-7a31-8d92-34a6d38c1e72'
@@ -56,14 +57,59 @@ function demo() {
   writeFileSync(file, 'abc')
 }
 
-it('v1 升级至 v2 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
+// Build the actual account-only layout. Never infer an old schema by downgrading
+// user_version on a database produced by today's code.
+function priorSchema(version: 1 | 2) {
   demo()
-  new LocalStore(root).close()
   const db = new DatabaseSync(path)
-  db.exec(
-    'DROP TABLE settings; DROP TABLE credentials; DROP TABLE diagnostics; PRAGMA user_version=1',
-  )
-  db.close()
+  try {
+    db.exec(`
+      CREATE TABLE spaces(
+        space TEXT PRIMARY KEY, instance_id TEXT NOT NULL, user_id INTEGER NOT NULL CHECK(user_id>0),
+        UNIQUE(instance_id,user_id), CHECK(space=instance_id || '_' || user_id)
+      ) STRICT;
+      CREATE TABLE raw_data(
+        space TEXT NOT NULL REFERENCES spaces(space), id TEXT NOT NULL,
+        metadata TEXT NOT NULL CHECK(json_valid(metadata) AND json_extract(metadata, '$.id') IS id),
+        PRIMARY KEY(space,id)
+      ) STRICT;
+      CREATE TABLE local_copies(
+        space TEXT NOT NULL, id TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('writing','ready','incomplete')),
+        PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+      ) STRICT;
+      CREATE TABLE upload_receipts(
+        space TEXT NOT NULL, id TEXT NOT NULL,
+        receipt TEXT NOT NULL CHECK(json_valid(receipt) AND json_extract(receipt, '$.id') IS id),
+        PRIMARY KEY(space,id), FOREIGN KEY(space,id) REFERENCES raw_data(space,id)
+      ) STRICT;
+    `)
+    db.prepare('INSERT INTO spaces VALUES (?,?,?)').run(space, account.instanceId, account.userId)
+    db.exec(`
+      INSERT INTO raw_data(rowid,space,id,metadata) SELECT 42,space,id,metadata FROM items;
+      INSERT INTO local_copies SELECT space,id,'ready' FROM items;
+      INSERT INTO upload_receipts SELECT space,id,receipt FROM items;
+      DROP TABLE items;
+      PRAGMA user_version=1;
+    `)
+    if (version === 2) {
+      db.exec(`
+        CREATE TABLE settings(scope TEXT NOT NULL,name TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,name)) STRICT;
+        CREATE TABLE credentials(instance_id TEXT NOT NULL,user_id INTEGER NOT NULL CHECK(user_id>0),
+          ciphertext BLOB NOT NULL CHECK(length(ciphertext)>0),PRIMARY KEY(instance_id,user_id)) STRICT;
+        CREATE TABLE diagnostics(sequence INTEGER PRIMARY KEY,at_ms INTEGER NOT NULL,operation TEXT NOT NULL,code TEXT NOT NULL) STRICT;
+        INSERT INTO settings VALUES ('global','paused','on');
+        INSERT INTO credentials SELECT instance_id,user_id,x'010203' FROM spaces;
+        INSERT INTO diagnostics VALUES (1,1,'startup','internal');
+        PRAGMA user_version=2;
+      `)
+    }
+  } finally {
+    db.close()
+  }
+}
+
+it('v1 升级至 v3 后原件、回执和安装身份不变，配置可跨启动恢复', () => {
+  priorSchema(1)
   const unavailable = {
     isEncryptionAvailable: () => false,
     encryptString: () => Buffer.alloc(0),
@@ -106,10 +152,94 @@ it('v1 升级至 v2 后原件、回执和安装身份不变，配置可跨启动
   }
   const check = new DatabaseSync(path, { readOnly: true })
   try {
-    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(2)
+    expect(check.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
     expect(check.prepare('SELECT code FROM diagnostics').get()?.code).toBe('secure-storage')
   } finally {
     check.close()
+  }
+})
+
+it('v2 升级保留原索引、凭据密文、配置、诊断和复合外键，支持同 ID 多空间', () => {
+  priorSchema(2)
+  const db = openDatabase(path, false)
+  try {
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(3)
+    expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(
+      db
+        .prepare(
+          `SELECT r.rowid AS rowid,r.metadata,c.state,u.receipt FROM raw_data r
+            JOIN local_copies c USING(space,id) JOIN upload_receipts u USING(space,id)`,
+        )
+        .get(),
+    ).toEqual({
+      rowid: 42,
+      metadata: JSON.stringify(meta),
+      receipt: JSON.stringify(receipt),
+      state: 'ready',
+    })
+    expect(db.prepare('SELECT hex(ciphertext) AS value FROM credentials').get()?.value).toBe(
+      '010203',
+    )
+    expect(db.prepare('SELECT value FROM settings').get()?.value).toBe('on')
+    expect(db.prepare('SELECT code FROM diagnostics').get()?.code).toBe('internal')
+    expect(db.prepare("SELECT * FROM spaces WHERE space='local'").get()).toEqual({
+      space: 'local',
+      instance_id: null,
+      user_id: null,
+    })
+    expect(spaceKey('local')).toBe('local')
+    expect(spaceKey(account)).toBe(space)
+    expect(() => spaceKey({ ...account, userId: 0 })).toThrow(StorageError)
+    expect(() => db.exec("INSERT INTO spaces VALUES ('other',NULL,NULL)")).toThrow(/CHECK/)
+    expect(() => db.exec("UPDATE spaces SET user_id=1 WHERE space='local'")).toThrow(/CHECK/)
+    db.prepare('INSERT INTO pending_uploads VALUES (?,?)').run(space, id)
+    expect(() =>
+      db.prepare('INSERT INTO display_names VALUES (?,?,?)').run('local', id, '本机'),
+    ).toThrow(/FOREIGN KEY/)
+    db.prepare('INSERT INTO raw_data VALUES (?,?,?)').run('local', id, JSON.stringify(meta))
+    db.prepare('INSERT INTO local_copies VALUES (?,?,?)').run('local', id, 'ready')
+    db.prepare('INSERT INTO display_names VALUES (?,?,?)').run('local', id, '本机')
+    db.prepare('INSERT INTO display_names VALUES (?,?,?)').run(space, id, '账号')
+    expect(() => db.prepare('INSERT INTO pending_uploads VALUES (?,?)').run('local', id)).toThrow(
+      /CHECK/,
+    )
+    const op = db.prepare('INSERT INTO copy_operations VALUES (?,?,?,?)')
+    expect(() => op.run(device, 'unknown', space, 'prepared')).toThrow(/CHECK/)
+    expect(() => op.run(device, 'claim', space, 'unknown')).toThrow(/CHECK/)
+    op.run(device, 'remove', 'local', 'committed')
+    op.run(id, 'claim', space, 'prepared')
+  } finally {
+    db.close()
+  }
+  const reopened = openDatabase(path, false)
+  try {
+    expect(reopened.prepare('SELECT COUNT(*) AS n FROM copy_operations').get()?.n).toBe(2)
+    expect(reopened.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+  } finally {
+    reopened.close()
+  }
+})
+
+it.each([1, 2] as const)('v%i 升级末段失败，旧表、外键及版本完整回滚', (version) => {
+  priorSchema(version)
+  const db = new DatabaseSync(path)
+  try {
+    // The conflicting view fails CREATE TABLE only after the parent/child rebuild.
+    db.exec('CREATE VIEW copy_operations AS SELECT 1')
+    expect(() => openDatabase(path, false)).toThrow(/copy_operations/)
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(version)
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([])
+    expect(db.prepare('SELECT receipt FROM upload_receipts').get()?.receipt).toBe(
+      JSON.stringify(receipt),
+    )
+    expect(db.prepare('SELECT id FROM installation').get()?.id).toBe(device)
+    expect(db.prepare('SELECT COUNT(*) AS n FROM spaces').get()?.n).toBe(1)
+    expect(() => db.exec("INSERT INTO spaces VALUES ('local',NULL,NULL)")).toThrow(/NOT NULL/)
+    expect(readFileSync(file, 'utf8')).toBe('abc')
+  } finally {
+    db.close()
   }
 })
 

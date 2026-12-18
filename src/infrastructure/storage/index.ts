@@ -16,9 +16,19 @@ import { openDatabase, transaction } from './database'
 import { Settings } from '../settings'
 import { CredentialVault, type SecureStorage } from '../credentials'
 import { Diagnostics } from '../diagnostics'
-import { installationId, parseScope, scope, StorageError, uuid7, uuidPattern } from './identity'
+import {
+  installationId,
+  parseScope,
+  scope,
+  spaceKey,
+  StorageError,
+  uuid7,
+  uuidPattern,
+} from './identity'
+import { CopyOperations } from './operations'
 import type {
   Account,
+  DataScope,
   ImportForm,
   Item,
   Metadata,
@@ -106,6 +116,7 @@ export async function inspectAudio(path: string): Promise<Selection> {
 
 export class LocalStore {
   private readonly db: DatabaseSync
+  private readonly operations: CopyOperations
   readonly deviceId: string
 
   static openProfile(root: string, system: SecureStorage) {
@@ -129,13 +140,17 @@ export class LocalStore {
     const contents = readdirSync(root)
     const existing = contents.includes('desktop.sqlite')
     const hasData = contents.some(
-      (name) => name.startsWith('desktop.sqlite-') || uuidPattern.test(name.split('_')[0] ?? ''),
+      (name) =>
+        name === 'local' ||
+        name.startsWith('desktop.sqlite-') ||
+        uuidPattern.test(name.split('_')[0] ?? ''),
     )
     if (existing ? !lstatSync(database).isFile() || !lstatSync(database).size : hasData) {
       throw new StorageError('已有本地资料但索引缺失，已停止初始化。')
     }
     this.db = openDatabase(database, !existing)
     this.deviceId = installationId(this.db)
+    this.operations = new CopyOperations(this.db, root)
   }
 
   private setState(space: string, id: string, from: string, to: 'incomplete' | 'ready') {
@@ -160,13 +175,14 @@ export class LocalStore {
 
   // Called once at startup before opening IPC. Never delete or redispatch uncertain copies.
   async recover() {
+    this.operations.recover()
     const rows = this.db
       .prepare(
         `SELECT space,id,metadata FROM raw_data JOIN local_copies USING(space,id) WHERE state='writing'`,
       )
       .all()
     for (const row of rows) {
-      const space = scope(parseScope(String(row.space)))
+      const space = row.space === 'local' ? 'local' : scope(parseScope(String(row.space)))
       const metadata: Metadata = JSON.parse(String(row.metadata))
       try {
         await this.verify(space, metadata, 'writing')
@@ -176,8 +192,8 @@ export class LocalStore {
     }
   }
 
-  async audit(account: Account): Promise<{ incomplete: number; orphaned: number }> {
-    const space = scope(account)
+  async audit(account: DataScope): Promise<{ incomplete: number; orphaned: number }> {
+    const space = spaceKey(account)
     const rows = this.db
       .prepare(
         `SELECT id,metadata,state FROM raw_data JOIN local_copies USING(space,id) WHERE space=?`,
@@ -199,20 +215,28 @@ export class LocalStore {
     return { incomplete, orphaned: await countUnknown(join(this.root, space), known) }
   }
 
-  list(account: Account): Item[] {
+  list(account: DataScope): Item[] {
     return this.db
       .prepare(
-        `SELECT metadata,receipt FROM raw_data r JOIN local_copies USING(space,id)
-        LEFT JOIN upload_receipts USING(space,id) WHERE r.space=? AND state='ready' ORDER BY r.rowid DESC`,
+        `SELECT metadata,receipt,name,p.id AS pending FROM raw_data r JOIN local_copies USING(space,id)
+        LEFT JOIN upload_receipts USING(space,id) LEFT JOIN display_names USING(space,id)
+        LEFT JOIN pending_uploads p USING(space,id) WHERE r.space=? AND state='ready' ORDER BY r.rowid DESC`,
       )
-      .all(scope(account))
+      .all(spaceKey(account))
       .map((row) => ({
         metadata: JSON.parse(String(row.metadata)),
         receipt: row.receipt === null ? null : JSON.parse(String(row.receipt)),
+        ...(typeof row.name === 'string' && { displayName: row.name }),
+        ...(row.pending !== null && { pendingUpload: true as const }),
       }))
   }
 
-  async save(account: Account, path: string, durationMs: number, form: ImportForm): Promise<void> {
+  async save(
+    account: DataScope,
+    path: string,
+    durationMs: number,
+    form: ImportForm,
+  ): Promise<void> {
     try {
       await this.saveCopy(account, path, durationMs, form)
     } catch (error) {
@@ -221,12 +245,12 @@ export class LocalStore {
   }
 
   private async saveCopy(
-    account: Account,
+    account: DataScope,
     path: string,
     durationMs: number,
     form: ImportForm,
   ): Promise<void> {
-    const space = scope(account)
+    const space = spaceKey(account)
     const endedAt = validate(form, durationMs)
     const selected = selection
     const before = fingerprint(path)
@@ -264,9 +288,12 @@ export class LocalStore {
       capture_note: form.note || null,
     }
     transaction(this.db, () => {
-      this.db
-        .prepare('INSERT INTO spaces VALUES (?,?,?) ON CONFLICT(space) DO NOTHING')
-        .run(space, account.instanceId, account.userId)
+      if (account !== 'local')
+        this.db
+          .prepare(
+            'INSERT INTO spaces(space,instance_id,user_id) VALUES (?,?,?) ON CONFLICT(space) DO NOTHING',
+          )
+          .run(space, account.instanceId, account.userId)
       this.db
         .prepare('INSERT INTO raw_data(space,id,metadata) VALUES (?,?,?)')
         .run(space, id, JSON.stringify(metadata))
@@ -281,8 +308,8 @@ export class LocalStore {
     await this.verify(space, metadata, 'writing')
   }
 
-  get(account: Account, id: string): { metadata: Metadata; path: string } {
-    const space = scope(account)
+  get(account: DataScope, id: string): { metadata: Metadata; path: string } {
+    const space = spaceKey(account)
     const row = this.db
       .prepare(
         "SELECT metadata FROM raw_data JOIN local_copies USING(space,id) WHERE space=? AND id=? AND state='ready'",
@@ -302,9 +329,29 @@ export class LocalStore {
     }
   }
 
-  async verified(account: Account, id: string) {
+  async verified(account: DataScope, id: string) {
     const { metadata } = this.get(account, id)
-    return this.verify(scope(account), metadata, 'ready')
+    return this.verify(spaceKey(account), metadata, 'ready')
+  }
+
+  rename(owner: DataScope, id: string, name: string) {
+    this.operations.rename(owner, id, name)
+  }
+
+  async claim(account: Account, id: string, guard: () => void) {
+    const original = await this.verified('local', id)
+    return this.operations.claim(account, original, guard)
+  }
+
+  async remove(
+    owner: DataScope,
+    id: string,
+    trash: (path: string) => Promise<void>,
+    guard: () => void,
+  ) {
+    const original = await this.verified(owner, id)
+    guard()
+    return this.operations.remove(owner, original, trash)
   }
 
   confirm(account: Account, receipt: Receipt): void {
@@ -316,11 +363,16 @@ export class LocalStore {
       throw new StorageError('上传回执与本地录音不匹配。')
     }
     timestamp(receipt.uploaded_at)
-    this.db
-      .prepare(
-        'INSERT INTO upload_receipts VALUES (?,?,?) ON CONFLICT(space,id) DO UPDATE SET receipt=excluded.receipt',
-      )
-      .run(scope(account), receipt.id, JSON.stringify(receipt))
+    transaction(this.db, () => {
+      this.db
+        .prepare(
+          'INSERT INTO upload_receipts VALUES (?,?,?) ON CONFLICT(space,id) DO UPDATE SET receipt=excluded.receipt',
+        )
+        .run(scope(account), receipt.id, JSON.stringify(receipt))
+      this.db
+        .prepare('DELETE FROM pending_uploads WHERE space=? AND id=?')
+        .run(scope(account), receipt.id)
+    })
   }
 
   close(): void {

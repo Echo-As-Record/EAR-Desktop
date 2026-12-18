@@ -7,6 +7,8 @@ export type User = Schema['User']
 export type Info = Schema['InfoResponse'] & { mode: 'normal' }
 export type Login = Schema['LoginResponse']
 export type Account = { instanceId: string; userId: number }
+export type DataScope = Account | 'local'
+export type Library = 'local' | 'account'
 export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
   type: 'audio'
   source_type: 'voice_recorder' | null
@@ -17,7 +19,12 @@ export type Metadata = Omit<Schema['RawData'], 'user_id' | 'uploaded_at'> & {
   format: null
 }
 export type Receipt = Schema['Receipt']
-export type Item = { metadata: Metadata; receipt: Receipt | null }
+export type Item = {
+  metadata: Metadata
+  receipt: Receipt | null
+  displayName?: string
+  pendingUpload?: true
+}
 export type Selection = { fileName: string; size: number; durationMs: number }
 export type ImportForm = {
   startedAt: string
@@ -29,6 +36,7 @@ export type Snapshot = {
   info: Info | null
   user: User | null
   items: Item[]
+  localItems: Item[]
   origin: string
   offline: boolean
   remembered: boolean
@@ -47,8 +55,11 @@ export interface DesktopBridge {
   login(username: string, password: string, remember: boolean): Promise<Reply<Snapshot>>
   refresh(): Promise<Reply<Snapshot>>
   logout(localOnly: boolean): Promise<Reply<Snapshot>>
-  select(): Promise<Reply<Selection | null>>
-  save(form: ImportForm): Promise<Reply<Snapshot>>
+  select(library?: Library): Promise<Reply<Selection | null>>
+  save(form: ImportForm, library?: Library): Promise<Reply<Snapshot>>
   upload(id: string): Promise<Reply<Snapshot>>
-  audit(): Promise<Reply<AuditResult>>
+  audit(library?: Library): Promise<Reply<AuditResult>>
+  rename(library: Library, id: string, name: string): Promise<Reply<Snapshot>>
+  remove(library: Library, id: string): Promise<Reply<Snapshot>>
+  claim(id: string): Promise<Reply<Snapshot>>
 }

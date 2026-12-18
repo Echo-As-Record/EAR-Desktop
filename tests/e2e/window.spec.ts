@@ -29,6 +29,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(desktop.windows()).toHaveLength(1)
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
       'audit',
+      'claim',
       'configure',
       'connect',
       'discover',
@@ -36,6 +37,8 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'logout',
       'refresh',
       'register',
+      'remove',
+      'rename',
       'save',
       'select',
       'state',
@@ -65,7 +68,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     await page.getByRole('button', { name: '登录', exact: true }).click()
     await page.getByRole('button', { name: '选择 M4A 文件' }).click()
     await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
-    await page.getByLabel('来源').selectOption('voice_recorder')
+    await page.getByLabel('来源', { exact: true }).selectOption('voice_recorder')
     await page.getByRole('button', { name: '保存到本地' }).click()
     await expect(page.getByRole('status')).toHaveText('已保存到本地')
     await page.getByRole('button', { name: '检查副本' }).click()

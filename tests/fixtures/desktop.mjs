@@ -1,5 +1,6 @@
 // Electron test entry only: replace the network before loading the real main process.
-import { dialog, safeStorage } from 'electron'
+import { app, dialog, safeStorage, shell } from 'electron'
+import { rename } from 'node:fs/promises'
 import process from 'node:process'
 import { Buffer } from 'node:buffer'
 import { URL } from 'node:url'
@@ -20,6 +21,15 @@ if (process.env.GITHUB_ACTIONS !== 'true')
 const alt = 'https://desktop-test.invalid'
 const altId = '01941f29-7c00-7a31-8d92-34a6d38c1e71'
 let stored
+// Tests must never touch the system trash or any external file.
+const choices = process.env.EAR_FAKE_STATE === 'library' ? [0, 1, 0, 1] : []
+dialog.showMessageBox = async () => ({ response: choices.shift() ?? 0 })
+shell.trashItem = async (file) => {
+  const profile = app.getPath('userData')
+  if (!file.startsWith(profile + path.sep)) throw new Error('outside test profile')
+  await rename(file, path.join(profile, 'trash-' + path.basename(file)))
+}
+let rejectFirst = process.env.EAR_FAKE_STATE === 'library'
 dialog.showOpenDialog = async () => ({
   canceled: false,
   filePaths: [path.join(import.meta.dirname, 'ear-synthetic.m4a')],
@@ -68,6 +78,10 @@ globalThis.fetch = async (url, init) => {
   }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
   if (init.method === 'PUT') {
+    if (rejectFirst) {
+      rejectFirst = false
+      return new Response(null, { status: 503 })
+    }
     const meta = JSON.parse(init.body.get('metadata'))
     const file = init.body.get('file')
     const sha256 = createHash('sha256')
