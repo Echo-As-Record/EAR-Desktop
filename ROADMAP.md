@@ -1,24 +1,28 @@
 # EAR Desktop 重构路线图
 
-**阶段 7：初版桌面界面已实现，发行与整体验收仍在进行。** 阶段 6 在 macOS 验证过合成 M4A 真实往返，不把客户端重启当作服务端重启。
+**阶段 7：初版桌面界面已实现，发行与整体验收仍在进行。** 已分别验证客户端重启和 Staging 应用重启后的合成原件取回；手机上传、Desktop 取回仍待跨设备验收。
 
 | 阶段 | 进度 | 进入下一阶段前需要证明 |
 | --- | --- | --- |
-| 0 产品与架构 | 首期方向已确定 | [D001–D009](DECISIONS.md) 可追溯；跨端扩展与衍生数据隔离另在 [EAR #114](https://github.com/Echo-As-Record/Echo-As-Record/issues/114) 跟踪 |
+| 0 产品与架构 | 首期方向已确定 | [D001–D010](DECISIONS.md) 可追溯；记录创建和应用边界见 [EAR #114](https://github.com/Echo-As-Record/Echo-As-Record/issues/114) 与 [#116](https://github.com/Echo-As-Record/Echo-As-Record/issues/116) |
 | 1 工程 | 已完成 | [macOS / Windows 构建及 Electron 窗口检查](https://github.com/Echo-As-Record/EAR-Desktop/actions/runs/50237613789) |
 | 2 基础设施 | 已实现 | 见下方分项及 [Desktop #17](https://github.com/Echo-As-Record/EAR-Desktop/pull/17) 的平台验证结果 |
 | 3 连接与身份 | 已实现 [D008 单账号方案](DECISIONS.md#d008) | 见下方验收范围，不实现多账号保存与快速切换 |
 | 4 原始数据 | 本机与账号资料已实现 | 见下方覆盖范围；真实系统回收站和断电演练另验 |
 | 5 采集器 | 已有麦克风与文件导入 | 共享原件提交、隔离、转移和手动上传；硬件与系统权限须另验 |
 | 6 传输 | 已实现，真实 M4A 往返通过 | 见下方验证范围 |
-| 6.5 可靠性 | 客户端实现和合成回归已完成 | 生产实例、发布协议与联调重启窗口待[服务端 #115](https://github.com/Echo-As-Record/Echo-As-Record/issues/115)确认 |
+| 6.5 可靠性 | 客户端实现和合成回归已完成 | `dev0-1` 仅供开发，正式 `/api/v1` 未发布；生产服务与保留保障仍见[服务端 #115](https://github.com/Echo-As-Record/Echo-As-Record/issues/115#issuecomment-7861159894) |
 | 7 界面与验收 | 初版工作台已实现 | 按[首版交付条件](README.md#首版交付条件打通原始数据链路)完成双平台验证，区分模拟和真实实例证据 |
 
 ## 阶段 7 界面与验收
 
 - [x] 借鉴[旧版主导航](https://github.com/Echo-As-Record/EAR-Desktop/blob/6b8a9bb/src/renderer/main.tsx#L902-L964)的固定侧栏和底部账号区。保留四个现有入口；资料列表与采集面板同屏，不恢复旧模块、账号或数据路径。
 - [x] [布局回归](tests/e2e/layout.spec.ts)覆盖访客模式、登录、最小 800×640 窗口、采集设置、传输和服务端原件，以及浅色与深色显示。
-- [ ] 正式发行配置、安装和升级、服务器协同重启、真实设备及异常网络验收。界面就绪不等于可正式发布。
+- [x] 2026-12-21 [Staging 应用重启验收](https://github.com/Echo-As-Record/Echo-As-Record/issues/115#issuecomment-7905052155)：Desktop `c994a72` 与 Server `67e7841`，同账号前后独立下载的 5,777 字节合成文件、14 字段和回执一致，无补传。不涉及数据库重启或灾备恢复。
+- [ ] [EarRecorder #30](https://github.com/Echo-As-Record/EarRecorder/issues/30)：等待手机端确认构建、合成样本路径及同账号安排。Phone 真实上传后 Desktop 按 ID 查询并独立下载，核对字段及字节，不重新建档或补传。
+- [ ] 正式发行配置、安装和升级、Windows 真实联调、真实设备及异常网络验收。界面就绪不等于可正式发布。
+
+并行设计：[D010](DECISIONS.md#d010) 记录声明式应用 UI 方向。待 Server 提供日记最小契约和合成样例后评审，未实现应用工作台，不作为当前原件交付前提。
 
 ## 阶段 6.5 审计整改
 
@@ -35,7 +39,7 @@
 - [x] 6.5–6.6 [远端分页、详情、流式下载、取消及防覆盖](tests/unit/remote.test.ts)。
 - [x] 6.7 [保留策略](tests/unit/retention.test.ts)：默认永久，7/30/90 天仅用于受信目标，阶段 6.5 收紧环境判定。只用合成替身验证，不在真实数据上执行清理测试。
 - [x] 6.8 macOS HTTPS `normal`：合成 M4A 5,777 字节，首次 201 后注入回执丢失，重新核验后重试 200 与原回执一致；同 ID 改采集说明 409。重启客户端、登录、列表唯一、详情 14 字段一致，独立下载逐字节比对通过。
-- [ ] 阶段 7 补验：服务端协同重启后再次读取、Windows 真实联调、真实硬件与异常网络、安装包。队列自动流转与清理策略的模拟验证不等于真实跨平台验收。
+阶段 7 的真机和跨端验收独立跟踪；队列与清理策略的模拟验证不替代真实跨平台验收。
 
 ## 阶段 5 检查表
 
