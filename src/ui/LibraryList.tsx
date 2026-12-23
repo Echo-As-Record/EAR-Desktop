@@ -15,7 +15,7 @@ const fields = {
   media_type: '媒体类型',
   format: '格式',
   capture_note: '采集说明',
-  id: '原件 ID',
+  id: '原始数据 ID',
   capture_device_id: '采集设备 ID',
   sha256: 'SHA-256',
 } satisfies Record<keyof Metadata, string>
@@ -200,7 +200,7 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
         <details>
           <summary>已上传 · {new Date(r.uploaded_at).toLocaleString('zh-CN')} · 查看回执</summary>
           <code>
-            ID：{r.id}
+            原始数据 ID：{r.id}
             <br />
             大小：{r.file_size_bytes} 字节
             <br />

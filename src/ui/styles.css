@@ -427,7 +427,7 @@ aside strong {
 /* Fixed navigation and environment context; only the active page scrolls. */
 .workspace {
   display: grid;
-  grid-template-columns: clamp(176px, 17.5vw, 223px) minmax(0, 1fr);
+  grid-template-columns: clamp(210px, 17.5vw, 223px) minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
 }
@@ -734,17 +734,6 @@ header code {
 .microphone .stop-recording:enabled:hover {
   background: #922e28;
 }
-.collector-preferences .remember,
-.transfer-preferences .remember {
-  padding-block: 6px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.transfer-preferences .remember {
-  margin-top: 10px;
-}
-.transfer-preferences form > small {
-  margin-top: 10px;
-}
 .transfer-progress {
   margin-top: 10px;
   font-variant-numeric: tabular-nums;
@@ -912,7 +901,7 @@ details code,
 }
 @media (max-width: 1000px) {
   .workspace {
-    grid-template-columns: 160px minmax(0, 1fr);
+    grid-template-columns: 178px minmax(0, 1fr);
   }
   .sidebar {
     padding-inline: 9px;
@@ -927,8 +916,9 @@ details code,
   }
   .sidebar nav button,
   .nav-disabled {
-    gap: 7px;
-    padding-inline: 8px;
+    gap: 6px;
+    padding-inline: 6px;
+    font-size: 13px;
   }
   .panels {
     grid-template-columns: minmax(0, 1fr) 258px;
@@ -960,6 +950,16 @@ details code,
   }
 }
 @media (max-height: 710px) {
+  .sidebar {
+    padding-block: 15px 10px;
+  }
+  .sidebar footer {
+    margin-top: 8px;
+    padding-top: 10px;
+  }
+  .group-label {
+    margin-top: 18px;
+  }
   .signin label {
     margin-top: 9px;
   }

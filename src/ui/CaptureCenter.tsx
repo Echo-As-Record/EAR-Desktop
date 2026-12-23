@@ -1,70 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { CollectorId, CollectorSettings, Library, Policy } from '../contracts/desktop'
+import type { CollectorId, Library, Policy } from '../contracts/desktop'
 import { Microphone, type MicView } from './microphone'
 import { Icon } from './Icon'
 import type { Session } from './useSession'
 
 type Props = { session: Session; library: Library }
-
-function Settings({ session, library, close }: Props & { close: () => void }) {
-  const { busy, run, snapshot, sync, feedback } = session
-  const [draft, setDraft] = useState<CollectorSettings>(snapshot.collectors.settings)
-  return (
-    <form
-      className="collector-preferences"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void run(
-          'configureCollectors',
-          () => window.ear.configureCollectors(draft, library),
-          (next) => {
-            sync(next)
-            feedback('', '已保存采集设置')
-            close()
-          },
-        )
-      }}
-    >
-      <p>此电脑的共用偏好，不改变任何账号的上传授权。启用麦克风不会开始录音。</p>
-      {snapshot.collectors.modules.map(({ id, name }) => (
-        <label key={id} className="remember">
-          <input
-            type="checkbox"
-            checked={draft[id].enabled}
-            disabled={busy}
-            onChange={(event) =>
-              setDraft({ ...draft, [id]: { ...draft[id], enabled: event.target.checked } })
-            }
-          />
-          启用{name}
-        </label>
-      ))}
-      <label htmlFor="segment">自动封段</label>
-      <select
-        id="segment"
-        value={draft.microphone.segmentMinutes}
-        disabled={busy}
-        onChange={(event) => {
-          const segmentMinutes = Number(event.target.value)
-          if (segmentMinutes === 5 || segmentMinutes === 15 || segmentMinutes === 30)
-            setDraft({ ...draft, microphone: { ...draft.microphone, segmentMinutes } })
-        }}
-      >
-        {[5, 15, 30].map((min) => (
-          <option key={min} value={min}>
-            每 {min} 分钟
-          </option>
-        ))}
-      </select>
-      <div className="actions">
-        <button type="button" className="quiet" disabled={busy} onClick={close}>
-          取消
-        </button>
-        <button disabled={busy}>保存设置</button>
-      </div>
-    </form>
-  )
-}
 
 function clock(seconds: number) {
   return [seconds / 3600, (seconds / 60) % 60, seconds % 60]
@@ -147,11 +87,11 @@ export function CaptureCenter({
   library,
   filePanel,
   policy,
-}: Props & { filePanel: ReactNode; policy: Policy | undefined }) {
+  openSettings,
+}: Props & { filePanel: ReactNode; policy: Policy | undefined; openSettings: () => void }) {
   const { snapshot, busy, feedback } = session
   const { modules, settings } = snapshot.collectors
   const [selected, setSelected] = useState<CollectorId>('file-import')
-  const [editing, setEditing] = useState(false)
   const panels: Record<CollectorId, ReactNode> = {
     'file-import': filePanel,
     microphone: <MicPanel session={session} library={library} />,
@@ -161,60 +101,46 @@ export function CaptureCenter({
     <section className="capture-center">
       <div className="row">
         <h2>采集中心</h2>
-        <button
-          className="link"
-          disabled={busy}
-          aria-expanded={editing}
-          onClick={() => {
-            feedback('')
-            setEditing(!editing)
-          }}
-        >
+        <button className="link" disabled={busy} aria-haspopup="dialog" onClick={openSettings}>
           <Icon name="settings" size={15} />
           采集设置
         </button>
       </div>
-      {editing ? (
-        <Settings session={session} library={library} close={() => setEditing(false)} />
-      ) : (
-        <>
-          <nav aria-label="采集器" className="space-switch">
-            {modules.map((module) => (
-              <button
-                key={module.id}
-                disabled={busy}
-                aria-pressed={module.id === selected}
-                title={module.name}
-                onClick={() => {
-                  feedback('')
-                  setSelected(module.id)
-                }}
-              >
-                <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
-                {module.name}
-              </button>
-            ))}
-          </nav>
-          <p className="destination">
-            {library === 'local'
-              ? '存入本机未归属空间。'
-              : `存入 ${snapshot.user?.username} 的账号空间。`}
-            {library === 'local'
-              ? '不会自动上传。'
-              : !policy
-                ? '请在传输中心确认自动上传设置。'
-                : policy.auto[selected]
-                  ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
-                  : '不会自动上传。'}
-          </p>
-          {current &&
-            (settings[current.id].enabled ? (
-              panels[current.id]
-            ) : (
-              <div className="empty">此采集器已停用，请在采集设置中启用。</div>
-            ))}
-        </>
-      )}
+      <nav aria-label="采集器" className="space-switch">
+        {modules.map((module) => (
+          <button
+            key={module.id}
+            disabled={busy}
+            aria-pressed={module.id === selected}
+            title={module.name}
+            onClick={() => {
+              feedback('')
+              setSelected(module.id)
+            }}
+          >
+            <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
+            {module.name}
+          </button>
+        ))}
+      </nav>
+      <p className="destination">
+        {library === 'local'
+          ? '存入本机未归属空间。'
+          : `存入 ${snapshot.user?.username} 的账号空间。`}
+        {library === 'local'
+          ? '不会自动上传。'
+          : !policy
+            ? '请在传输中心确认自动上传设置。'
+            : policy.auto[selected]
+              ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
+              : '不会自动上传。'}
+      </p>
+      {current &&
+        (settings[current.id].enabled ? (
+          panels[current.id]
+        ) : (
+          <div className="empty">此采集器已停用，请在采集设置中启用。</div>
+        ))}
     </section>
   )
 }

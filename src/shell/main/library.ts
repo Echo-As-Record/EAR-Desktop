@@ -48,7 +48,7 @@ export function libraryActions(
           location,
           item.displayName ?? item.metadata.file_name,
           `原始文件：${item.metadata.file_name}`,
-          `ID：${id}`,
+          `原始数据 ID：${id}`,
           item.receipt
             ? '已有历史回执，但服务器副本可能不再存在。'
             : '尚无上传回执，这可能是唯一副本。',
@@ -75,7 +75,7 @@ export function libraryActions(
         detail: [
           item.displayName ?? item.metadata.file_name,
           `原始文件：${item.metadata.file_name}`,
-          `ID：${id}`,
+          `原始数据 ID：${id}`,
           `服务器：${origin()}`,
           `实例：${owner.instanceId}`,
           `账号：${user()?.username}（${owner.userId}）`,

@@ -9,6 +9,7 @@ import { CaptureCenter } from './CaptureCenter'
 import { TransferCenter } from './TransferCenter'
 import { RemoteLibrary } from './RemoteLibrary'
 import { useTransfers, type TransferView } from './useTransfers'
+import { SettingsDialog, type SettingsGroup } from './SettingsDialog'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
 const bytes = (n: number) =>
   n < 1024
@@ -80,16 +81,34 @@ const tabs = {
   account: '账号资料',
   local: '本机资料',
   transfers: '传输中心',
-  remote: '服务端原件',
+  remote: '服务器上的原始数据',
 } as const
 type Tab = keyof typeof tabs
 
-export function Workspace({ session, back }: { session: Session; back?: () => void }) {
+export function Workspace({
+  session,
+  back,
+  openServer,
+}: {
+  session: Session
+  back: () => void
+  openServer: () => void
+}) {
   const { user } = session.snapshot
   const [tab, setTab] = useState<Tab>(user ? 'account' : 'local')
   const view = useTransfers(session)
   // Remount every library-bound form, filter and row when changing scope.
-  return <Space key={tab} tab={tab} session={session} change={setTab} back={back} view={view} />
+  return (
+    <Space
+      key={tab}
+      tab={tab}
+      session={session}
+      change={setTab}
+      back={back}
+      view={view}
+      openServer={openServer}
+    />
+  )
 }
 
 function Space({
@@ -98,15 +117,22 @@ function Space({
   tab,
   change,
   view,
+  openServer,
 }: {
   session: Session
-  back: (() => void) | undefined
+  back: () => void
+  openServer: () => void
   tab: Tab
   change: (tab: Tab) => void
   view: TransferView
 }) {
   const { pending, busy, sync, run, snapshot, localExit } = session
   const { user } = snapshot
+  const [settings, setSettings] = useState<SettingsGroup | null>(null)
+  function openSettings(group: SettingsGroup) {
+    session.feedback('')
+    setSettings(group)
+  }
   const local = tab === 'local'
   const transferring = /^[a-f0-9-]{36}$/.test(pending)
   const sending = view.status?.jobs.find((item) => item.state === 'sending')
@@ -153,6 +179,15 @@ function Space({
           {navigation('remote')}
           {!user && <small>登录后可上传和下载原件</small>}
         </nav>
+        <button
+          className="settings-trigger"
+          disabled={busy || view.editing}
+          aria-haspopup="dialog"
+          onClick={() => openSettings('account')}
+        >
+          <Icon name="settings" size={18} />
+          设置
+        </button>
         <footer>
           {user ? (
             <>
@@ -236,7 +271,7 @@ function Space({
           {tab === 'remote' ? (
             <RemoteLibrary session={session} view={view} />
           ) : tab === 'transfers' ? (
-            <TransferCenter session={session} view={view} />
+            <TransferCenter session={session} view={view} openSettings={openSettings} />
           ) : (
             <div className="panels library-panels">
               <div className="library" inert={pending === 'mic' || pending === 'local-mic'}>
@@ -246,6 +281,7 @@ function Space({
                 session={session}
                 library={tab}
                 policy={view.status?.policy}
+                openSettings={() => openSettings('capture')}
                 filePanel={<FileImport session={session} library={tab} />}
               />
             </div>
@@ -253,6 +289,16 @@ function Space({
         </div>
         <Warning />
       </div>
+      {settings && (
+        <SettingsDialog
+          initial={settings}
+          session={session}
+          view={view}
+          close={() => setSettings(null)}
+          login={back}
+          openServer={openServer}
+        />
+      )}
     </div>
   )
 }

@@ -67,7 +67,7 @@ export class CopyOperations {
       .get(space, id)
     if (!row) throw new StorageError('操作日志与本地索引不符。')
     const metadata = decodeMetadata(String(row.metadata))
-    if (metadata.id !== id) throw new StorageError('操作日志与原件编号不符。')
+    if (metadata.id !== id) throw new StorageError('操作日志与原始数据 ID 不符。')
     return metadata
   }
 

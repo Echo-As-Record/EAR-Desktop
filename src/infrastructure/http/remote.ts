@@ -8,7 +8,7 @@ import { uuidPattern } from '../storage/identity'
 import { checkSpace } from '../storage/files'
 
 function invalid(): never {
-  throw new ApiError('远端原件信息与当前账号或接口契约不匹配。', false, 'integrity')
+  throw new ApiError('服务器上的原始数据与当前账号或接口契约不匹配。', false, 'integrity')
 }
 function text(v: unknown, n: number) {
   if (typeof v !== 'string' || v.includes('\0') || [...v].length > n) invalid()

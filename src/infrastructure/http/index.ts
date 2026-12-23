@@ -420,7 +420,7 @@ export class EarApi {
     onBytes?: (sent: number) => void,
   ): Promise<Receipt> {
     if (!uuid7.test(meta.id) || !/^[0-9a-f]{64}$/.test(meta.sha256))
-      throw new ApiError('原件编号或摘要格式错误。')
+      throw new ApiError('原始数据 ID 或文件摘要格式错误。')
     const file = await openAsBlob(path, { type: meta.media_type }).catch(() => {
       throw new ApiError('无法读取本地原件。')
     })

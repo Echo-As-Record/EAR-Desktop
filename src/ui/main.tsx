@@ -2,7 +2,7 @@ import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Brand, Wave, Warning } from './Brand'
 import { Icon } from './Icon'
-import { Connection } from './Connection'
+import { Connection, ServerForm } from './Connection'
 import { Workspace } from './Workspace'
 import { useSession, type Session } from './useSession'
 import './styles.css'
@@ -11,22 +11,39 @@ function App() {
   const session = useSession()
   const { user } = session.snapshot
   const [local, setLocal] = useState(false)
+  const [server, setServer] = useState(false)
   const change = (next: boolean) => {
     session.feedback('')
+    setServer(false)
     setLocal(next)
   }
   return (
     <main aria-label="EAR Desktop">
       {user || local || session.pending === 'local-mic' ? (
-        <Workspace session={session} back={() => change(false)} />
+        <Workspace
+          session={session}
+          back={() => change(false)}
+          openServer={() => {
+            change(false)
+            setServer(true)
+          }}
+        />
       ) : (
-        <SignedOut session={session} change={change} />
+        <SignedOut session={session} change={change} server={server} />
       )}
     </main>
   )
 }
 
-function SignedOut({ session, change }: { session: Session; change: (next: boolean) => void }) {
+function SignedOut({
+  session,
+  change,
+  server,
+}: {
+  session: Session
+  change: (next: boolean) => void
+  server: boolean
+}) {
   return (
     <div className="login">
       <section className="art">
@@ -55,6 +72,8 @@ function SignedOut({ session, change }: { session: Session; change: (next: boole
         <div>
           {session.pending === 'init' ? (
             <div role="status">正在核验会话…</div>
+          ) : server ? (
+            <ServerForm session={session} back={() => change(false)} />
           ) : (
             <Connection session={session} key={session.snapshot.origin} />
           )}

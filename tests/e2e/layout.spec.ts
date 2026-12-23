@@ -20,7 +20,9 @@ test('桌面布局：最小窗口可访问导航、采集、资料、传输与�
         })
       const overflow = await page.evaluate(() =>
         Array.from(
-          document.querySelectorAll('html,.sidebar,.page,.content,section,.filters,.actions,.row'),
+          document.querySelectorAll(
+            'html,.sidebar,.page,.content,section,.filters,.actions,.row,dialog,.settings-body,.setting-row',
+          ),
         )
           .filter((el) => el.scrollWidth > el.clientWidth + 1)
           .map((el) => el.className || el.tagName),
@@ -52,13 +54,20 @@ test('桌面布局：最小窗口可访问导航、采集、资料、传输与�
     await button('详情').click()
     await snapshot('narrow')
     await button('采集设置').click()
+    await expect(button('保存设置')).toBeDisabled()
+    await page.getByLabel('自动封段').selectOption('5')
     await expect(button('保存设置')).toBeEnabled()
     await snapshot('preferences')
+    await button('取消').click()
     await button('传输中心').click()
     await expect(button('全部暂停')).toBeEnabled()
     await snapshot('queue')
     await page.emulateMedia({ colorScheme: 'dark' })
-    await button('服务端原件').click()
+    await button('传输设置').click()
+    await expect(page.getByLabel('麦克风自动上传')).toBeVisible()
+    await snapshot('settings-receiver')
+    await button('关闭设置').click()
+    await button('服务器上的原始数据').click()
     await expect(button('下载原件')).toBeVisible()
     await snapshot('remote')
     await button('退出登录').click()

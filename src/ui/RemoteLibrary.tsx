@@ -66,13 +66,13 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
     <div className="panels server-panel">
       <section>
         <div className="row library-heading">
-          <h2>原件列表 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
+          <h2>原始数据列表 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
           <button className="quiet" disabled={disabled} onClick={() => list()}>
             <Icon name="refresh" size={15} />
             刷新
           </button>
         </div>
-        <p>当前账号在服务器上保存的原件。下载仅导出文件，不会新建本地资料。</p>
+        <p>当前账号在服务器上保存的原始数据。下载仅导出原件，不会新建本地资料。</p>
         {snapshot.offline && <aside>当前离线，无法查询服务器或下载原件。</aside>}
         {downloadActive && (
           <div className="selected">
@@ -89,13 +89,13 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
           <div className="selected">
             <b>下载校验回执</b>
             <small>
-              原件 ID：{receipt.id} · {receipt.file_size_bytes} 字节
+              原始数据 ID：{receipt.id} · {receipt.file_size_bytes} 字节
             </small>
             <code>SHA-256：{receipt.sha256}</code>
           </div>
         )}
         {rows?.length === 0 && !cursor && (
-          <Empty icon="remote" title="服务器尚无原件" hint="可从账号资料中选择原件上传" />
+          <Empty icon="remote" title="服务器尚无原始数据" hint="可从账号资料中选择资料上传" />
         )}
         {rows?.map((row) => (
           <article key={row.id}>

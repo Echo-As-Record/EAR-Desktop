@@ -17,12 +17,13 @@
 ## 阶段 7 界面与验收
 
 - [x] 借鉴[旧版主导航](https://github.com/Echo-As-Record/EAR-Desktop/blob/6b8a9bb/src/renderer/main.tsx#L902-L964)的固定侧栏和底部账号区。保留四个现有入口；资料列表与采集面板同屏，不恢复旧模块、账号或数据路径。
-- [x] [布局回归](tests/e2e/layout.spec.ts)覆盖访客模式、登录、最小 800×640 窗口、采集设置、传输和服务端原件，以及浅色与深色显示。
+- [x] [布局回归](tests/e2e/layout.spec.ts)覆盖访客模式、登录、最小 800×640 窗口、采集设置、传输和服务器上的原始数据，以及浅色与深色显示。
+- [x] [设置对齐](https://github.com/Echo-As-Record/EAR-Desktop/pull/17#issuecomment-7978242909)：统一账号、本机读取、本地保存、接收方和这台电脑；[窗口回归](tests/e2e/settings.spec.ts)区分全局暂停与关闭自动上传，覆盖撤销编辑、快捷入口和换服确认。
 - [x] 2026-12-21 [Staging 应用重启验收](https://github.com/Echo-As-Record/Echo-As-Record/issues/115#issuecomment-7905052155)：Desktop `c994a72` 与 Server `67e7841`，同账号前后独立下载的 5,777 字节合成文件、14 字段和回执一致，无补传。不涉及数据库重启或灾备恢复。
-- [ ] [EarRecorder #30](https://github.com/Echo-As-Record/EarRecorder/issues/30)：等待手机端确认构建、合成样本路径及同账号安排。Phone 真实上传后 Desktop 按 ID 查询并独立下载，核对字段及字节，不重新建档或补传。
+- [ ] [EarRecorder #30 真机报告](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7954886219)：手机端报告同账号取回后 14 字段、大小和摘要一致。未使用约定的合成样本及专用账号，未遍历完整分页或逐字节比较；已[请求隔离补验](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7978246025)，暂不勾选通过。
 - [ ] 正式发行配置、安装和升级、Windows 真实联调、真实设备及异常网络验收。界面就绪不等于可正式发布。
 
-并行设计：[D010](DECISIONS.md#d010) 记录声明式应用 UI 方向。待 Server 提供日记最小契约和合成样例后评审，未实现应用工作台，不作为当前原件交付前提。
+并行设计：[D010](DECISIONS.md#d010) 记录声明式应用 UI 方向。[Preview 0.2 双应用联调](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7978247942)待独立验证，不作为当前原始数据交付前提。
 
 ## 阶段 6.5 审计整改
 

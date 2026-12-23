@@ -41,7 +41,7 @@ function migrateInitial(db: DatabaseSync, tables: string[]) {
     )
     for (const row of keys) {
       const account = parseScope(String(row.space))
-      if (!uuidPattern.test(String(row.id))) throw new StorageError('旧索引的原件 ID 无效。')
+      if (!uuidPattern.test(String(row.id))) throw new StorageError('旧索引的原始数据 ID 无效。')
       spaceInsert.run(String(row.space), account.instanceId, account.userId)
     }
     db.exec(`

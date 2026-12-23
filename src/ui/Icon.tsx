@@ -19,6 +19,9 @@ const shapes = {
   pause: 'M8 5v14M16 5v14',
   play: 'M6 4l13 8-13 8z',
   plus: 'M12 5v14M5 12h14',
+  close: 'M6 6l12 12M18 6 6 18',
+  person: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 21v-2c0-6 16-6 16 0v2',
+  storage: 'M3 13l3-9h12l3 9v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z M3 13h18 M16 16.5h1',
 }
 
 export function Icon({ name, size = 17 }: { name: keyof typeof shapes; size?: number }) {

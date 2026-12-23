@@ -15,7 +15,7 @@ export function decodeMetadata(raw: string): Metadata {
   try {
     m = JSON.parse(raw)
   } catch {
-    throw new LibraryError('无法读取原件信息，请保留资料并检查备份。')
+    throw new LibraryError('无法读取原始数据的采集信息，请保留资料并检查备份。')
   }
   if (
     !m ||
@@ -46,7 +46,7 @@ export function decodeMetadata(raw: string): Metadata {
         m.capture_note.includes('\0') ||
         [...m.capture_note].length > 4096))
   )
-    throw new LibraryError('原件信息损坏，请检查本地备份。')
+    throw new LibraryError('原始数据的采集信息损坏，请检查本地备份。')
   return {
     id: requireId(m.id),
     type: m.type,
