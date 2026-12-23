@@ -23,7 +23,7 @@
 - [ ] [EarRecorder #30 真机报告](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7954886219)：手机端报告同账号取回后 14 字段、大小和摘要一致。未使用约定的合成样本及专用账号，未遍历完整分页或逐字节比较；已[请求隔离补验](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7978246025)，暂不勾选通过。
 - [ ] 正式发行配置、安装和升级、Windows 真实联调、真实设备及异常网络验收。界面就绪不等于可正式发布。
 
-并行设计：[D010](DECISIONS.md#d010) 记录声明式应用 UI 方向。[Preview 0.2 双应用联调](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7978247942)待独立验证，不作为当前原始数据交付前提。
+并行实验：[D010](DECISIONS.md#d010) 的 [Preview 0.2 模块](experiments/preview-02/README.md)已用同一渲染器完成 macOS 双应用首轮读写、排序、冲突和账号隔离[验证与反馈](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7979340620)。未知字段只读语义待确认，正式鉴权和受保护草稿另验。未接入正式客户端，不作为当前原始数据交付前提。
 
 ## 阶段 6.5 审计整改
 

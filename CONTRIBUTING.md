@@ -17,6 +17,10 @@
 | `npm run test:e2e` | 在构建后用 Playwright 打开真实 Electron 窗口并退出，测试用户目录在 `test-results` 下 |
 | `npm run check` | 依次检查格式、依赖、类型、单测、构建和窗口，需图形桌面 |
 
+## 独立实验
+
+修改 [Preview 0.2](experiments/preview-02/README.md) 时，按其指南在独立目录准备依赖和固定的 Server 输入，再执行该目录的 `npm run check`。根目录检查不运行模拟服务，正式构建不依赖 Python 或实验包。不要提交模拟资料库、运行配置、上游副本或验收截图。
+
 ## 交付
 
 阶段 6.5 不变更 SQLite 版本。内测不指定正式地址、不继承其他环境的凭据，不对任何 `normal` 实例开放自动清理。[环境回归](tests/unit/environment.test.ts)只使用合成的正式目标。[存储恢复](tests/unit/storage-recovery.test.ts)覆盖只读、拒读、并发审计和旧操作日志；[策略联测](tests/unit/transfer-policy.test.ts)使用 SQLite、合成回执和回收替身。不要用真实资料制造故障。发布前另验应用身份、隔离目录、签名和迁移回滚。

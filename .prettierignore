@@ -1,4 +1,6 @@
 .cache
+experiments/preview-02/.cache/
+experiments/preview-02/node_modules/
 dist
 release
 coverage

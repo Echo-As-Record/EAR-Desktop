@@ -102,7 +102,9 @@ Desktop 负责采集、导入、本地副本的基础管理和服务端交互。
 
 Desktop 当前是内置采集器宿主和数据管理客户端。第三方扩展仅面向未来的应用，不开放采集器或处理器。应用展示和第三方接入均不属于首版验收条件。
 
-按 [D002](DECISIONS.md#d002) 和[服务端修订](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7906376316)，外部程序只能提交原始数据，不直接写入记录（Record）。应用按授权使用原始数据和记录；跨多份原始数据的活动（Activity）由相应应用管理。应用界面采用[声明式渲染方向 D010](DECISIONS.md#d010)，等待最小契约，尚未接入。
+按 [D002](DECISIONS.md#d002) 和[服务端修订](https://github.com/Echo-As-Record/Echo-As-Record/issues/114#issuecomment-7906376316)，外部程序只能提交原始数据，不直接写入记录（Record）。应用按授权使用原始数据和记录；跨多份原始数据的活动（Activity）由相应应用管理。应用界面采用[声明式渲染方向 D010](DECISIONS.md#d010)，尚未接入正式客户端。
+
+[Preview 0.2 独立实验](experiments/preview-02/README.md)使用合成数据验证个人日报与排练曲单共用一个渲染器。它有自己的依赖、运行目录和回环模拟服务，不是日常使用或正式构建的前置条件。
 
 首版由 Identity、Capture、Raw Data 和 Transfer 四个模块协作。文件导入也是采集器；每个采集器有独立操作界面，上传由框架统一管理。参见[模块与隔离设计](ARCHITECTURE.md)及 [D003](DECISIONS.md#d003)、[D004](DECISIONS.md#d004)。
 
