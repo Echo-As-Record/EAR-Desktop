@@ -3,6 +3,8 @@ const shapes = {
   local: 'M3 4h18v13H3z M12 17v3 M8 20h8',
   transfers: 'M7 20V4m-4 4 4-4 4 4 M17 4v16m-4-4 4 4 4-4',
   remote: 'M7 18a5 5 0 0 1-.7-9.95 6.5 6.5 0 0 1 12.5 1.5A4.3 4.3 0 0 1 18 18Z',
+  records:
+    'M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 8h8M8 12h8M8 16h5',
   logout: 'M10 4H4v16h6 M9 12h12m-4-4 4 4-4 4',
   refresh: 'M20 10a8 8 0 0 0-13.7-3.7L4 9m0-5v5h5 M4 14a8 8 0 0 0 13.7 3.7L20 15m0 5v-5h-5',
   settings: 'M4 7h5m4 0h7 M4 17h10m4 0h2 M9 5h4v4H9z M14 15h4v4h-4z',

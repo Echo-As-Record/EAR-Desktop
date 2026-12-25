@@ -8,6 +8,7 @@ import { LibraryList } from './LibraryList'
 import { CaptureCenter } from './CaptureCenter'
 import { TransferCenter } from './TransferCenter'
 import { RemoteLibrary } from './RemoteLibrary'
+import { RecordCenter, type RecordSource } from './RecordCenter'
 import { useTransfers, type TransferView } from './useTransfers'
 import { SettingsDialog, type SettingsGroup } from './SettingsDialog'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
@@ -82,6 +83,7 @@ const tabs = {
   local: '本机资料',
   transfers: '传输中心',
   remote: '服务器上的原始数据',
+  records: '服务器记录',
 } as const
 type Tab = keyof typeof tabs
 
@@ -95,15 +97,24 @@ export function Workspace({
   openServer: () => void
 }) {
   const { user } = session.snapshot
-  const [tab, setTab] = useState<Tab>(user ? 'account' : 'local')
+  const [{ tab, source }, setPage] = useState<{ tab: Tab; source?: RecordSource }>({
+    tab: user ? 'account' : 'local',
+  })
   const view = useTransfers(session)
   // Remount every library-bound form, filter and row when changing scope.
   return (
     <Space
-      key={tab}
+      key={
+        tab === 'records'
+          ? `${tab}:${user?.id}:${session.snapshot.origin}:${session.snapshot.info?.instance_id}:${source?.id ?? ''}`
+          : tab
+      }
       tab={tab}
+      source={source}
       session={session}
-      change={setTab}
+      change={(tab, source) => {
+        setPage(source ? { tab, source } : { tab })
+      }}
       back={back}
       view={view}
       openServer={openServer}
@@ -115,6 +126,7 @@ function Space({
   session,
   back,
   tab,
+  source,
   change,
   view,
   openServer,
@@ -123,7 +135,8 @@ function Space({
   back: () => void
   openServer: () => void
   tab: Tab
-  change: (tab: Tab) => void
+  source: RecordSource | undefined
+  change: (tab: Tab, source?: RecordSource) => void
   view: TransferView
 }) {
   const { pending, busy, sync, run, snapshot, localExit } = session
@@ -134,6 +147,10 @@ function Space({
     setSettings(group)
   }
   const local = tab === 'local'
+  const related = (id: string, name: string | null) => {
+    session.feedback('')
+    change('records', { id, name })
+  }
   const transferring = /^[a-f0-9-]{36}$/.test(pending)
   const sending = view.status?.jobs.find((item) => item.state === 'sending')
   if (!user && !local) return null
@@ -154,7 +171,7 @@ function Space({
         disabled={busy && !(transferring && scope === 'transfers')}
         aria-current={scope === tab ? 'page' : undefined}
         onClick={() => {
-          if (scope !== tab) {
+          if (scope !== tab || source) {
             session.feedback('')
             change(scope)
           }
@@ -177,6 +194,7 @@ function Space({
           <div className="group-label">传输与服务</div>
           {navigation('transfers', view.status?.jobs.length)}
           {navigation('remote')}
+          {user && navigation('records')}
           {!user && <small>登录后可上传和下载原件</small>}
         </nav>
         <button
@@ -269,13 +287,20 @@ function Space({
             </div>
           )}
           {tab === 'remote' ? (
-            <RemoteLibrary session={session} view={view} />
+            <RemoteLibrary session={session} view={view} related={related} />
+          ) : tab === 'records' ? (
+            <RecordCenter session={session} source={source} clear={() => change('records')} />
           ) : tab === 'transfers' ? (
             <TransferCenter session={session} view={view} openSettings={openSettings} />
           ) : (
             <div className="panels library-panels">
               <div className="library" inert={pending === 'mic' || pending === 'local-mic'}>
-                <LibraryList session={session} library={tab} onClaim={() => change('account')} />
+                <LibraryList
+                  session={session}
+                  library={tab}
+                  onClaim={() => change('account')}
+                  related={related}
+                />
               </div>
               <CaptureCenter
                 session={session}

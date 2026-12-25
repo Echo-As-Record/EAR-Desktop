@@ -46,6 +46,11 @@ test('授权后新文件自动入队、暂停恢复、查询详情与校验另�
     )
     await button('下载原件').click()
     await expect(page.getByRole('alert')).toContainText('目标文件已存在')
+    await button('账号资料').click()
+    await button('关联记录').click()
+    await expect(button('服务器记录')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByText('暂无记录', { exact: true })).toBeVisible()
+    await expect(page.getByRole('alert')).toHaveCount(0)
   } finally {
     await app.close()
   }

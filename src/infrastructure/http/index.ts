@@ -1,5 +1,7 @@
 import { openAsBlob } from 'node:fs'
 import { receiveFile, remoteItem, remotePage } from './remote'
+import { isTimestamp, uuid7 } from './fields'
+import { recordRequest, serverRecord } from './records'
 import type { InstanceBinding } from '../settings'
 import { ApiError, InstanceMismatch } from './errors'
 import {
@@ -18,15 +20,17 @@ import {
   type Login,
   type Metadata,
   type Receipt,
+  type RecordPage,
+  type RecordQuery,
   type RemoteItem,
   type Registration,
+  type ServerRecord,
   type User,
 } from '../../contracts/desktop'
 
 const version = 'dev0-1'
 const api = `/api/${version}`
 const problems = 'https://example.com/problems/'
-const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const tokenPattern = /^[a-zA-Z0-9._~+/-]+=*$/
 
 export { ApiError, InstanceMismatch } from './errors'
@@ -44,11 +48,7 @@ function invalid(): never {
 }
 
 function timestamp(value: unknown): string {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(value))
-    invalid()
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 23) !== value.slice(0, 23))
-    invalid()
+  if (!isTimestamp(value)) invalid()
   return value
 }
 
@@ -91,6 +91,7 @@ function problem(
   type: unknown,
   authenticated: boolean,
   path: string,
+  method: TransportRequest['method'],
 ): ApiError {
   const { status } = response
   if (path === `${api}/auth/register`) {
@@ -113,6 +114,12 @@ function problem(
   if (status === 401 && path === `${api}/auth/login` && type === problems + 'invalid-credentials') {
     return new ApiError('用户名或密码错误。', false, 'invalid-credentials')
   }
+  if (status === 404 && method === 'GET') {
+    if (path.startsWith(`${api}/records/`)) return new ApiError('记录不存在或当前账号无权查看。')
+    if (path.startsWith(`${api}/records?`)) return new ApiError('当前服务器不支持记录查询。')
+    if (path.startsWith(`${api}/raw-data/`) && !path.endsWith('/file'))
+      return new ApiError('原始数据不存在或当前账号无权查看。')
+  }
   const messages: Record<number, string> = {
     400: '请求格式错误。',
     401: '认证失败，无法确认会话状态。',
@@ -131,35 +138,58 @@ function problem(
   return new ApiError(messages[status] ?? '服务器未能完成请求，请稍后再试。', false, codes[status])
 }
 
-async function readObject(response: Response, maximum = 64 * 1024, uploadReceipt = false) {
+async function readObject(
+  response: Response,
+  signal?: AbortSignal,
+  maximum = 64 * 1024,
+  uploadReceipt = false,
+) {
   const reader = response.body?.getReader()
   if (!reader) invalid()
-  const bytes = new Uint8Array(maximum)
+  // Grow on demand: a record page can contain 20 × (64 KiB text + 256 KiB data)
+  // plus wire escaping. A small response should not reserve the entire page limit.
+  let bytes = new Uint8Array(64 * 1024)
   let size = 0
-  while (true) {
-    const { done, value } = await reader.read().catch(() => {
-      // Only an interrupted stream makes an accepted PUT ambiguous. Malformed
-      // JSON or an invalid receipt must still fail closed without replay.
-      if (!uploadReceipt) return invalid()
-      const interrupted = new ApiError(
-        '读取上传回执中断，服务端可能已经保存原件。',
-        false,
-        'transfer',
-      )
-      interrupted.retryableUpload = true
-      throw interrupted
-    })
-    if (done) break
-    if (size + value.length > bytes.length) {
-      await reader.cancel()
-      invalid()
-    }
-    bytes.set(value, size)
-    size += value.length
+  const abort = () => {
+    void reader.cancel().catch(() => undefined)
   }
-  return object(
-    JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))),
-  )
+  signal?.addEventListener('abort', abort, { once: true })
+  try {
+    signal?.throwIfAborted()
+    while (true) {
+      const { done, value } = await reader.read().catch(() => {
+        // Only an interrupted stream makes an accepted PUT ambiguous. Malformed
+        // JSON or an invalid receipt must still fail closed without replay.
+        if (!uploadReceipt) return invalid()
+        const interrupted = new ApiError(
+          '读取上传回执中断，服务端可能已经保存原件。',
+          false,
+          'transfer',
+        )
+        interrupted.retryableUpload = true
+        throw interrupted
+      })
+      if (done) break
+      const required = size + value.byteLength
+      if (required > maximum) {
+        await reader.cancel()
+        invalid()
+      }
+      if (required > bytes.length) {
+        const next = new Uint8Array(Math.min(maximum, Math.max(required, bytes.length * 2)))
+        next.set(bytes)
+        bytes = next
+      }
+      bytes.set(value, size)
+      size = required
+    }
+    signal?.throwIfAborted()
+    return object(
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size))),
+    )
+  } finally {
+    signal?.removeEventListener('abort', abort)
+  }
 }
 
 // Offline unlock is allowed only on recognizable transport failures. Node fetch
@@ -212,6 +242,7 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
     if (typeof body === 'string') headers.set('Content-Type', 'application/json')
     const timeout = AbortSignal.timeout(method === 'PUT' || fileSink ? 20 * 60_000 : 15_000)
     const signal = cancel ? AbortSignal.any([timeout, cancel]) : timeout
+    const recordSignal = path.startsWith(`${api}/records`) ? signal : undefined
     let response: Response
     try {
       response = await request({
@@ -237,10 +268,10 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
         if (mime === 'application/problem+json') {
           // Status and Retry-After survive even when the optional problem body
           // is interrupted. Never infer revocation from a bare 401.
-          const error = await readObject(response).catch(() => null)
+          const error = await readObject(response, recordSignal).catch(() => null)
           if (error?.status === response.status) type = error.type
         } else await response.body?.cancel().catch(() => undefined)
-        const failure = problem(response, type, token !== undefined, path)
+        const failure = problem(response, type, token !== undefined, path, method)
         failure.status = response.status
         const hint = response.headers.get('retry-after')
         if (hint) {
@@ -267,13 +298,16 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
         await response.body?.cancel()
         invalid()
       }
-      return await readObject(
-        response,
-        path.startsWith(`${api}/raw-data?`) ? 1024 * 1024 : 64 * 1024,
-        method === 'PUT',
-      )
+      const maxBytes = path.startsWith(`${api}/records?`)
+        ? 16 * 1024 * 1024
+        : path.startsWith(`${api}/records/`) || path.startsWith(`${api}/raw-data?`)
+          ? 1024 * 1024
+          : 64 * 1024
+      return await readObject(response, recordSignal, maxBytes, method === 'PUT')
     } catch (error) {
       if (cancel?.aborted) throw new ApiError('已停止传输，在途请求可能已送达。', false, 'paused')
+      if (timeout.aborted && recordSignal)
+        throw new ApiError('读取记录超时，请重试。', false, 'timeout')
       if (error instanceof ApiError) throw error
       invalid()
     }
@@ -385,6 +419,23 @@ export class EarApi {
     const item = remoteItem(await this.send(`${api}/raw-data/${id}`, 'GET', token), userId)
     if (item.id !== id) invalid()
     return item
+  }
+
+  async recordPage(
+    token: string,
+    userId: number,
+    query: RecordQuery,
+    cursor?: string,
+    signal?: AbortSignal,
+  ): Promise<RecordPage> {
+    const { params, parse } = recordRequest(userId, query, cursor)
+    return parse(await this.send(`${api}/records?${params}`, 'GET', token, undefined, signal))
+  }
+
+  async recordDetail(token: string, userId: number, id: string): Promise<ServerRecord> {
+    if (typeof id !== 'string' || !uuid7.test(id) || !Number.isSafeInteger(userId) || userId <= 0)
+      throw new ApiError('记录编号或账号无效。', false, 'invalid-input')
+    return serverRecord(await this.send(`${api}/records/${id}`, 'GET', token), userId, id)
   }
 
   async download(

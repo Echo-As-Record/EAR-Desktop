@@ -4,7 +4,7 @@ import { open, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { RemoteItem, RemotePage } from '../../contracts/desktop'
 import { ApiError } from './errors'
-import { uuidPattern } from '../storage/identity'
+import { formatName, isTimestamp, symbolic, uuid7 } from './fields'
 import { checkSpace } from '../storage/files'
 
 function invalid(): never {
@@ -19,18 +19,12 @@ function optional(v: unknown, n: number) {
 }
 function uuid(v: unknown) {
   const s = text(v, 36)
-  if (!uuidPattern.test(s)) invalid()
+  if (!uuid7.test(s)) invalid()
   return s
 }
 function time(v: unknown) {
-  const s = text(v, 27)
-  if (
-    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(s) ||
-    !Number.isFinite(Date.parse(s)) ||
-    new Date(s).toISOString().slice(0, 23) !== s.slice(0, 23)
-  )
-    invalid()
-  return s
+  if (!isTimestamp(v)) invalid()
+  return v
 }
 
 export function remoteItem(value: unknown, userId: number): RemoteItem {
@@ -47,14 +41,10 @@ export function remoteItem(value: unknown, userId: number): RemoteItem {
   const type = text(v.type, 64)
   const format = optional(v.format, 255)
   const media = optional(v.media_type, 255)
-  const symbolic = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/
   if (
     !symbolic.test(type) ||
     (source_type !== null && !symbolic.test(source_type)) ||
-    (format !== null &&
-      !/^[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.v(?:0|[1-9][0-9]*)$/.test(
-        format,
-      )) ||
+    (format !== null && !formatName.test(format)) ||
     (media !== null &&
       !/^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/.test(media)) ||
     !/^[0-9a-f]{64}$/.test(sha256) ||

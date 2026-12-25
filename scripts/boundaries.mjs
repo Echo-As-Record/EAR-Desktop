@@ -14,6 +14,7 @@ const allowed = {
   'shell/preload': ['contracts'],
   'shell/ipc': ['contracts', 'modules'],
   'modules/identity': ['contracts'],
+  'modules/records': ['contracts', 'modules/identity', 'modules/raw-data'],
   'modules/raw-data': ['contracts', 'modules/identity'],
   'modules/capture': ['contracts', 'modules/identity', 'modules/raw-data'],
   'modules/transfer': ['contracts', 'modules/identity', 'modules/raw-data'],

@@ -21,6 +21,8 @@
 - [x] [设置对齐](https://github.com/Echo-As-Record/EAR-Desktop/pull/17#issuecomment-7978242909)：统一账号、本机读取、本地保存、接收方和这台电脑；[窗口回归](tests/e2e/settings.spec.ts)区分全局暂停与关闭自动上传，覆盖撤销编辑、快捷入口和换服确认。
 - [x] 2026-12-21 [Staging 应用重启验收](https://github.com/Echo-As-Record/Echo-As-Record/issues/115#issuecomment-7905052155)：Desktop `c994a72` 与 Server `67e7841`，同账号前后独立下载的 5,777 字节合成文件、14 字段和回执一致，无补传。不涉及数据库重启或灾备恢复。
 - [x] [EarRecorder #30 合成样本补验](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7984969322)：手机端同学操作 iPhone 15 Build 184 与 macOS Desktop `dfd7b1a`。全部 45 页内目标唯一、14 字段与回执一致、下载逐字节相同，Desktop 只读。[技术验收通过](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-8016820040)，复用已有账号，不含专用账号隔离验收。
+- [x] [服务器记录只读入口](README.md#查看服务器记录)：按事件日期或单个原始数据 ID 查全分页，列表、详情与来源互查；[合成窗口测试](tests/e2e/records.spec.ts)覆盖失败、离线与会话失效。无编辑、删除、处理器操作或本地记录缓存。
+- [ ] 另行使用专用合成测试账号验证真实 HTTP 的记录查询和来源追溯。公开契约、模拟窗口与线上业务验收分别记录。
 - [ ] 正式发行配置、安装和升级、Windows 真实联调、真实设备及异常网络验收。界面就绪不等于可正式发布。
 
 并行实验：[D010](DECISIONS.md#d010) 的 [Preview 0.2 模块](experiments/preview-02/README.md)已用同一渲染器完成 macOS 双应用首轮读写、排序、冲突和账号隔离[验证与反馈](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7979340620)。已按 [#122](https://github.com/Echo-As-Record/Echo-As-Record/pull/122) 对齐未知字段只读和外发范围失效测试。已刷新[联调类型快照](CONTRIBUTING.md#更新类型快照)，[实际日报安装与跨端读写](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-8055319297)、正式鉴权和受保护草稿另验。实验不作为当前原始数据交付前提。

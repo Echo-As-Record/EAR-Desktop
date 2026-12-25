@@ -16,7 +16,7 @@
 
 `Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 交付原件；`Raw Data` 按空间保存 14 字段。`Transfer` 在发送前校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。仅 `201` 或 `200` 且 ID、大小、摘要一致才持久保存回执。`409` 不覆盖。传输进度与控制允许在发送期间通过受限 IPC 读取和操作。
 
-后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
+后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer,records}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
 
 [依赖检查](scripts/boundaries.mjs)约束模块公开入口、第三方依赖、生成 DTO 与直接网络调用。生成类型仅允许 HTTP 适配器引用；界面和存储使用显式领域字段。读取原件时解码既有 14 字段，忽略未知扩展，重复提交不按 JSON 键顺序判断。静态检查不替代运行时隔离或权限审核。
 
@@ -34,8 +34,15 @@
 | Capture 采集管理 | 内置采集器、权限、配置、运行任务 | 任务开始时固定空间，接收采集结果并交给 Raw Data。采集器无权读取令牌、写业务表或直接上传。 |
 | Raw Data 原始数据 | 不可变的 14 个字段、原件、本地副本索引及展示名 | 按空间保存、查询、校验和读取。区分首次创建与保留身份的接收。数据本身没有全局“已上传”标志。 |
 | Transfer 传输管理 | 上传授权、目标、队列、进度、重试和回执 | 按任务读取指定副本，通过 Identity 核对目标，负责上传与下载。设备签收不等于服务端持久化。 |
+| Records 记录查询 | 单次范围读取的分页状态，当前窗口的结果及详情 | 只读获取账号记录，不创建、修改或删除记录；不以来源 ID 代替原件读取授权。 |
 
 Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意图。业务模块通过公开能力接口协作，文件系统、SQLite、HTTP、系统凭据和原生采集由适配器实现。Capture 和 Transfer 都可使用 Raw Data，但 Raw Data 不调用 Transfer，保存成功本身不触发上传授权。
+
+### 在线记录读取
+
+- [记录用例](src/modules/records/index.ts)只接受一对 UTC 时间边界 `[start,end)` 或一个来源原始数据 ID，互斥。使用 `Identity.authorized` 复核当前登录，读每页前后再检查会话代次和取消状态。渲染进程不能指定账号、令牌、服务器或游标；`cancelRecords` 只中断本次列表查询，不影响采集与传输。
+- [HTTP 适配器](src/infrastructure/http/records.ts)核对账号、ID、时间重叠、正文与结构化内容，按事件起点倒序每页 20 条。最多读 100 页，汇总正文最多 4,194,304 个 UTF-16 码元。列表只交付摘要字段，详情另发 GET。结构化对象序列化后按文本展示，不渲染任意 HTML。
+- 服务端分页不是快照。相同 ID 的相同摘要去重；若修订或摘要不一致、游标循环、超限或中断，拒绝整次更新，不用 `updated_after` 判断删除。[记录页](src/ui/RecordCenter.tsx)不持久化记录，切换账号、注销、失效或离线时不展示旧记录；来源通过现有的原始数据详情入口重新授权读取。
 
 ### 后续应用边界（正式客户端未接入）
 

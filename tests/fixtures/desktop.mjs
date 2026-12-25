@@ -7,9 +7,11 @@ import { URL } from 'node:url'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { TEST_INSTANCE, TEST_ORIGIN } from '../../dist/contracts/desktop.js'
+import { createRecordFixture } from './records.mjs'
 const { Response } = globalThis
 const user = { id: 1, username: 'test_user', display_name: 'Test', is_admin: false }
 const token = 'synthetic-session'
+const records = process.env.EAR_FAKE_STATE === 'records' ? createRecordFixture(user.id) : null
 // Hosted CI uses Electron's OS-backed implementation with synthetic credentials.
 // On developer machines never prompt for access to the personal login keychain.
 if (process.env.GITHUB_ACTIONS !== 'true')
@@ -94,6 +96,13 @@ globalThis.fetch = async (url, init) => {
     return Response.json(user)
   }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
+  if (records) return records(new URL(url), init.method, init.signal)
+  if (transferTest && init.method === 'GET' && stored && url.startsWith(prefix + '/records?')) {
+    const params = new URL(url).searchParams
+    if (params.get('raw_data_id') !== stored.id || params.has('start') || params.has('end'))
+      throw new Error('Expected uploaded source only')
+    return Response.json({ items: [], next_cursor: null })
+  }
   if (url.startsWith(prefix + '/raw-data?'))
     return Response.json({ items: remote ? [remote] : [], next_cursor: null })
   if (remote && url === `${prefix}/raw-data/${remote.id}`) return Response.json(remote)

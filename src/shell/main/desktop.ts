@@ -16,6 +16,7 @@ import { transferActions } from './transfers'
 import { validCredentials, validForm, validRegistration } from '../ipc/validation'
 import { libraryActions, libraryScope } from './library'
 import { requireId, LibraryError } from '../../modules/raw-data'
+import { RecordReader } from '../../modules/records'
 
 export async function registerDesktop(
   root: string,
@@ -66,6 +67,7 @@ export async function registerDesktop(
       environment: environmentFor(origin, instanceId),
       api,
       identity,
+      records: new RecordReader(identity, api),
       transfer: transferActions(root, origin, store, settings, identity, api),
     }
   }
@@ -115,6 +117,7 @@ export async function registerDesktop(
   let restorePending = true
   let preview: { origin: string; instanceId: string } | null = null
   const reset = () => {
+    target.records.cancel()
     target.transfer.suspend()
     target.identity.lock()
     restorePending = true
@@ -289,6 +292,9 @@ export async function registerDesktop(
     control: (_w, id, command) => target.transfer.control(id, command),
     remoteList: (_w, cursor) => target.transfer.list(cursor),
     remoteDetail: (_w, id) => target.transfer.detail(id),
+    recordList: (_w, query) => target.records.list(query),
+    recordDetail: (_w, id) => target.records.detail(id),
+    cancelRecords: () => target.records.cancel(),
     download: (window, id) => target.transfer.download(window, id),
     cancelDownload: () => target.transfer.cancelDownload(),
   }
@@ -319,7 +325,13 @@ export async function registerDesktop(
         frame.url !== pageURL
       )
         return failure('denied', '不允许的请求来源。')
-      const concurrent = ['transfers', 'control', 'cancelDownload', 'setPolicy'].includes(name)
+      const concurrent = [
+        'transfers',
+        'control',
+        'cancelDownload',
+        'cancelRecords',
+        'setPolicy',
+      ].includes(name)
       if (
         capture.recording &&
         !['state', 'micWrite', 'micStop', 'transfers', 'control', 'cancelDownload'].includes(name)

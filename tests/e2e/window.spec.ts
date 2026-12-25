@@ -30,6 +30,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
       'audit',
       'cancelDownload',
+      'cancelRecords',
       'claim',
       'configure',
       'configureCollectors',
@@ -43,6 +44,8 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'micStop',
       'micWrite',
       'onMicShutdown',
+      'recordDetail',
+      'recordList',
       'refresh',
       'register',
       'remoteDetail',
@@ -57,6 +60,9 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'upload',
     ])
     expect(await page.evaluate(async () => (await window.ear.select()).ok)).toBe(false)
+    expect(
+      await page.evaluate(() => window.ear.recordList({ rawDataId: 'not-a-real-id' })),
+    ).toMatchObject({ ok: false, code: 'session' })
     expect(await page.evaluate(() => window.ear.audit())).toMatchObject({
       ok: false,
       code: 'session',

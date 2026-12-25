@@ -78,10 +78,15 @@ function Rename({
   )
 }
 
-type LibraryProps = { session: Session; library: Library; onClaim: () => void }
+type LibraryProps = {
+  session: Session
+  library: Library
+  onClaim: () => void
+  related: (id: string, name: string) => void
+}
 const records = (s: Snapshot, library: Library) => (library === 'local' ? s.localItems : s.items)
 
-function Row({ session, library, item, onClaim }: LibraryProps & { item: Item }) {
+function Row({ session, library, item, onClaim, related }: LibraryProps & { item: Item }) {
   const { run, busy, pending, snapshot, sync, feedback } = session
   const { metadata: m, receipt: r, displayName, pendingUpload } = item
   const local = library === 'local'
@@ -224,6 +229,15 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
         <button className="link" disabled={busy || editing} onClick={() => setEditing(true)}>
           改名
         </button>
+        {!local && r && (
+          <button
+            className="link"
+            disabled={busy || snapshot.offline || editing}
+            onClick={() => related(m.id, displayName || m.file_name)}
+          >
+            关联记录
+          </button>
+        )}
         <button className="link danger" disabled={busy || editing} onClick={remove}>
           删除本地副本
         </button>

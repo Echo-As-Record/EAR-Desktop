@@ -6,7 +6,15 @@ import { bytes, Progress } from './TransferCenter'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
 
-export function RemoteLibrary({ session, view }: { session: Session; view: TransferView }) {
+export function RemoteLibrary({
+  session,
+  view,
+  related,
+}: {
+  session: Session
+  view: TransferView
+  related: (id: string, name: string | null) => void
+}) {
   const { run, busy, pending, feedback, snapshot } = session
   const [rows, setRows] = useState<RemoteItem[] | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -110,7 +118,14 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
                   {bytes(row.file_size_bytes)}
                 </small>
               </div>
-              <div className="actions">
+              <div className="actions remote-actions">
+                <button
+                  className="link"
+                  disabled={disabled}
+                  onClick={() => related(row.id, row.file_name)}
+                >
+                  关联记录
+                </button>
                 <button
                   className="quiet"
                   disabled={disabled}
