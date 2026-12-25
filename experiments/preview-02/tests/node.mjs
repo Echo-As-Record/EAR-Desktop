@@ -356,7 +356,12 @@ async function exercise(mod, other) {
     const finish = (task_id, action = 'finish') => simulate(action, { date: view.date, task_id })
     await it(
       'generation requires explicitly scoped grants',
-      ['access/model-only', 'access/no-egress', 'access/bad-target', 'interactions/no-access'],
+      [
+        'access/model-only',
+        'access/no-egress',
+        'access/bad-target-policy',
+        'interactions/no-access',
+      ],
       async () => {
         for (const g of [[], grantsFor('model-only'), grantsFor('no-egress')]) {
           state = await grant(g)

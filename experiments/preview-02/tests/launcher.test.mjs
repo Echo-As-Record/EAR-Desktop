@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createRun, parseListener } from '../scripts/launcher.mjs'
 import { prepare, upstream } from '../scripts/paths.mjs'
 import { verify } from '../scripts/upstream.mjs'
+import baseline from '../baseline.json' with { type: 'json' }
 
 prepare()
 test('只接受本次子进程公布的 IPv4 回环、非特权端口和预览前缀', () => {
@@ -51,7 +52,7 @@ test('预览校验包含全部上游文件，新增或更改 Python 文件时停
   try {
     const copy = join(run.profile, 'fixtures')
     cpSync(upstream, copy, { recursive: true })
-    assert.equal(verify(copy), 63)
+    assert.equal(verify(copy), baseline.files)
     writeFileSync(join(copy, 'preview.py'), '# changed')
     assert.throws(() => verify(copy), /不匹配/)
     cpSync(upstream, copy, { recursive: true })

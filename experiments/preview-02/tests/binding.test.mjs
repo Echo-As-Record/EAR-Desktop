@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { join } from 'node:path'
+import { upstream } from '../scripts/paths.mjs'
 import {
   checkDoc,
   checkReply,
@@ -15,7 +17,7 @@ import { decodeJSON, uuid7 } from '../shared/validation.mjs'
 import { connect } from '../host/client.mjs'
 
 function fixture(name) {
-  const path = new URL(`../.cache/upstream/developer-preview/ui/${name}.json`, import.meta.url)
+  const path = join(upstream, 'ui', `${name}.json`)
   return decodeJSON(readFileSync(path, 'utf8'))
 }
 const catalog = fixture('examples/catalog').modules

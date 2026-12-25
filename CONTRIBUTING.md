@@ -47,7 +47,7 @@
 
 ## 更新类型快照
 
-[HTTP 类型](src/contracts/api.generated.d.ts) 来自 [dev0-1 联调契约](https://vps-hw.hangjuan.cn:20002/openapi.json)，本次对应服务端 `67e7841`。先检查 `/info` 和契约差异，再按需更新；构建与 CI 不在线拉取。生成工具依赖 TypeScript 5，通过独立 npm 执行缓存运行，不覆盖项目 TypeScript 6。
+[HTTP 类型](src/contracts/api.generated.d.ts) 来自 [dev0-1 联调契约](https://vps-hw.hangjuan.cn:20002/openapi.json)。2026-12-25 公开快照含 19 条路径、24 个操作，原始 JSON 的 SHA-256 为 `32fb5ed970e837e5d5c16be4afc012880d25fd6489ad2a41705545da57b2ffe8`。类型覆盖记录、处理任务和应用，不表示 Desktop 已接入或实例已安装具体应用。先检查 `/info` 和契约差异，再按需更新；构建与 CI 不在线拉取。生成工具依赖 TypeScript 5，通过独立 npm 执行缓存运行，不覆盖项目 TypeScript 6。
 
 ```sh
 npm exec --yes --package=typescript@5.9.3 --package=openapi-typescript@7.13.0 -- openapi-typescript https://vps-hw.hangjuan.cn:20002/openapi.json -o src/contracts/api.generated.d.ts

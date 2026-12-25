@@ -64,9 +64,8 @@ async function launch() {
         const extension = globalThis.extension
         if (extension && extension.method === log.method) {
           globalThis.extension = null
-          const value = await response.json()
-          value[extension.document][extension.list][0].synthetic_extension = 'v2'
-          return Response.json(value)
+          await response.body.cancel()
+          return Response.json(extension.value)
         }
         if (globalThis.loseOnce && log.request && response.ok) {
           globalThis.loseOnce = false
@@ -131,12 +130,29 @@ const readRemote = async (m, p, date) => api.call('alpha', makeCall(m, p, 'load'
 // Use an explicit fixture date instead of today's local date. Tests cross
 // process boundaries, and may span midnight or run in different time zones.
 const day = '2026-12-21'
+const unknownFields = JSON.parse(
+  readFileSync(join(upstream, 'ui/cases/interactions.json'), 'utf8'),
+).filter((v) => v.id.endsWith('-unknown-field'))
+assert.equal(unknownFields.length, 2)
 try {
   await launch()
   for (const m of mods) {
     const p = await api.page('alpha', m),
       l = describe(m, p),
       getDoc = async () => read({ data: { load: await readRemote(m, p, day) } }, p.document.source)
+    const docKey = p.document.source.split('.').at(-1)
+    const vector = unknownFields.find((v) => v.initial.loaded_value[docKey])
+    assert.equal(vector.initial.date, day)
+    const readOnlyRefresh = async () => {
+      await app.evaluate(
+        (_, data) => {
+          globalThis.extension = data
+        },
+        { method: p.calls.load.method, value: vector.initial.loaded_value },
+      )
+      await button('刷新').click()
+      await expect(page.getByText(/条目含未知字段/)).toBeVisible()
+    }
     const wording = p.requires.includes('markdown')
       ? [
           ['整理设计评审', '讨论了 **声明式组件** 和草稿恢复。'],
@@ -191,6 +207,12 @@ try {
     await expect(button('重试原请求')).toBeVisible()
     await expect(action('save')).toBeDisabled()
     const committed = await getDoc()
+    const pendingWrites = (await events()).filter((e) => e.request).length
+    await readOnlyRefresh()
+    await expect(button('重试原请求')).toHaveCount(0)
+    await expect(rows().first().locator('input')).toHaveValue(wording[1][0] + ' · 修订')
+    assert.equal((await events()).filter((e) => e.request).length, pendingWrites)
+    await button('刷新').click()
     await button('重试原请求').click()
     await done()
     const requests = (await events()).filter((e) => e.request).slice(-2)
@@ -204,19 +226,20 @@ try {
       await expect(page.locator('.ear-markdown strong')).toHaveText('声明式组件')
     pass(step + ' keyboard, undo, edit, dropped ack → same request ID, no duplicate, reopen')
     await shot(p.requires.includes('markdown') ? 'report' : 'rehearsal')
-    step = m.name + ' unknown field'
+    step = vector.id
     const writes = (await events()).filter((e) => e.request).length
-    await app.evaluate(
-      (_, data) => {
-        globalThis.extension = data
-      },
-      { method: p.calls.load.method, document: p.document.source.split('.').pop(), list: l.field },
+    await readOnlyRefresh()
+    const known = vector.initial.loaded_value[docKey][l.field]
+    assert.deepEqual(
+      await keys(),
+      known.map((row) => row[l.key]),
     )
-    await button('刷新').click()
-    await expect(page.getByText(/条目含未知字段/)).toBeVisible()
-    await expect(rows()).toHaveCount(2)
+    for (const [i, row] of known.entries()) {
+      for (const name of l.names)
+        await expect(rows().nth(i)).toContainText(row[name].replaceAll('**', ''))
+    }
     await expect(page.locator('[data-intent]')).toHaveCount(0)
-    assert.equal((await events()).filter((e) => e.request).length, writes)
+    assert.equal((await events()).filter((e) => e.request).length - writes, vector.expect.writes)
     await shot('readonly-' + l.field)
     await button('刷新').click()
     await expect(action('edit')).toBeEnabled()

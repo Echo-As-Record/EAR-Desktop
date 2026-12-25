@@ -19,8 +19,10 @@ from uuid import UUID
 if not __debug__:
     raise SystemExit("Assertions must be enabled")
 sys.dont_write_bytecode = True
-BASE = Path(__file__).resolve().parents[1] / ".cache"
-SRC = BASE / "upstream" / "developer-preview"
+ROOT = Path(__file__).resolve().parents[1]
+COMMIT = json.loads((ROOT / "baseline.json").read_bytes())["commit"]
+BASE = ROOT / ".cache"
+SRC = BASE / "upstream" / COMMIT[:7] / "developer-preview"
 UI = SRC / "ui"
 OUT = BASE / "evidence"
 if not (UI / "bindings.py").is_file():
@@ -45,7 +47,7 @@ from ui.validate import Invalid, read_json, validate_call, validate_page, valida
 
 DAY = "2026-12-21"
 E = UI / "examples"
-kind_sizes = {"rejections": 22, "access": 29, "interactions": 27, "markdown": 20}
+kind_sizes = {"rejections": 22, "access": 30, "interactions": 29, "markdown": 20}
 groups = {k: read_json(UI / "cases" / (k + ".json")) for k in kind_sizes}
 calls = {c["id"]: c for c in read_json(E / "calls.json")}
 catalog = read_json(E / "catalog.json")["modules"]
@@ -56,7 +58,7 @@ apps = {
 }
 pages = {k: read_json(E / (k + ".page.json")) for k in apps}
 ids = [v["id"] for vs in groups.values() for v in vs]
-assert len(set(ids)) == len(ids) == 98 and len(calls) == 9
+assert len(set(ids)) == len(ids) == sum(kind_sizes.values()) and len(calls) == 9
 assert {k: len(v) for k, v in groups.items()} == kind_sizes
 assert all(re.fullmatch("[a-z0-9-]+", x) for x in ids)
 assert all(
@@ -72,7 +74,12 @@ refs = Counter()
 def note(group, case, status, evidence, missing=None, **extra):
     ledger.append(
         dict(
-            group=group, id=case["id"], status=status, evidence=evidence, missing=missing or [], **extra
+            group=group,
+            id=case["id"],
+            status=status,
+            evidence=evidence,
+            missing=missing or [],
+            **extra,
         )
     )
 
@@ -251,33 +258,38 @@ def access(v):
                     action = "replay"
                     proof = "旧基准同请求，返回首次响应"
                 assert post(g, req("report.load"))[1]["report"] == saved
+    elif op == "set_access":
+        assert ctx["status"] == 422 and not ctx["granted_scope_ids"]
+        entry = g.accounts["alpha"][apps["report"]["installation_id"]]
+        before = clone(entry)
+        proof = fails(lambda: grant(g, perms, ctx["granted_scope_ids"]), 422, "validation-error")
+        assert entry == before
+        action = "deny"
     elif op == "online_generate":
         r = req("report.generate", id=None, base_revision=None)
         scopes = (
             calls["report.generate"]["precondition"]["granted_scope_ids"]
-            if ctx.get("target_approved")
+            if "data.egress" in perms
             else []
         )
-        if "data.egress" in perms and not scopes:
-            error = fails(lambda: grant(g, perms), 422, "validation-error")
-            # Gateway rejects the policy update itself; the requested privilege state isn't representable.
-            error2 = fails(lambda: post(g, r), 403, "permission-denied")
-            note(
-                "access",
-                v,
-                "partial",
-                f"缺范围授权写入 {error}；原无授权状态下调用 {error2}",
-                ["不能经公开 PUT 构造持有 data.egress 却无目标的授权状态"],
-            )
-            return
         assert grant(g, perms, scopes)[0] == 200
+        if k == "bad-target-expired":
+            assert (
+                ctx["previously_admitted"] and ctx["status"] == 403 and not ctx["target_approved"]
+            )
+            # Only the in-memory driver can retire a deployment scope. Keep the old grant.
+            entry = g.accounts["alpha"][r["installation_id"]]
+            assert scopes and entry["granted_scope_ids"] == scopes
+            entry["egress_scopes"] = []
         if ctx.get("target_approved"):
             assert post(g, r) == (202, {"status": "running"})
             assert post(g, req("report.load"))[1]["generation"]["status"] == "running"
             action = "allow"
             proof = "202 running；未要求 background.run"
         else:
-            proof = fails(lambda: post(g, r), 403, "permission-denied")
+            with patch.object(g.engine, "call", wraps=g.engine.call) as invoke:
+                proof = fails(lambda: post(g, r), 403, "permission-denied")
+                invoke.assert_not_called()
             action = "deny"
     elif op == "generation_commit":
         # These two cases are explicitly about final eligibility, not admission.
@@ -301,9 +313,10 @@ def access(v):
         else:
             assert "accept B" in ctx["history"]
             assert (
-                post(g, req("report.generate", request_id=new_id(), base_revision=current["revision"]))[
-                    0
-                ]
+                post(
+                    g,
+                    req("report.generate", request_id=new_id(), base_revision=current["revision"]),
+                )[0]
                 == 202
             )
             before = load()
@@ -320,7 +333,9 @@ def access(v):
         control(g, "offline")
         r = req("report.load")
         assert post(g, r | {"installation_id": another["installation_id"]})[0] == 200
-        proof = "同服务另一安装可读；原安装 " + fails(lambda: post(g, r), 503, "service-unavailable")
+        proof = "同服务另一安装可读；原安装 " + fails(
+            lambda: post(g, r), 503, "service-unavailable"
+        )
         action = "unavailable"
     else:
         raise AssertionError(v)
@@ -374,7 +389,9 @@ def markdown(v):
     if len(body) > 8192:
         assert not e.allowed("save")
         assert fails(
-            lambda: post(g, req("report.save", items=[raw], base_revision=None)), 422, "validation-error"
+            lambda: post(g, req("report.save", items=[raw], base_revision=None)),
+            422,
+            "validation-error",
         )
         proof = f"预期树形状通过；{len(body)} 码点保留于草稿，超业务上限，Editor 禁存且 Engine 422"
         gaps.append("需独立 Markdown 测试壳做长文回传，非应用可提交样例")
@@ -455,6 +472,20 @@ def interaction(v):
         start["generation"] = {"status": "running"}
     if start is not None:
         assert e.receive(e.begin_read()[0], start)
+    if expect.get("read_only"):
+        assert steps == [{"do": "edit"}] and e.read_only and e.loaded == start
+        assert expect["show_known_fields"] and expect["writes"] == 0
+        known = calls[page + ".load"]["response"][e.doc][e.field]
+        assert all(
+            row.items() <= actual.items()
+            for row, actual in zip(known, e.loaded[e.doc][e.field], strict=True)
+        )
+        rejects(e.edit, "load first")
+        for slot in spec["calls"].keys() - {"load", "index"}:
+            rejects(lambda: e.request(slot, confirmed=True), "operation unavailable")
+        assert e.draft is None and e.pending is None
+        note("interactions", v, "verified", "保留完整响应和已知字段，只读且无法构造写请求")
+        return
     if "draft_from" in initial:
         a = calls[initial["draft_from"]]["request"]["arguments"]
         e.edit()[:] = clone(a[e.field])
@@ -472,7 +503,9 @@ def interaction(v):
 
     def slot_request(slot, st, confirmed=False):
         expected = (
-            clone(calls[st["expect_call"]]["request"]) if "expect_call" in st else req(page + "." + slot)
+            clone(calls[st["expect_call"]]["request"])
+            if "expect_call" in st
+            else req(page + "." + slot)
         )
         if "expect_arguments" in st:
             expected["arguments"] = st["expect_arguments"]
@@ -531,7 +564,9 @@ def interaction(v):
                 evidence.append(fails(lambda: post(g, last_req), 409, "revision-conflict"))
             elif not any(s.get("do") in ["timeout", "save_again_while_pending"] for s in steps):
                 # Normalise only the opaque response revision, never business fields.
-                with patch("ui.engine.secrets.token_hex", return_value=expect["revision"]) as allocate:
+                with patch(
+                    "ui.engine.secrets.token_hex", return_value=expect["revision"]
+                ) as allocate:
                     save_result = post(g, last_req)
                     commits += allocate.call_count
         elif action == "save_again_while_pending":
@@ -559,7 +594,9 @@ def interaction(v):
             retry = clone(e.pending)
             sent.append(retry)
             writes.append(retry)
-            with patch("ui.engine.secrets.token_hex", side_effect=AssertionError("duplicate commit")):
+            with patch(
+                "ui.engine.secrets.token_hex", side_effect=AssertionError("duplicate commit")
+            ):
                 assert post(g, retry) == save_result
             observed["same_request"] = writes[0] == writes[1]
         elif action in ("load", "refresh", "switch_date", "reopen_same_identity"):
@@ -637,14 +674,19 @@ def interaction(v):
                 raise AssertionError(code)
         else:
             response = (
-                calls[st["reply"]] if "reply" in st else {"response": st["body"], "status": st["status"]}
+                calls[st["reply"]]
+                if "reply" in st
+                else {"response": st["body"], "status": st["status"]}
             )
             value = response["response"]
             if "from_user" in st:
                 assert not e.receive(oldseq, value)
                 observed["show_old_data"] = e.loaded is not None
                 continue
-            if st.get("reply", "").endswith((".save", ".delete", ".generate")) or "revision" in value:
+            if (
+                st.get("reply", "").endswith((".save", ".delete", ".generate"))
+                or "revision" in value
+            ):
                 assert save_result[0] == response["status"]
 
                 def scrub(d):
@@ -728,30 +770,23 @@ def interaction(v):
 
 
 def probes():
-    """Extra checks, explicitly *outside* the 98-case ledger."""
-    facts = {}
+    """Pending-write protection in addition to the two read-only cases."""
     for name in pages:
         view = Editor(apps[name], pages[name], DAY)
         seq, r = view.begin_read()
         assert r == req(name + ".load")
         assert view.request("index") == req(name + ".index")
-        payload = clone(calls[name + ".load"]["response"])
-        payload[view.doc][view.field][0]["synthetic_extension"] = "not editable"
-        try:
-            view.receive(seq, payload)
-        except ValueError as err:
-            facts[name + ".load"] = {
-                "observed": str(err),
-                "readable": view.loaded is not None,
-                "editable": view.allowed("edit"),
-            }
-        else:
-            facts[name + ".load"] = {
-                "observed": "accepted",
-                "readable": view.loaded is not None,
-                "editable": view.allowed("edit"),
-            }
-        assert not view.allowed("edit")
+        original = calls[name + ".load"]["response"]
+        assert view.receive(seq, original)
+        view.edit().reverse()
+        request = view.request("save")
+        draft = clone(view.draft)
+        payload = clone(original)
+        payload[view.doc][view.field][0]["synthetic_extension"] = "v2"
+        assert view.receive(view.seq, payload) and view.read_only
+        rejects(view.retry_save, "retry unavailable")
+        assert view.pending == request and view.draft == draft
+        assert view.receive(view.seq, original) and view.retry_save() == request
         g = Gateway()
         seed(g, name)
         loaded = post(g, req(name + ".load"))[1]
@@ -761,9 +796,9 @@ def probes():
         assert all(v == [] for v in post(g, req(name + ".index"))[1].values())
         assert loaded[view.doc] is not None
     return {
-        "extended_row_probes": facts,
+        "pending_preserved_and_retry_blocked_while_read_only": True,
         "both_apps_index_delete_reread": True,
-        "call_examples_not_explicitly_referenced_by_98": sorted(set(calls) - set(refs)),
+        "unreferenced_examples": sorted(set(calls) - set(refs)),
     }
 
 
@@ -786,7 +821,7 @@ def main():
     summary = {k: dict(Counter(e["status"] for e in ledger if e["group"] == k)) for k in groups}
     stages = dict(Counter(e["stage"] for e in ledger if e["group"] == "rejections"))
     data = {
-        "commit": "810269f5550f90edd7644f9d2fc62fc3f8c40a08",
+        "commit": COMMIT,
         "cases": len(ledger),
         "unique_ids": len(set(ids)),
         "summary": summary,
@@ -801,7 +836,8 @@ def main():
     data["totals"] = dict(Counter(row["status"] for row in ledger))
     print(
         json.dumps(
-            {k: data[k] for k in ["cases", "totals", "summary", "rejection_stages"]}, ensure_ascii=False
+            {k: data[k] for k in ["cases", "totals", "summary", "rejection_stages"]},
+            ensure_ascii=False,
         )
     )
     (OUT / "vectors.json").write_text(
@@ -810,9 +846,9 @@ def main():
     text = [
         "# Preview 0.2 · 离线向量核验",
         "",
-        "基线：`810269f`。在实验根目录运行 `python3 -I -B -S tests/vectors.py`。脚本仅调用上游 Python 内存 Editor / Gateway / Engine、静态校验器和公开合成样例；禁用网络和子进程，不运行官方 check。",
+        f"基线：`{COMMIT[:7]}`。在实验根目录运行 `python3 -I -B -S tests/vectors.py`。脚本仅调用上游 Python 内存 Editor / Gateway / Engine、静态校验器和公开合成样例；禁用网络和子进程，不运行官方 check。",
         "",
-        "98 个向量 ID 全局唯一；逐项核对引用、目标、预期或状态。**不是 98 个系统测试通过。** verified 为在本次适配器范围内重演并满足向量断言；partial 有额外断言或设备交互未测；static_only 仅核对规则字段和权限名。表中所有结果均非生产鉴权、真实设备、渲染器或系统存储验收。",
+        f"{len(ids)} 个向量 ID 全局唯一；逐项核对引用、目标、预期或状态。**不等于系统测试全部通过。** verified 为在本次适配器范围内重演并满足向量断言；partial 有额外断言或设备交互未测；static_only 仅核对规则字段和权限名。表中所有结果均非生产鉴权、真实设备、渲染器或系统存储验收。",
         "",
         "| 分类 | 总数 | verified | partial | static_only |",
         "|---|---:|---:|---:|---:|",
@@ -832,14 +868,13 @@ def main():
         "Markdown 仅验预期树形状、编辑器及服务源码保真，未做 CommonMark 解析和视觉/副作用验收。`long-unicode` 超过日报可保存字段上限，属于独立互操作向量。",
         "",
         "",
-        "## 补充探针与反馈（不计入 98）",
+        "## 补充探针与反馈（不额外计数）",
         "",
-        "1. `report.load` 和 `rehearsal.load` 的首行各增加 `synthetic_extension` 字段。D3 第 74 行说“遇到未知条目字段可阅读但不得重建数组并覆盖”；上游编辑器在读取阶段直接拒绝，无法显示原条目。建议明确是否必须提供只读降级，并补相应向量。",
-        "   实测：`" + json.dumps(extra["extended_row_probes"], ensure_ascii=False) + "`。",
-        "2. 98 项没有直接引用以下调用样本："
-        + ", ".join(extra["call_examples_not_explicitly_referenced_by_98"])
+        "1. 两应用出现未知条目字段时保留草稿和未决请求，禁止重试；恢复兼容响应后仍能取回原请求。",
+        "2. 向量没有直接引用以下调用样本："
+        + ", ".join(extra["unreferenced_examples"])
         + "。另已通过进程内网关核对两应用的月历、删除和重读（不代表用户界面自动刷新）。",
-        "3. `bad-target` 的无范围授权在策略设置阶段已被拒，不能经标准写入构造该业务调用前置条件；建议区分策略拒绝与业务在途范围变化。",
+        "3. `bad-target-policy` 的策略缺少目标，返回 422；`bad-target-expired` 在模拟目录中撤下已获准的范围，新生成请求在转发前返回 403。",
         "",
         "## 向量明细",
         "",

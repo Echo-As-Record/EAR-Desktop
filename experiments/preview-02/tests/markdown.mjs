@@ -4,15 +4,15 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { upstream } from '../scripts/paths.mjs'
 import { rolldown } from 'rolldown'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import '../markdown/build.mjs'
 
 const root = new URL('../', import.meta.url)
-const fixture = await readFile(
-  new URL('.cache/upstream/developer-preview/ui/cases/markdown.json', root),
-)
+const fixture = await readFile(join(upstream, 'ui/cases/markdown.json'))
 const cases = JSON.parse(fixture)
 assert.equal(cases.length, 20)
 assert.equal(new Set(cases.map(({ id }) => id)).size, cases.length)

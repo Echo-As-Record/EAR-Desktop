@@ -15,10 +15,9 @@ import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { cache, prepare, upstream } from './paths.mjs'
+import baseline from '../baseline.json' with { type: 'json' }
 
-export const commit = '810269f5550f90edd7644f9d2fc62fc3f8c40a08'
-const tree = '620e3415c1b4ee19a5b579065adfb555e286ab8f'
-const digest = '7d22824df8e5f00f3dea1294a43cba540134403deb5101d43db5fc4ab6d7395c'
+const { commit, tree, digest } = baseline
 const remote = 'https://github.com/Echo-As-Record/Echo-As-Record.git'
 const git = (repo, ...args) =>
   execFileSync('git', ['-C', repo, ...args], {
@@ -52,7 +51,7 @@ export function verify(dir = upstream) {
         .digest(),
     )
   }
-  if (names.length !== 63 || sum.digest('hex') !== digest)
+  if (names.length !== baseline.files || sum.digest('hex') !== digest)
     throw Error('预览文件集不匹配，拒绝执行。请先另存修改并移走旧副本，再运行 setup。')
   return names.length
 }
@@ -86,7 +85,7 @@ function setup(args) {
       throw Error('上游树与固定版本不符。')
     const folder = mkdtempSync(join(cache, 'export-'))
     const entries = git(repo, 'ls-tree', '-r', '-z', tree).toString().split('\0').filter(Boolean)
-    if (entries.length !== 63) throw Error('预览文件数量不匹配。')
+    if (entries.length !== baseline.files) throw Error('预览文件数量不匹配。')
     // cat-file --batch supplies the original Git bytes, including LF on Windows.
     const blobs = entries.map((line) => {
       const match = /^(100644|100755) blob ([0-9a-f]{40})\t([a-zA-Z0-9_./-]+)$/.exec(line)
