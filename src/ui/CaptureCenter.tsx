@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { CollectorId, Library, Policy } from '../contracts/desktop'
+import { useEffect, useRef, useState } from 'react'
+import type { CollectorId, Library, Policy, Selection } from '../contracts/desktop'
+import { ImportEditor } from './ImportEditor'
+import { Wave } from './Brand'
 import { Microphone, type MicView } from './microphone'
 import { Icon } from './Icon'
 import type { Session } from './useSession'
@@ -12,9 +14,10 @@ function clock(seconds: number) {
     .join(':')
 }
 
-function MicPanel({ session, library }: Props) {
+function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
   const recording = useRef<Microphone | null>(null)
   const [view, setView] = useState<MicView | null>(null)
+  const [levels, setLevels] = useState<number[]>([])
   const { busy, run, snapshot, sync, feedback } = session
   useEffect(() => {
     const stop = () => recording.current?.stop()
@@ -31,18 +34,24 @@ function MicPanel({ session, library }: Props) {
     void run(
       library === 'local' ? 'local-mic' : 'mic',
       async () => {
-        const microphone = new Microphone(setView)
+        const microphone = new Microphone((next) => {
+          setView(next)
+          if (next.phase === 'running')
+            setLevels((previous) => [...previous.slice(-55), next.level])
+        })
         recording.current = microphone
         try {
           return await microphone.record(library)
         } finally {
           recording.current = null
           setView(null)
+          setLevels([])
         }
       },
       (next) => {
         sync(next)
         feedback('', '录音已保存到本地')
+        saved()
       },
     )
   }
@@ -60,9 +69,29 @@ function MicPanel({ session, library }: Props) {
       <output role="timer" aria-label="录音时长">
         {clock(view?.seconds ?? 0)}
       </output>
+      <div className="mic-wave" aria-hidden="true">
+        {view ? (
+          <svg viewBox="0 0 336 52">
+            {Array.from({ length: 56 }, (_, i) => {
+              const height = 1 + 23 * Math.sqrt(Math.min(1, levels[i + levels.length - 56] ?? 0))
+              return (
+                <path
+                  key={i}
+                  d={`M${i * 6 + 3} ${26 - height}v${height * 2}`}
+                  stroke="currentColor"
+                  strokeWidth="3"
+                  strokeLinecap="round"
+                />
+              )
+            })}
+          </svg>
+        ) : (
+          <Wave />
+        )}
+      </div>
       <meter aria-label="麦克风电平" value={view?.level ?? 0} min="0" max="1" />
       <small>
-        16 kHz · 单声道 · 每 {snapshot.collectors.settings.microphone.segmentMinutes} 分钟封段
+        使用默认麦克风 · 每 {snapshot.collectors.settings.microphone.segmentMinutes} 分钟保存一段
       </small>
       {view ? (
         <button
@@ -74,6 +103,7 @@ function MicPanel({ session, library }: Props) {
         </button>
       ) : (
         <button disabled={busy} onClick={start}>
+          <Icon name="mic" />
           开始录音
         </button>
       )}
@@ -85,62 +115,137 @@ function MicPanel({ session, library }: Props) {
 export function CaptureCenter({
   session,
   library,
-  filePanel,
+  changeLibrary,
+  method: selected,
+  changeMethod: setSelected,
+  file,
+  chooseFile,
+  cancel,
+  saved,
   policy,
   openSettings,
-}: Props & { filePanel: ReactNode; policy: Policy | undefined; openSettings: () => void }) {
-  const { snapshot, busy, feedback } = session
+}: Props & {
+  changeLibrary: (library: Library) => void
+  method: CollectorId
+  changeMethod: (id: CollectorId) => void
+  file: Selection | null
+  chooseFile: () => void
+  cancel: () => void
+  saved: () => void
+  policy: Policy | undefined
+  openSettings: () => void
+}) {
+  const { snapshot, busy, feedback, run, sync } = session
   const { modules, settings } = snapshot.collectors
-  const [selected, setSelected] = useState<CollectorId>('file-import')
-  const panels: Record<CollectorId, ReactNode> = {
-    'file-import': filePanel,
-    microphone: <MicPanel session={session} library={library} />,
-  }
-  const current = modules.find((module) => module.id === selected)
   return (
-    <section className="capture-center">
-      <div className="row">
-        <h2>采集中心</h2>
-        <button className="link" disabled={busy} aria-haspopup="dialog" onClick={openSettings}>
-          <Icon name="settings" size={15} />
-          采集设置
-        </button>
-      </div>
-      <nav aria-label="采集器" className="space-switch">
-        {modules.map((module) => (
+    <div className="panels server-panel capture-page">
+      <section className="capture-center">
+        <div className="row">
+          <h2>{selected === 'microphone' ? '录制音频' : '导入音频'}</h2>
           <button
-            key={module.id}
-            disabled={busy}
-            aria-pressed={module.id === selected}
-            title={module.name}
-            onClick={() => {
-              feedback('')
-              setSelected(module.id)
-            }}
+            className="link"
+            disabled={busy || !!file}
+            aria-haspopup="dialog"
+            onClick={openSettings}
           >
-            <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
-            {module.name}
+            <Icon name="settings" size={15} />
+            采集设置
           </button>
-        ))}
-      </nav>
-      <p className="destination">
-        {library === 'local'
-          ? '存入本机未归属空间。'
-          : `存入 ${snapshot.user?.username} 的账号空间。`}
-        {library === 'local'
-          ? '不会自动上传。'
-          : !policy
-            ? '请在传输中心确认自动上传设置。'
-            : policy.auto[selected]
-              ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
-              : '不会自动上传。'}
-      </p>
-      {current &&
-        (settings[current.id].enabled ? (
-          panels[current.id]
-        ) : (
+        </div>
+        {!file && (
+          <nav aria-label="采集器" className="space-switch">
+            {[...modules].reverse().map((module) => (
+              <button
+                key={module.id}
+                disabled={busy || !!file}
+                aria-pressed={module.id === selected}
+                title={module.name}
+                onClick={() => {
+                  feedback('')
+                  setSelected(module.id)
+                }}
+              >
+                <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
+                {module.name}
+              </button>
+            ))}
+          </nav>
+        )}
+        <div className="capture-location row">
+          <span>保存到</span>
+          {snapshot.user ? (
+            <select
+              aria-label="保存到"
+              value={library}
+              disabled={busy || !!file}
+              onChange={(event) => {
+                feedback('')
+                changeLibrary(event.target.value === 'local' ? 'local' : 'account')
+              }}
+            >
+              <option value="account">账号资料 · {snapshot.user.username}</option>
+              <option value="local">本机资料 · 不归属账号</option>
+            </select>
+          ) : (
+            <strong>本机资料</strong>
+          )}
+        </div>
+        <p className="destination">
+          {library === 'local'
+            ? '不会自动上传。同一系统账户的使用者也能查看。'
+            : !policy
+              ? '请在「同步」中确认是否自动上传。'
+              : policy.auto[selected]
+                ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
+                : '不会自动上传。'}
+        </p>
+        {!settings[selected].enabled ? (
           <div className="empty">此采集器已停用，请在采集设置中启用。</div>
-        ))}
-    </section>
+        ) : selected === 'microphone' ? (
+          <MicPanel session={session} library={library} saved={saved} />
+        ) : file ? (
+          <ImportEditor
+            file={file}
+            busy={busy}
+            cancel={cancel}
+            save={(startedAt, voiceRecorder, note) =>
+              void run(
+                'save',
+                () =>
+                  window.ear.save(
+                    {
+                      startedAt,
+                      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+                      voiceRecorder,
+                      note,
+                    },
+                    library,
+                  ),
+                (next) => {
+                  sync(next)
+                  feedback(
+                    '',
+                    '已保存到本地' +
+                      (library === 'account' && next.items[0]?.pendingUpload
+                        ? '，已按授权加入上传队列'
+                        : ''),
+                  )
+                  saved()
+                },
+              )
+            }
+          />
+        ) : (
+          <button className="pick" disabled={busy} aria-label="选择 M4A 文件" onClick={chooseFile}>
+            <Wave />
+            <span>
+              <Icon name="import" />
+              选择 M4A 文件
+            </span>
+            <small>保留源文件，创建本地副本</small>
+          </button>
+        )}
+      </section>
+    </div>
   )
 }

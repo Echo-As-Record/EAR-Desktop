@@ -14,7 +14,7 @@ const allowed = {
   'shell/preload': ['contracts'],
   'shell/ipc': ['contracts', 'modules'],
   'modules/identity': ['contracts'],
-  'modules/records': ['contracts', 'modules/identity', 'modules/raw-data'],
+  'modules/apps': ['contracts', 'modules/identity'],
   'modules/raw-data': ['contracts', 'modules/identity'],
   'modules/capture': ['contracts', 'modules/identity', 'modules/raw-data'],
   'modules/transfer': ['contracts', 'modules/identity', 'modules/raw-data'],
@@ -32,6 +32,7 @@ export function checkImport(file, specifier) {
     if (specifier.startsWith('/') || specifier.startsWith('#')) return false
     if (specifier === 'electron' || specifier.startsWith('electron/')) return inside(file, 'shell')
     if (/^react(-dom)?(\/|$)/.test(specifier)) return from === 'ui'
+    if (specifier === 'mdast-util-from-markdown') return inside(file, 'ui/apps')
     if (specifier.startsWith('node:') || builtinModules.includes(specifier)) {
       return from === 'infrastructure' || from === 'shell/main'
     }

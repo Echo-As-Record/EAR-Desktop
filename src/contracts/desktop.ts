@@ -1,4 +1,5 @@
 import type { Failure } from './errors'
+import type { AppSummary, AppView, AppChange, AppRequest, AppResult, AppSnapshot } from './apps'
 export const TEST_ORIGIN = 'https://vps-hw.hangjuan.cn:20002'
 export const TEST_INSTANCE = '01a2876b-0107-700f-a334-300d288c7b2c'
 export type User = { id: number; username: string; display_name: string; is_admin: boolean }
@@ -42,31 +43,6 @@ export type Metadata = CaptureFields & {
 export type Receipt = { id: string; file_size_bytes: number; sha256: string; uploaded_at: string }
 export type RemoteItem = CaptureFields & { user_id: number; uploaded_at: string }
 export type RemotePage = { items: RemoteItem[]; next_cursor: string | null }
-// Records are mutable server objects, not local items or upload receipts. An
-// explicit source query must also find records outside the visible date range.
-export type RecordQuery = { start: string; end: string } | { rawDataId: string }
-export type RecordSummary = {
-  id: string
-  revision: string
-  raw_data_id: string
-  started_at: string
-  ended_at: string | null
-  type: string
-  evidence: 'observed' | 'computed' | 'inferred' | 'user_stated'
-  content: string
-}
-export type ServerRecord = RecordSummary & {
-  user_id: number
-  timezone: string | null
-  created_at: string
-  updated_at: string
-  producer: string
-  producer_version: string
-  processing_id: string | null
-  format: string | null
-  data_json: string | null
-}
-export type RecordPage = { items: ServerRecord[]; next_cursor: string | null }
 export type UploadJob = {
   id: string
   state: 'queued' | 'sending' | 'waiting' | 'paused' | 'blocked'
@@ -164,9 +140,21 @@ export interface DesktopBridge {
   control(id: string, command: 'pause' | 'resume' | 'cancel'): Promise<Reply<Transfers>>
   remoteList(cursor?: string): Promise<Reply<RemotePage>>
   remoteDetail(id: string): Promise<Reply<RemoteItem>>
-  recordList(query: RecordQuery): Promise<Reply<RecordSummary[]>>
-  recordDetail(id: string): Promise<Reply<ServerRecord>>
-  cancelRecords(): Promise<Reply<void>>
   download(id: string): Promise<Reply<Receipt | null>>
   cancelDownload(): Promise<Reply<void>>
+  appsList(): Promise<Reply<AppSummary[]>>
+  appOpen(installation: string): Promise<Reply<AppView>>
+  appChange(
+    installation: string,
+    delivery: string,
+    policy: string,
+    action: AppChange,
+  ): Promise<Reply<AppSummary>>
+  appCall(ticket: string, request: AppRequest): Promise<Reply<AppResult>>
+  appDraft(
+    ticket: string,
+    date: string,
+    value?: AppSnapshot | null,
+  ): Promise<Reply<AppSnapshot | null>>
+  appClose(ticket: string): Promise<Reply<void>>
 }

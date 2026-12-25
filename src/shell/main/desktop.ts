@@ -16,7 +16,9 @@ import { transferActions } from './transfers'
 import { validCredentials, validForm, validRegistration } from '../ipc/validation'
 import { libraryActions, libraryScope } from './library'
 import { requireId, LibraryError } from '../../modules/raw-data'
-import { RecordReader } from '../../modules/records'
+import { AppHost } from '../../modules/apps'
+import { AppDraftStore } from '../../infrastructure/app-drafts'
+import type { AppSnapshot } from '../../contracts/apps'
 
 export async function registerDesktop(
   root: string,
@@ -24,6 +26,7 @@ export async function registerDesktop(
   current: () => BrowserWindow | null,
 ) {
   const { store, settings, credentials, diagnostics } = LocalStore.openProfile(root, safeStorage)
+  const drafts = new AppDraftStore(root, safeStorage)
   const { defaultTarget } = profileFor(build)
   const initial = settings.selectedInstance(
     settings.ensureInstance(defaultTarget.origin, defaultTarget.instanceId, 'dev0-1'),
@@ -67,7 +70,40 @@ export async function registerDesktop(
       environment: environmentFor(origin, instanceId),
       api,
       identity,
-      records: new RecordReader(identity, api),
+      apps: new AppHost(identity, {
+        api,
+        ticket: uuid7,
+        available: () => drafts.available(),
+        draft(scope, input) {
+          const key = { ...scope, origin }
+          if (input === undefined) return drafts.read(key)
+          if (input === null) drafts.remove(key)
+          else drafts.write(key, input as AppSnapshot)
+          return null
+        },
+        classify(error) {
+          if (!(error instanceof ApiError)) return {}
+          return {
+            ...(error.status !== undefined && { status: error.status }),
+            ...(error.problem && { problem: error.problem }),
+            ...(error.permission && { permission: error.permission }),
+          }
+        },
+        async confirm(title, message, button) {
+          const win = current()
+          if (!win || win.isDestroyed()) return false
+          const result = await dialog.showMessageBox(win, {
+            type: 'question',
+            buttons: ['取消', button],
+            cancelId: 0,
+            defaultId: 0,
+            noLink: true,
+            message: title,
+            detail: `${identity.user?.username} · ${origin}\n\n${message}`,
+          })
+          return result.response === 1 && current() === win && !win.isDestroyed()
+        },
+      }),
       transfer: transferActions(root, origin, store, settings, identity, api),
     }
   }
@@ -117,7 +153,7 @@ export async function registerDesktop(
   let restorePending = true
   let preview: { origin: string; instanceId: string } | null = null
   const reset = () => {
-    target.records.cancel()
+    target.apps.reset()
     target.transfer.suspend()
     target.identity.lock()
     restorePending = true
@@ -200,6 +236,7 @@ export async function registerDesktop(
         throw new SessionError(
           '用户名需为 3–32 位英文字母、数字、短横线或下划线，以字母或数字开头。密码需为 8–128 个字符。',
         )
+      target.apps.reset()
       capture.clear()
       preview = null
       await target.identity.login(String(username), String(password), remember)
@@ -207,6 +244,7 @@ export async function registerDesktop(
     },
     logout: async (_window, localOnly) => {
       if (typeof localOnly !== 'boolean') throw new SessionError('退出参数无效。')
+      target.apps.reset()
       target.transfer.suspend()
       capture.clear()
       await target.identity.logout(localOnly)
@@ -292,11 +330,15 @@ export async function registerDesktop(
     control: (_w, id, command) => target.transfer.control(id, command),
     remoteList: (_w, cursor) => target.transfer.list(cursor),
     remoteDetail: (_w, id) => target.transfer.detail(id),
-    recordList: (_w, query) => target.records.list(query),
-    recordDetail: (_w, id) => target.records.detail(id),
-    cancelRecords: () => target.records.cancel(),
     download: (window, id) => target.transfer.download(window, id),
     cancelDownload: () => target.transfer.cancelDownload(),
+    appsList: () => target.apps.list(),
+    appOpen: (_w, id) => target.apps.open(id),
+    appChange: (_w, id, delivery, policy, action) =>
+      target.apps.change(id, delivery, policy, action),
+    appCall: (_w, ticket, request) => target.apps.call(ticket, request),
+    appDraft: (_w, ticket, date, input) => target.apps.draft(ticket, date, input),
+    appClose: (_w, ticket) => target.apps.close(ticket),
   }
   let busy = false
   let ticking = false
@@ -329,8 +371,11 @@ export async function registerDesktop(
         'transfers',
         'control',
         'cancelDownload',
-        'cancelRecords',
         'setPolicy',
+        'appDraft',
+        'appClose',
+        'appsList',
+        'appCall',
       ].includes(name)
       if (
         capture.recording &&
@@ -339,7 +384,8 @@ export async function registerDesktop(
         return failure('busy', '请先停止录音。')
       if (busy && !concurrent && name !== 'micStop')
         return failure('busy', '操作进行中，请稍后再试。')
-      if (!['transfers', 'state'].includes(name)) target.transfer.stopCleaning()
+      if (!['transfers', 'state', 'appsList', 'appDraft', 'appClose'].includes(name))
+        target.transfer.stopCleaning()
       const ownsLock = !busy && !concurrent
       if (ownsLock) busy = true
       try {
@@ -352,7 +398,10 @@ export async function registerDesktop(
       } catch (error) {
         if (current() !== window) reset()
         const result = publicFailure(error)
-        if (!target.identity.user) target.transfer.suspend()
+        if (!target.identity.user) {
+          target.transfer.suspend()
+          target.apps.reset()
+        }
         diagnostics.record(name, result.code)
         return result
       } finally {

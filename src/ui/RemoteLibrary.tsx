@@ -6,15 +6,7 @@ import { bytes, Progress } from './TransferCenter'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
 
-export function RemoteLibrary({
-  session,
-  view,
-  related,
-}: {
-  session: Session
-  view: TransferView
-  related: (id: string, name: string | null) => void
-}) {
+export function RemoteLibrary({ session, view }: { session: Session; view: TransferView }) {
   const { run, busy, pending, feedback, snapshot } = session
   const [rows, setRows] = useState<RemoteItem[] | null>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -74,7 +66,7 @@ export function RemoteLibrary({
     <div className="panels server-panel">
       <section>
         <div className="row library-heading">
-          <h2>原始数据列表 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
+          <h2>服务器上的原始数据 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
           <button className="quiet" disabled={disabled} onClick={() => list()}>
             <Icon name="refresh" size={15} />
             刷新
@@ -118,14 +110,7 @@ export function RemoteLibrary({
                   {bytes(row.file_size_bytes)}
                 </small>
               </div>
-              <div className="actions remote-actions">
-                <button
-                  className="link"
-                  disabled={disabled}
-                  onClick={() => related(row.id, row.file_name)}
-                >
-                  关联记录
-                </button>
+              <div className="actions">
                 <button
                   className="quiet"
                   disabled={disabled}

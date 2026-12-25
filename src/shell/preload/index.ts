@@ -36,10 +36,14 @@ const bridge: DesktopBridge = {
   control: (id, command) => ipcRenderer.invoke('ear:control', id, command),
   remoteList: (cursor) => ipcRenderer.invoke('ear:remoteList', cursor),
   remoteDetail: (id) => ipcRenderer.invoke('ear:remoteDetail', id),
-  recordList: (query) => ipcRenderer.invoke('ear:recordList', query),
-  recordDetail: (id) => ipcRenderer.invoke('ear:recordDetail', id),
-  cancelRecords: () => ipcRenderer.invoke('ear:cancelRecords'),
   download: (id) => ipcRenderer.invoke('ear:download', id),
   cancelDownload: () => ipcRenderer.invoke('ear:cancelDownload'),
+  appsList: () => ipcRenderer.invoke('ear:appsList'),
+  appOpen: (installation) => ipcRenderer.invoke('ear:appOpen', installation),
+  appChange: (installation, delivery, policy, action) =>
+    ipcRenderer.invoke('ear:appChange', installation, delivery, policy, action),
+  appCall: (ticket, request) => ipcRenderer.invoke('ear:appCall', ticket, request),
+  appDraft: (ticket, date, value) => ipcRenderer.invoke('ear:appDraft', ticket, date, value),
+  appClose: (ticket) => ipcRenderer.invoke('ear:appClose', ticket),
 }
 contextBridge.exposeInMainWorld('ear', bridge)

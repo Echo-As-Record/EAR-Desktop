@@ -28,9 +28,14 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     expect(await page.evaluate(() => window.open('about:blank') === null)).toBe(true)
     expect(desktop.windows()).toHaveLength(1)
     expect(await page.evaluate(() => Object.keys(window.ear).sort())).toEqual([
+      'appCall',
+      'appChange',
+      'appClose',
+      'appDraft',
+      'appOpen',
+      'appsList',
       'audit',
       'cancelDownload',
-      'cancelRecords',
       'claim',
       'configure',
       'configureCollectors',
@@ -44,8 +49,6 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'micStop',
       'micWrite',
       'onMicShutdown',
-      'recordDetail',
-      'recordList',
       'refresh',
       'register',
       'remoteDetail',
@@ -60,9 +63,10 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
       'upload',
     ])
     expect(await page.evaluate(async () => (await window.ear.select()).ok)).toBe(false)
-    expect(
-      await page.evaluate(() => window.ear.recordList({ rawDataId: 'not-a-real-id' })),
-    ).toMatchObject({ ok: false, code: 'session' })
+    expect(await page.evaluate(() => window.ear.appsList())).toMatchObject({
+      ok: false,
+      code: 'session',
+    })
     expect(await page.evaluate(() => window.ear.audit())).toMatchObject({
       ok: false,
       code: 'session',
@@ -84,7 +88,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     await expect(page.getByRole('alert')).toContainText('用户名或密码错误')
     await page.getByLabel('密码').fill('synthetic-only')
     await page.getByRole('button', { name: '登录', exact: true }).click()
-    await page.getByRole('button', { name: '选择 M4A 文件' }).click()
+    await page.getByRole('button', { name: '导入 M4A' }).click()
     await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
     await page.getByLabel('来源', { exact: true }).selectOption('voice_recorder')
     await page.getByRole('button', { name: '保存到本地' }).click()
@@ -95,6 +99,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     await expect(page.getByRole('status')).toHaveText('上传成功')
     const receipt = await page.locator('article code').textContent()
     expect(receipt).toContain('SHA-256')
+    await page.getByText(/查看回执/).click()
     await page.getByRole('button', { name: '重传验证' }).click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
     expect(await page.locator('article code').textContent()).toEqual(receipt)

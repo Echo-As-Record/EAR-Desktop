@@ -16,7 +16,7 @@ test('本机录音不随登录过期卸载，账号资料立即隐藏，停止�
     await page.getByLabel('密码').fill('synthetic-only')
     await button('登录').click()
     await button('本机资料').click()
-    await button('麦克风').click()
+    await button('录音').click()
     await page.evaluate(() => {
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
         value: async () => {

@@ -1,0 +1,135 @@
+{
+  "type": "Page",
+  "schema_version": 1,
+  "id": "daily",
+  "title": "个人日报",
+  "requires": ["dated_list", "editable_list", "protected_draft", "markdown", "async_generation"],
+  "filters": [
+    { "type": "DatePicker", "label": "选择日期", "bind": "view.date", "marks": "data.index.dates" }
+  ],
+  "content": [
+    {
+      "type": "Section",
+      "title": "今天的回顾",
+      "content": [
+        {
+          "type": "List",
+          "bind": "draft.items",
+          "operations": ["add", "remove", "move"],
+          "read": [
+            { "type": "Text", "role": "title", "bind": "item.title", "format": "plain" },
+            { "type": "Text", "role": "body", "bind": "item.content", "format": "markdown" }
+          ],
+          "edit": [
+            {
+              "type": "TextField",
+              "bind": "item.title",
+              "label": "标题",
+              "multiline": false,
+              "required": true,
+              "max_chars": 120
+            },
+            {
+              "type": "TextField",
+              "bind": "item.content",
+              "label": "正文",
+              "multiline": true,
+              "required": false,
+              "max_chars": 8192
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action",
+      "id": "edit",
+      "intent": "edit",
+      "priority": "primary",
+      "label": "编写",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "discard",
+      "intent": "discard",
+      "priority": "secondary",
+      "label": "取消编辑",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "save",
+      "intent": "save",
+      "priority": "primary",
+      "label": "保存",
+      "destructive": false
+    },
+    {
+      "type": "Action",
+      "id": "delete",
+      "intent": "delete",
+      "priority": "secondary",
+      "label": "删除日报",
+      "destructive": true,
+      "when": [{ "flag": "exists", "is": true }]
+    },
+    {
+      "type": "Action",
+      "id": "generate",
+      "intent": "generate",
+      "priority": "secondary",
+      "label": "生成日报",
+      "destructive": true
+    }
+  ],
+  "document": {
+    "source": "data.load.report",
+    "list_field": "items",
+    "generation": "data.load.generation"
+  },
+  "calls": {
+    "index": {
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "list",
+      "arguments": { "start_date": "view.start_date", "end_date": "view.end_date" }
+    },
+    "load": {
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "get",
+      "arguments": { "date": "view.date" }
+    },
+    "save": {
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "save",
+      "arguments": {
+        "date": "view.date",
+        "id": "draft.id",
+        "items": "draft.list",
+        "base_revision": "draft.base_revision"
+      }
+    },
+    "delete": {
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "delete",
+      "arguments": { "date": "view.date", "id": "data.id", "base_revision": "data.revision" }
+    },
+    "generate": {
+      "service": "ear.reports",
+      "version": "1.0",
+      "method": "generate",
+      "arguments": {
+        "date": "view.date",
+        "id": "data.id",
+        "base_revision": "data.revision",
+        "timezone": "view.timezone"
+      }
+    }
+  }
+}

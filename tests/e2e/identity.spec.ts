@@ -101,7 +101,7 @@ test('服务维护锁定资料，重启后不能借离线解锁；显式在线�
 test('离线仅开放已有会话的本地副本；确认本地退出后不再恢复', async () => {
   await launch('online', async (page) => {
     await login(page)
-    await page.getByRole('button', { name: '选择 M4A 文件' }).click()
+    await page.getByRole('button', { name: '导入 M4A' }).click()
     await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
     await page.getByRole('button', { name: '保存到本地' }).click()
     await expect(page.getByRole('status')).toHaveText('已保存到本地')

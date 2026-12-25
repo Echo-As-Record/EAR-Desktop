@@ -1,0 +1,330 @@
+.app-editor {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.app-editor .ae-calendar,
+.app-editor .ae-sheet {
+  padding: 18px 22px;
+  background: var(--surface);
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.app-editor .ae-calendar {
+  padding-bottom: 14px;
+}
+.app-editor .ae-toolbar,
+.app-editor .ae-heading,
+.app-editor .ae-row-tools,
+.app-editor .ae-controls,
+.app-editor .ae-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.app-editor .ae-toolbar {
+  gap: 14px;
+}
+.app-editor .ae-picker {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.app-editor .ae-picker input {
+  width: 150px;
+  font-size: 14px;
+  font-weight: 550;
+  padding: 6px 10px;
+}
+.app-editor .ae-picker button {
+  width: 32px;
+  padding: 8px 0;
+  border-color: transparent;
+}
+.app-editor button.ae-refresh {
+  margin-left: auto;
+}
+.app-editor .ae-toolbar > button.quiet {
+  padding: 6px 13px;
+  font-size: 13px;
+}
+.app-editor .ae-week {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 13px;
+}
+.app-editor .ae-week button.quiet {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  color: var(--muted);
+  padding: 10px 2px 12px;
+  border: 0;
+  font-size: 12px;
+  font-weight: 450;
+}
+.app-editor .ae-week button.quiet:enabled:hover {
+  background: var(--tint);
+  color: var(--green);
+}
+.app-editor .ae-week button.quiet[aria-current] {
+  background: var(--selected);
+  color: var(--green);
+}
+.app-editor .ae-week b {
+  font-size: 15px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.app-editor .ae-week i {
+  position: absolute;
+  bottom: 4px;
+  width: 4px;
+  height: 4px;
+  background: var(--green);
+  border-radius: 50%;
+}
+.app-editor .ae-heading {
+  justify-content: space-between;
+  min-height: 36px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding-block: 8px;
+  margin-block: -8px;
+  background: var(--surface);
+  box-shadow: 0 -12px 0 var(--surface);
+}
+.app-editor .ae-heading h2 {
+  flex: 1 1 135px;
+  line-height: 1.65;
+}
+.app-editor .ae-heading .count {
+  white-space: nowrap;
+  margin-left: 8px;
+}
+.app-editor .ae-controls {
+  justify-content: flex-end;
+  min-width: 0;
+}
+.app-editor .ae-controls button {
+  font-size: 13px;
+  max-width: 100%;
+  padding: 7px 14px;
+}
+.app-editor button.ae-danger {
+  color: var(--danger);
+}
+.app-editor .ae-controls button.link {
+  padding-inline: 6px;
+}
+.app-editor .ae-local,
+.app-editor .ae-progress {
+  font-size: 12px;
+  line-height: 1.6;
+  margin-top: 9px;
+  color: var(--muted);
+}
+.app-editor .ae-progress,
+.app-editor .ae-local[role='alert'] {
+  color: var(--amber);
+}
+.app-editor .ae-conflict[role='alert'] {
+  color: var(--amber);
+  background: var(--warning);
+  padding: 14px 16px;
+}
+.app-editor .ae-conflict p {
+  margin-top: 6px;
+}
+.app-editor .ae-conflict button {
+  font-size: 13px;
+  margin-top: 12px;
+}
+.app-editor .ae-empty {
+  min-height: 220px;
+  padding: 32px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  border-top: 1px solid var(--line);
+  margin-top: 15px;
+  color: var(--muted);
+}
+.app-editor .ae-empty svg {
+  margin-bottom: 14px;
+  color: var(--green);
+}
+.app-editor .ae-empty b {
+  color: var(--ink);
+  font-size: 16px;
+}
+.app-editor .ae-reading {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  padding: 20px 0 6px;
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  color: var(--ink);
+  user-select: text;
+}
+.app-editor .ae-reading h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.7;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+.app-editor .ae-reading p {
+  margin: 6px 0 0;
+  line-height: 1.85;
+  white-space: pre-wrap;
+  font-size: 14px;
+}
+.app-editor .ae-number {
+  display: inline-grid;
+  place-items: center;
+  color: var(--green);
+  background: var(--tint);
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: 600;
+  padding: 5px 7px;
+  font-variant-numeric: tabular-nums;
+}
+.app-editor .ae-draft {
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  margin: 0;
+}
+.app-editor .ae-row-tools .ae-number {
+  margin-right: auto;
+}
+.app-editor .ae-row-tools button {
+  font-weight: 500;
+  padding-inline: 4px;
+}
+.app-editor .ae-field label {
+  margin: 12px 0 0;
+}
+.app-editor .ae-field label > span:first-child {
+  display: inline-block;
+  max-width: 100%;
+}
+.app-editor .ae-field input,
+.app-editor .ae-field textarea {
+  font-size: 14px;
+  line-height: 1.6;
+  font-weight: 400;
+  margin-top: 5px;
+  padding: 8px 11px;
+  resize: vertical;
+}
+.app-editor .ae-field textarea {
+  min-height: 100px;
+}
+.app-editor .ae-field small {
+  text-align: right;
+  margin: 3px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+.app-editor .ae-field:has(.ae-preview) small {
+  padding-left: 90px;
+  min-height: 20px;
+}
+.app-editor .ae-field small span {
+  color: var(--danger);
+}
+.app-editor .ae-preview {
+  margin-top: -22px;
+}
+.app-editor .ae-preview summary {
+  width: max-content;
+  line-height: 1.65;
+  margin-top: 5px;
+}
+.app-editor .ae-preview .app-markdown {
+  padding: 12px 15px;
+  margin-top: 10px;
+  background: var(--paper);
+  border-radius: 8px;
+}
+.app-editor .ae-add {
+  margin-top: 16px;
+  padding: 12px 0 0;
+  border-top: 1px solid var(--line);
+}
+.app-editor .ae-add .quiet {
+  font-size: 13px;
+}
+.app-editor .ae-confirm {
+  padding: 22px 24px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  box-shadow: 0 14px 48px #092d2326;
+  border-radius: 15px;
+  width: min(420px, 85vw);
+}
+.app-editor .ae-confirm::backdrop {
+  background: #081f1c66;
+}
+.app-editor .ae-confirm p {
+  margin: 9px 0 20px;
+}
+@container (max-width:650px) {
+  .app-editor .ae-calendar,
+  .app-editor .ae-sheet {
+    padding: 14px;
+  }
+  .app-editor .ae-toolbar {
+    gap: 10px;
+  }
+  .app-editor .ae-week {
+    gap: 3px;
+    margin-top: 10px;
+  }
+  .app-editor .ae-week button.quiet {
+    gap: 4px;
+    padding-block: 8px 10px;
+  }
+  .app-editor .ae-controls {
+    gap: 8px;
+  }
+  .app-editor .ae-controls button {
+    padding: 6px 10px;
+  }
+  .app-editor .ae-reading {
+    gap: 10px;
+  }
+  .app-editor .ae-empty {
+    min-height: 160px;
+  }
+}
+@container (max-width:490px) {
+  .app-editor .ae-week button.quiet {
+    flex-direction: column;
+    gap: 1px;
+  }
+  .app-editor .ae-picker input {
+    width: 134px;
+  }
+  .app-editor button.ae-refresh {
+    margin-left: 0;
+  }
+}

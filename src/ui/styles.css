@@ -445,6 +445,9 @@ aside strong {
 }
 .sidebar nav {
   flex: 1;
+  min-height: 80px;
+  overflow-y: auto;
+  margin: 28px 0 10px;
 }
 .group-label {
   margin: 29px 11px 8px;
@@ -454,8 +457,7 @@ aside strong {
   letter-spacing: 0.06em;
 }
 .sidebar nav button,
-.nav-disabled,
-.sidebar footer button.link {
+.sidebar .sync-link {
   display: flex;
   width: 100%;
   justify-content: flex-start;
@@ -470,24 +472,15 @@ aside strong {
   margin-top: 3px;
 }
 .sidebar nav button:enabled:hover,
-.sidebar footer button.link:enabled:hover {
+.sidebar .sync-link:enabled:hover {
   background: var(--surface);
   text-decoration: none;
 }
-.sidebar nav button[aria-current='page'] {
+.sidebar button[aria-current='page'] {
   background: var(--selected);
   color: var(--green);
   font-weight: 600;
 }
-.nav-disabled {
-  color: var(--muted);
-  opacity: 0.7;
-}
-.sidebar nav small {
-  padding: 0 10px;
-  margin-top: 12px;
-}
-.counter,
 .count {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -496,12 +489,6 @@ aside strong {
   border-radius: 12px;
   padding: 1px 7px;
   vertical-align: 2px;
-}
-.counter {
-  margin-left: auto;
-  max-width: 46px;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .sidebar footer {
   margin-top: 18px;
@@ -535,14 +522,6 @@ aside strong {
 .profile small {
   margin: 0;
 }
-.sidebar footer > small {
-  margin: 10px 9px;
-  font-variant-numeric: tabular-nums;
-}
-.sidebar footer button.link {
-  padding: 7px 9px;
-  color: var(--muted);
-}
 .page {
   min-width: 0;
   min-height: 0;
@@ -557,7 +536,10 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header h1 {
-  flex: none;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 header .target {
   justify-content: flex-end;
@@ -621,7 +603,6 @@ header code {
 .panels.server-panel {
   grid-template-columns: 1fr;
 }
-.capture-center,
 .transfer-preferences {
   position: sticky;
   top: 0;
@@ -915,7 +896,7 @@ details code,
     height: 28px;
   }
   .sidebar nav button,
-  .nav-disabled {
+  .sidebar .sync-link {
     gap: 6px;
     padding-inline: 6px;
     font-size: 13px;
@@ -932,15 +913,6 @@ details code,
   }
   header {
     min-height: 64px;
-  }
-  .library .filters .search {
-    flex-basis: 100%;
-  }
-  .library .filters select {
-    flex: 1;
-  }
-  .library .audio-icon {
-    display: none;
   }
   .art {
     --space: 26px;
@@ -978,7 +950,6 @@ details code,
   .signin .wide {
     padding-block: 8px;
   }
-  .capture-center,
   .transfer-preferences {
     position: static;
   }

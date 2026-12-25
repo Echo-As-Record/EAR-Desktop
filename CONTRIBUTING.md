@@ -23,7 +23,7 @@
 
 ## 交付
 
-[记录查询窗口回归](tests/e2e/records.spec.ts)只用合成记录和临时配置，搭配[用例测试](tests/unit/records.test.ts)和[HTTP 测试](tests/unit/records-http.test.ts)核对分页、身份、详情与取消。真实实例只读验收须另获授权：使用专用合成测试账号，从一份有回执的原始数据查关联记录，按记录 ID 查详情并回读来源；核对原始数据 ID、事件时间、账号和修订。不得为获取转写而启动处理、扩大授权或重传原件。
+[主程序应用回归](tests/e2e/apps.spec.ts)使用进程内合成目录和两份独立页面声明，覆盖添加、可用性、草稿、冲突、按需授权和移除。配合[宿主测试](tests/unit/app-host.test.ts)、[绑定测试](tests/unit/app-binding.test.ts)、[网络测试](tests/unit/apps-http.test.ts)、[草稿测试](tests/unit/app-drafts.test.ts)与[文本渲染测试](tests/unit/app-markdown.test.ts)。不得在产品代码内嵌测试应用、模拟凭据或回环服务。真实联调另行取得授权后，用专用合成账号核对目录与交付，验证手写、读回、另一端旧修订、拒绝额外授权及退出后隔离。区分原生确认替身与真实系统安全存储。
 
 阶段 6.5 不变更 SQLite 版本。内测不指定正式地址、不继承其他环境的凭据，不对任何 `normal` 实例开放自动清理。[环境回归](tests/unit/environment.test.ts)只使用合成的正式目标。[存储恢复](tests/unit/storage-recovery.test.ts)覆盖只读、拒读、并发审计和旧操作日志；[策略联测](tests/unit/transfer-policy.test.ts)使用 SQLite、合成回执和回收替身。不要用真实资料制造故障。发布前另验应用身份、隔离目录、签名和迁移回滚。
 

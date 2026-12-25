@@ -1,0 +1,329 @@
+import {
+  _electron as electron,
+  expect,
+  test,
+  type ElectronApplication,
+  type Page,
+} from '@playwright/test'
+
+// Only the main process of the isolated test entry has this driver. Nothing
+// here requires a network connection, a live installation or a real account.
+type Driver = { events: string[]; choices: number[]; fault: string }
+const report = '个人日报'
+const rehearsal = '排练曲单'
+const reportId = 'ear.daily_report.main'
+const day = '2026-12-21'
+
+async function events(app: ElectronApplication) {
+  return app.evaluate(
+    () => (globalThis as typeof globalThis & { appsProbe: Driver }).appsProbe.events,
+  )
+}
+
+async function arrange(
+  app: ElectronApplication,
+  choices: number[] = [],
+  fault: '' | 'revision' | 'policy' | 'extended' | 'disabled' = '',
+) {
+  await app.evaluate(
+    (_, options) => {
+      const probe = (globalThis as typeof globalThis & { appsProbe: Driver }).appsProbe
+      probe.choices = options.choices
+      probe.fault = options.fault
+      probe.events.length = 0
+    },
+    { choices, fault },
+  )
+}
+
+async function launch(run: (page: Page, app: ElectronApplication) => Promise<void>) {
+  const app = await electron.launch({
+    args: [
+      '--user-data-dir=' + test.info().outputPath('apps-profile'),
+      'tests/fixtures/desktop.mjs',
+    ],
+    env: { ...process.env, EAR_FAKE_STATE: 'apps' },
+  })
+  try {
+    const page = await app.firstWindow()
+    await page.getByLabel('用户名').fill('test_user')
+    await page.getByLabel('密码', { exact: true }).fill('synthetic-only')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    await expect(page.getByRole('button', { name: '添加应用', exact: true })).toBeVisible()
+    await run(page, app)
+  } finally {
+    await app.close()
+  }
+}
+
+function controls(page: Page) {
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const card = (name: string) => page.getByRole('article').filter({ hasText: name })
+  const manage = (name: string, action: string) =>
+    card(name).getByRole('button', { name: action, exact: true })
+  const intent = (slot: string) => page.locator(`[data-intent="${slot}"]`)
+  const rows = page.locator('article[data-row]')
+  const date = page.getByLabel('选择日期', { exact: true })
+  const add = async (name: string) => {
+    await manage(name, '添加').click()
+    await expect(manage(name, '打开')).toBeVisible()
+    await expect(button(name)).toBeEnabled()
+  }
+  const open = async (name: string) => {
+    await button(name).click()
+    await expect(date).toBeEnabled()
+    await date.fill(day)
+    await expect(page.locator('[data-intent]').first()).toBeVisible()
+  }
+  const save = async () => {
+    await intent('save').click()
+    await expect(intent('edit')).toBeEnabled()
+    await expect(page.locator('[data-app-notice="save"]')).toContainText('已保存')
+  }
+  const draftSaved = () => expect(page.locator('[data-local]')).toContainText('本机草稿已保存')
+  const keys = () => rows.evaluateAll((list) => list.map((node) => node.getAttribute('data-row')))
+  return { button, manage, open, add, save, intent, rows, draftSaved, keys }
+}
+
+async function snapshot(page: Page, name: string) {
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
+  ).toBe(true)
+  if (process.env.EAR_UI_PREVIEW === '1')
+    await page.screenshot({
+      path: `.cache/ui-check/apps-${name}.png`,
+      scale: 'css',
+      animations: 'disabled',
+    })
+}
+
+test('应用目录只显示应用；两份声明通过同一编辑器创建、重排、重读并按安装隔离草稿', async () => {
+  await launch(async (page, app) => {
+    const { button, manage, open, add, save, intent, rows, draftSaved, keys } = controls(page)
+    await page.emulateMedia({ colorScheme: 'light' })
+    await button('添加应用').click()
+    await expect(manage(report, '添加')).toBeVisible()
+    await expect(manage(rehearsal, '添加')).toBeVisible()
+    await expect(page.getByText('测试处理器')).toHaveCount(0)
+    await expect(button(report)).toHaveCount(0)
+    await snapshot(page, 'catalog')
+    await add(report)
+    await add(rehearsal)
+    const log = await events(app)
+    expect(log.filter((s) => s.startsWith('access:'))).toEqual([
+      `access:${reportId}:none`,
+      'access:demo.setlist.main:none',
+    ])
+    expect(log.some((s) => s.startsWith('confirm:'))).toBe(false)
+
+    for (const f of [
+      {
+        name: report,
+        edit: '编写',
+        save: '保存',
+        title: '标题',
+        body: '正文',
+        variant: 'desktop',
+        texts: ['演示准备', '完成客户端评审'],
+        note: '回顾 **界面交互** 与草稿恢复。',
+      },
+      {
+        name: rehearsal,
+        edit: '编排',
+        save: '保存曲单',
+        title: '曲名',
+        body: '排练提示',
+        variant: 'default',
+        texts: ['序章', '归途'],
+        note: '第二段保持 **平稳**，注意过渡。',
+      },
+    ]) {
+      await open(f.name)
+      expect(await events(app)).toContain(`page:${f.variant}`)
+      await expect(intent('generate')).toHaveCount(f.name === report ? 1 : 0)
+      await button(f.edit).click()
+      for (const [i, title] of f.texts.entries()) {
+        await button('添加条目').click()
+        await expect(button(f.save)).toBeDisabled()
+        await rows.nth(i).getByLabel(f.title, { exact: true }).fill(title)
+        await rows
+          .nth(i)
+          .getByLabel(f.body, { exact: true })
+          .fill(i === 0 ? f.note : '合成演示内容')
+      }
+      await draftSaved()
+      const original = await keys()
+      expect(new Set(original).size).toBe(2)
+      await save()
+      await expect(rows).toHaveCount(2)
+      expect(await keys()).toEqual(original)
+      if (f.name === report)
+        await expect(rows.first().locator('strong').filter({ hasText: '界面交互' })).toBeVisible()
+      else await expect(rows.first()).toContainText(f.note)
+      await button(f.edit).click()
+      await rows.last().getByRole('button', { name: '上移', exact: true }).press('Enter')
+      await draftSaved()
+      await save()
+      await button('资料').click()
+      await open(f.name)
+      await expect(rows).toHaveCount(2)
+      expect(await keys()).toEqual(original.reverse())
+      await expect(rows.first()).toContainText(f.texts[1]!)
+      await snapshot(page, f.variant)
+    }
+    await open(report)
+    await intent('edit').click()
+    await rows.first().getByLabel('正文', { exact: true }).fill('仅日报保留的合成草稿')
+    await draftSaved()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(800, 640))
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeLessThanOrEqual(800)
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await snapshot(page, 'narrow')
+    await open(rehearsal)
+    await expect(rows.first()).toContainText('归途')
+    await expect(page.locator('body')).not.toContainText('仅日报保留的合成草稿')
+    await open(report)
+    await expect(rows.first().getByLabel('正文', { exact: true })).toHaveValue(
+      '仅日报保留的合成草稿',
+    )
+    await expect(page.getByText(/已恢复本机草稿/)).toBeVisible()
+    expect((await events(app)).filter((s) => s.startsWith('save:'))).toHaveLength(4)
+    await arrange(app, [], 'revision')
+    await intent('save').click()
+    await expect(page.getByText(/版本冲突/).first()).toBeVisible()
+    await expect(intent('save')).toBeDisabled()
+    await expect(rows.first().getByLabel('正文', { exact: true })).toHaveValue(
+      '仅日报保留的合成草稿',
+    )
+    await page.getByText('查看服务器内容', { exact: true }).click()
+    await expect(page.getByText(/另一端的合成修订/).first()).toBeVisible()
+    expect(
+      (await events(app)).filter((s) => s.startsWith('save:') || s.startsWith('conflict:')),
+    ).toEqual([`save:${reportId}`, 'conflict:revision'])
+    await snapshot(page, 'conflict')
+  })
+})
+
+test('主动生成才询问全部记录；拒绝或授予均不代为重发，移除撤权而不删除文档', async () => {
+  await launch(async (page, app) => {
+    const { button, manage, open, add, save, intent, rows } = controls(page)
+    await button('添加应用').click()
+    await add(report)
+    await open(report)
+    await intent('edit').click()
+    await button('添加条目').click()
+    await rows.first().getByLabel('标题', { exact: true }).fill('无额外授权的手写日报')
+    await save()
+    for (const answer of [0, 1]) {
+      await arrange(app, [1, answer])
+      await intent('generate').click()
+      const expected = `confirm:records:${answer}`
+      await expect.poll(() => events(app)).toContain(expected)
+      if (answer) await expect.poll(() => events(app)).toContain(`access:${reportId}:records.read`)
+      const notice = answer ? 'app-granted' : 'app-permission'
+      await expect(page.locator(`[data-app-notice="${notice}"]`)).toBeVisible()
+      await expect(intent('generate')).toBeEnabled()
+      const log = await events(app)
+      const denied = log.indexOf('denied:403')
+      expect(denied).toBeGreaterThan(log.indexOf(`generate:${reportId}`))
+      expect(log.indexOf(expected, denied + 1)).toBeGreaterThan(denied)
+      expect(
+        log
+          .slice(denied + 1, log.indexOf(expected, denied + 1))
+          .some((s) => s === 'catalog' || s === `entry:${reportId}`),
+      ).toBe(true)
+      expect(log.filter((s) => s.startsWith('generate:'))).toHaveLength(1)
+      expect(log.filter((s) => s.startsWith('access:'))).toHaveLength(answer)
+      await expect(rows.first()).toContainText('无额外授权的手写日报')
+    }
+    await arrange(app, [1])
+    await intent('generate').click()
+    await expect.poll(() => events(app)).toContain('accepted:202')
+    await expect(page.locator('[data-app-notice="generate"]')).toBeVisible()
+    const after = await events(app)
+    expect(after.slice(after.indexOf('accepted:202') + 1)).toContain(`load:${reportId}`)
+    expect(after.filter((s) => s.startsWith('generate:'))).toHaveLength(1)
+    await expect(rows.first()).toContainText('无额外授权的手写日报')
+    await button('添加应用').click()
+    await expect(manage(report, '撤回授权')).toBeVisible()
+    await snapshot(page, 'granted')
+    await arrange(app, [0, 1])
+    await manage(report, '移除').click()
+    await expect.poll(() => events(app)).toContainEqual(expect.stringMatching(/^confirm:.*:0$/))
+    await expect(button(report)).toBeVisible()
+    expect((await events(app)).some((s) => s.startsWith('access:'))).toBe(false)
+    await manage(report, '移除').click()
+    await expect(button(report)).toHaveCount(0)
+    expect(await events(app)).toContain(`access:${reportId}:removed`)
+    await add(report)
+    await open(report)
+    await expect(rows.first()).toContainText('无额外授权的手写日报')
+    expect(
+      (await events(app)).filter((s) => s.startsWith('access:') || s.startsWith('delete:')),
+    ).toEqual([`access:${reportId}:removed`, `access:${reportId}:none`])
+  })
+})
+
+test('应用已提交但网关返回 policy-conflict：保留快照并重读，不自动重试或重新授权', async () => {
+  await launch(async (page, app) => {
+    const { button, add, open, intent, rows, draftSaved } = controls(page)
+    await button('添加应用').click()
+    await add(report)
+    await open(report)
+    await intent('edit').click()
+    await button('添加条目').click()
+    await rows.first().getByLabel('标题', { exact: true }).fill('待核对的手写输入')
+    await draftSaved()
+    await arrange(app, [], 'policy')
+    await intent('save').click()
+    await expect(page.getByText(/结果待核对|结果未知|结果未确认/).first()).toBeVisible()
+    await expect(rows.first().getByLabel('标题', { exact: true })).toHaveValue('待核对的手写输入')
+    await expect
+      .poll(async () => {
+        const log = await events(app)
+        const conflict = log.indexOf('conflict:policy')
+        return conflict >= 0 && log.slice(conflict + 1).includes(`load:${reportId}`)
+      })
+      .toBe(true)
+    expect((await events(app)).filter((s) => /^(save|access|confirm):/.test(s))).toEqual([
+      `save:${reportId}`,
+    ])
+  })
+})
+
+test('交付出现扩展字段只读，不覆盖草稿；服务端停用后关闭页面', async () => {
+  await launch(async (page, app) => {
+    const { button, add, open, intent, rows, draftSaved, save } = controls(page)
+    await button('添加应用').click()
+    await add(report)
+    await open(report)
+    await intent('edit').click()
+    await button('添加条目').click()
+    const title = rows.first().getByLabel('标题', { exact: true })
+    await title.fill('服务器上的合成原文')
+    await save()
+    await intent('edit').click()
+    await title.fill('本机的合成编辑')
+    await draftSaved()
+    await arrange(app, [], 'extended')
+    await button('刷新').click()
+    await expect(page.getByText(/仅供阅读/)).toBeVisible()
+    await expect(rows.first()).toContainText('服务器上的合成原文')
+    await expect(page.locator('[data-intent]')).toHaveCount(0)
+    await expect(page.getByText('合成扩展字段')).toHaveCount(0)
+    expect(
+      (await events(app)).filter((entry) => /^(save|access|generate|delete):/.test(entry)),
+    ).toEqual([])
+    await arrange(app)
+    await button('刷新').click()
+    await expect(title).toHaveValue('本机的合成编辑')
+    await arrange(app, [], 'disabled')
+    await button('刷新').click()
+    await expect(button(report)).toHaveCount(0)
+    await expect(rows).toHaveCount(0)
+    await expect(page.getByText(/应用或访问资格已变化/)).toBeVisible()
+    expect(
+      (await events(app)).filter((entry) => /^(save|access|generate|delete):/.test(entry)),
+    ).toEqual([])
+  })
+})

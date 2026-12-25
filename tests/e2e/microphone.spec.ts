@@ -15,6 +15,7 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
     await page.getByLabel('用户名').fill('test_user')
     await page.getByLabel('密码').fill('synthetic-only')
     await button('登录').click()
+    await button('采集').click()
     await button('采集设置').click()
     await page.getByLabel('启用麦克风').uncheck()
     await page.getByLabel('自动封段').selectOption('5')
@@ -69,11 +70,13 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
     await page.getByLabel('筛选来源').selectOption('microphone')
     await button('上传').first().click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
-    await expect(button('重传验证')).toHaveCount(1)
+    await page.getByText(/查看回执/).click()
+    await expect(button('重传验证')).toBeVisible()
     // Keep the window open only on the second close, after native drain has
     // finished. This tests the real close event without shutting down Playwright.
     await button('本机资料').click()
-    await button('麦克风').click()
+    await button('录音').click()
+    await expect(page.getByLabel('保存到', { exact: true })).toHaveValue('local')
     await button('开始录音').click()
     await expect(page.getByRole('timer')).not.toHaveText('00:00:00', { timeout: 8500 })
     await app.evaluate(({ BrowserWindow }) => {

@@ -6,15 +6,18 @@ import { CaptureError } from '../../modules/capture'
 import { SessionError } from '../../modules/identity'
 import { TransferError, QueueError } from '../../modules/transfer'
 import { LibraryError } from '../../modules/raw-data'
-import { RecordReadError } from '../../modules/records'
+import { AppError } from '../../modules/apps'
+import { AppDraftError } from '../../infrastructure/app-drafts'
 
 export function failure(code: ErrorCode, error: string): Failure {
   return { ok: false, code, error }
 }
 
 export function publicFailure(error: unknown): Failure {
+  if (error instanceof AppError) return failure(error.code, error.message)
+  if (error instanceof AppDraftError)
+    return failure('secure-storage', '无法安全读写本机草稿，请检查系统安全存储。')
   if (error instanceof LibraryError) return failure('invalid-input', error.message)
-  if (error instanceof RecordReadError) return failure(error.code, error.message)
   if (error instanceof InstanceMismatch) return failure('instance-mismatch', error.message)
   if (error instanceof ApiError || error instanceof CopyError)
     return failure(error.code, error.message)

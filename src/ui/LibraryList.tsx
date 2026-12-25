@@ -78,15 +78,10 @@ function Rename({
   )
 }
 
-type LibraryProps = {
-  session: Session
-  library: Library
-  onClaim: () => void
-  related: (id: string, name: string) => void
-}
+type LibraryProps = { session: Session; library: Library; onClaim: () => void }
 const records = (s: Snapshot, library: Library) => (library === 'local' ? s.localItems : s.items)
 
-function Row({ session, library, item, onClaim, related }: LibraryProps & { item: Item }) {
+function Row({ session, library, item, onClaim }: LibraryProps & { item: Item }) {
   const { run, busy, pending, snapshot, sync, feedback } = session
   const { metadata: m, receipt: r, displayName, pendingUpload } = item
   const local = library === 'local'
@@ -186,18 +181,10 @@ function Row({ session, library, item, onClaim, related }: LibraryProps & { item
             </span>
           </small>
         </div>
-        {snapshot.user && (
-          <button className={r ? 'quiet' : ''} disabled={busy || snapshot.offline} onClick={submit}>
-            <Icon name={r ? 'refresh' : 'upload'} size={15} />
-            {active
-              ? '上传中…'
-              : local
-                ? '转入并上传'
-                : pendingUpload
-                  ? '重试上传'
-                  : r
-                    ? '重传验证'
-                    : '上传'}
+        {snapshot.user && !r && (
+          <button className="quiet" disabled={busy || snapshot.offline} onClick={submit}>
+            <Icon name="upload" size={15} />
+            {active ? '上传中…' : local ? '转入并上传' : pendingUpload ? '重试上传' : '上传'}
           </button>
         )}
       </div>
@@ -213,6 +200,10 @@ function Row({ session, library, item, onClaim, related }: LibraryProps & { item
             <br />
             上传时间：{r.uploaded_at}
           </code>
+          <button className="link" disabled={busy || snapshot.offline} onClick={submit}>
+            <Icon name="refresh" size={14} />
+            重传验证
+          </button>
         </details>
       ) : (
         <small className={pendingUpload ? 'awaiting' : ''}>{status}</small>
@@ -228,18 +219,6 @@ function Row({ session, library, item, onClaim, related }: LibraryProps & { item
         </button>
         <button className="link" disabled={busy || editing} onClick={() => setEditing(true)}>
           改名
-        </button>
-        {!local && r && (
-          <button
-            className="link"
-            disabled={busy || snapshot.offline || editing}
-            onClick={() => related(m.id, displayName || m.file_name)}
-          >
-            关联记录
-          </button>
-        )}
-        <button className="link danger" disabled={busy || editing} onClick={remove}>
-          删除本地副本
         </button>
       </div>
       {editing && (
@@ -263,6 +242,9 @@ function Row({ session, library, item, onClaim, related }: LibraryProps & { item
       {details && (
         <>
           <Details metadata={m} />
+          <button className="link danger" disabled={busy || editing} onClick={remove}>
+            删除本地副本
+          </button>
           {item.capture && (
             <div className="task-info">
               <small>
@@ -313,7 +295,7 @@ export function LibraryList(props: LibraryProps) {
     <section>
       <div className="row library-heading">
         <h2>
-          {local ? '未归属资料' : '本地副本'}{' '}
+          {local ? '仅此电脑' : '我的文件'}{' '}
           <span className="count">
             {visible.length === items.length ? items.length : `${visible.length}/${items.length}`}
           </span>
@@ -323,35 +305,37 @@ export function LibraryList(props: LibraryProps) {
           {pending === 'audit' ? '正在检查…' : '检查副本'}
         </button>
       </div>
-      <div className="filters">
-        <div className="search">
-          <Icon name="search" size={16} />
-          <input
-            aria-label="搜索资料"
-            type="search"
-            value={query}
-            placeholder="搜索名称、说明或 ID"
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-        <select aria-label="筛选来源" value={source} onChange={(e) => setSource(e.target.value)}>
-          <option value="all">全部来源</option>
-          <option value="voice_recorder">录音笔</option>
-          <option value="microphone">麦克风</option>
-          <option value="unknown">未知来源</option>
-        </select>
-        {!local && (
-          <select aria-label="筛选状态" value={state} onChange={(e) => setState(e.target.value)}>
-            <option value="all">全部状态</option>
-            <option value="pending">待上传</option>
-            <option value="uploaded">已上传</option>
+      {items.length > 0 && (
+        <div className="filters">
+          <div className="search">
+            <Icon name="search" size={16} />
+            <input
+              aria-label="搜索资料"
+              type="search"
+              value={query}
+              placeholder="搜索名称、说明或 ID"
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <select aria-label="筛选来源" value={source} onChange={(e) => setSource(e.target.value)}>
+            <option value="all">全部来源</option>
+            <option value="voice_recorder">录音笔</option>
+            <option value="microphone">麦克风</option>
+            <option value="unknown">未知来源</option>
           </select>
-        )}
-      </div>
+          {!local && (
+            <select aria-label="筛选状态" value={state} onChange={(e) => setState(e.target.value)}>
+              <option value="all">全部状态</option>
+              <option value="pending">待上传</option>
+              <option value="uploaded">已上传</option>
+            </select>
+          )}
+        </div>
+      )}
       {visible.length === 0 ? (
         <Empty
-          title={items.length ? '没有匹配的资料' : '暂无录音'}
-          hint={items.length ? '请调整搜索或筛选条件' : '从采集中心导入文件或开始录音'}
+          title={items.length ? '没有匹配的资料' : '还没有音频'}
+          hint={items.length ? '请调整搜索或筛选条件' : '点上方「录音」或「导入 M4A」开始采集'}
         />
       ) : (
         visible.map((item) => <Row key={item.metadata.id} {...props} item={item} />)

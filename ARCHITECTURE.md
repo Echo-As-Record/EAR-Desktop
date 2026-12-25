@@ -16,7 +16,7 @@
 
 `Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 交付原件；`Raw Data` 按空间保存 14 字段。`Transfer` 在发送前校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。仅 `201` 或 `200` 且 ID、大小、摘要一致才持久保存回执。`409` 不覆盖。传输进度与控制允许在发送期间通过受限 IPC 读取和操作。
 
-后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer,records}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
+后续按需创建目录，不建空占位包。`src/contracts` 放公开数据类型；`src/modules/{identity,raw-data,capture,transfer,apps}` 放业务用例；`src/collectors` 放平台内置采集器，操作界面归 `src/ui`；`src/infrastructure` 实现能力接口。`src/shell/main` 组装实现，`src/shell/preload` 和 `src/shell/ipc` 负责受限入口。
 
 [依赖检查](scripts/boundaries.mjs)约束模块公开入口、第三方依赖、生成 DTO 与直接网络调用。生成类型仅允许 HTTP 适配器引用；界面和存储使用显式领域字段。读取原件时解码既有 14 字段，忽略未知扩展，重复提交不按 JSON 键顺序判断。静态检查不替代运行时隔离或权限审核。
 
@@ -34,21 +34,20 @@
 | Capture 采集管理 | 内置采集器、权限、配置、运行任务 | 任务开始时固定空间，接收采集结果并交给 Raw Data。采集器无权读取令牌、写业务表或直接上传。 |
 | Raw Data 原始数据 | 不可变的 14 个字段、原件、本地副本索引及展示名 | 按空间保存、查询、校验和读取。区分首次创建与保留身份的接收。数据本身没有全局“已上传”标志。 |
 | Transfer 传输管理 | 上传授权、目标、队列、进度、重试和回执 | 按任务读取指定副本，通过 Identity 核对目标，负责上传与下载。设备签收不等于服务端持久化。 |
-| Records 记录查询 | 单次范围读取的分页状态，当前窗口的结果及详情 | 只读获取账号记录，不创建、修改或删除记录；不以来源 ID 代替原件读取授权。 |
+| Apps 声明式宿主 | 当前账号、安装、交付和短期页面票据、文档基线 | 经身份模块调用已登记服务，向渲染器返回白名单投影，不提供任意请求或文件接口。 |
 
 Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意图。业务模块通过公开能力接口协作，文件系统、SQLite、HTTP、系统凭据和原生采集由适配器实现。Capture 和 Transfer 都可使用 Raw Data，但 Raw Data 不调用 Transfer，保存成功本身不触发上传授权。
 
-### 在线记录读取
-
-- [记录用例](src/modules/records/index.ts)只接受一对 UTC 时间边界 `[start,end)` 或一个来源原始数据 ID，互斥。使用 `Identity.authorized` 复核当前登录，读每页前后再检查会话代次和取消状态。渲染进程不能指定账号、令牌、服务器或游标；`cancelRecords` 只中断本次列表查询，不影响采集与传输。
-- [HTTP 适配器](src/infrastructure/http/records.ts)核对账号、ID、时间重叠、正文与结构化内容，按事件起点倒序每页 20 条。最多读 100 页，汇总正文最多 4,194,304 个 UTF-16 码元。列表只交付摘要字段，详情另发 GET。结构化对象序列化后按文本展示，不渲染任意 HTML。
-- 服务端分页不是快照。相同 ID 的相同摘要去重；若修订或摘要不一致、游标循环、超限或中断，拒绝整次更新，不用 `updated_after` 判断删除。[记录页](src/ui/RecordCenter.tsx)不持久化记录，切换账号、注销、失效或离线时不展示旧记录；来源通过现有的原始数据详情入口重新授权读取。
-
-### 后续应用边界（正式客户端未接入）
+### 声明式应用宿主
 
 按 [D002](DECISIONS.md#d002)，外部文件及采集信息先作为原始数据；Core 生成基础记录，处理器经任务生成其他记录。跨多份原始数据的活动由相应应用管理。Desktop 不把上传回执、处理状态、记录和活动合为一种状态。
 
-按 [D010](DECISIONS.md#d010)，未来由宿主校验声明、渲染内置组件，并经统一 EAR API 代理获授权的命名动作，不向应用提供登录令牌或通用系统调用。现有上传队列只管理原件投递，不承担应用数据同步；未在某页查到记录不构成删除依据。
+按 [D010](DECISIONS.md#d010)，主程序只接收数据和静态页面描述。`appsList` / `appOpen` / `appChange` / `appCall` / `appDraft` / `appClose` 是应用专属桥接；本机草稿和关闭可在请求期间操作，应用调用独立串行，切换视图后旧票据失效。上传队列不承担应用写入。
+
+- [HTTP 适配器](src/infrastructure/http/apps.ts)按实际目录发现应用，区分安装、交付、策略和文档修订。优先 `desktop`，仅在没有桌面描述时选 `default`。宿主校验[页面描述](src/modules/apps/descriptor.ts)、[槽位和收发内容](src/modules/apps/binding.ts)；不加载远程脚本、HTML、深链或图片。Markdown 经白名单映射到本机组件。额外条目字段只读，必要字段损坏则拒绝。
+- [应用会话](src/modules/apps/index.ts)校验已登录用户、当前安装和交付。添加从空授权开始；仅明确写操作返回匹配的 `403 permission-denied` 和 `permission_request` 时，重读目录、比对方法需求和缺失范围，原生确认后合并授权，不重放原操作。移除和撤权由用户再次确认，不删除应用私有文档。
+- [编辑器](src/ui/apps/useAppDocument.ts)按日期维护草稿、基线和待确认写入。提交前先持久化快照。`revision-conflict` 保留草稿，`POST /app-calls` 的 `policy-conflict` 表示结果未知，重读后由用户核对，不能换号重发。`PUT …/access` 冲突重新读取策略，不静默覆盖。`202` 仅是受理，前台轮询，连续失败暂停。
+- [应用草稿](src/infrastructure/app-drafts/index.ts)位于配置目录的 `app-drafts-v1`，和原件数据库分开。系统安全存储保护随机密钥，密文绑定来源、实例、账号、安装、交付、页面和日期；不支持明文降级。注销或移除不自动删除本地加密稿，必须原身份与交付重新取得访问资格才可恢复。旧交付草稿导出、永久撤权后的清理规则尚待确认。
 
 [独立实验模块](experiments/preview-02/README.md)只验证 `dated_list`。它不在 `src` 下，不复用正式登录、资料库、IPC 或传输队列。模拟 HTTP、临时草稿和测试控制不构成正式安全能力；正式网络层仍只接受既有 HTTPS 目标。
 

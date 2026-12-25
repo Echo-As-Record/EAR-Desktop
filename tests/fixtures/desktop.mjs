@@ -7,11 +7,10 @@ import { URL } from 'node:url'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { TEST_INSTANCE, TEST_ORIGIN } from '../../dist/contracts/desktop.js'
-import { createRecordFixture } from './records.mjs'
+import { createAppsFixture } from './apps.mjs'
 const { Response } = globalThis
 const user = { id: 1, username: 'test_user', display_name: 'Test', is_admin: false }
 const token = 'synthetic-session'
-const records = process.env.EAR_FAKE_STATE === 'records' ? createRecordFixture(user.id) : null
 // Hosted CI uses Electron's OS-backed implementation with synthetic credentials.
 // On developer machines never prompt for access to the personal login keychain.
 if (process.env.GITHUB_ACTIONS !== 'true')
@@ -26,6 +25,7 @@ let stored
 let remote
 let bytes
 const transferTest = process.env.EAR_FAKE_STATE === 'transfer'
+const apps = process.env.EAR_FAKE_STATE === 'apps' ? createAppsFixture() : null
 dialog.showSaveDialog = async () => ({
   canceled: false,
   filePath: path.join(app.getPath('userData'), 'verified.m4a'),
@@ -37,7 +37,9 @@ const choices =
     : process.env.EAR_FAKE_STATE === 'mic'
       ? [0, 1, 1, 1]
       : []
-dialog.showMessageBox = async () => ({ response: transferTest ? 1 : (choices.shift() ?? 0) })
+dialog.showMessageBox = async (...args) => ({
+  response: apps ? apps.confirm(args.at(-1)) : transferTest ? 1 : (choices.shift() ?? 0),
+})
 shell.trashItem = async (file) => {
   const profile = app.getPath('userData')
   if (!file.startsWith(profile + path.sep)) throw new Error('outside test profile')
@@ -96,13 +98,8 @@ globalThis.fetch = async (url, init) => {
     return Response.json(user)
   }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
-  if (records) return records(new URL(url), init.method, init.signal)
-  if (transferTest && init.method === 'GET' && stored && url.startsWith(prefix + '/records?')) {
-    const params = new URL(url).searchParams
-    if (params.get('raw_data_id') !== stored.id || params.has('start') || params.has('end'))
-      throw new Error('Expected uploaded source only')
-    return Response.json({ items: [], next_cursor: null })
-  }
+  if (apps) return apps.respond(url.slice(prefix.length), init)
+  if (url === prefix + '/modules' && init.method === 'GET') return Response.json({ modules: [] })
   if (url.startsWith(prefix + '/raw-data?'))
     return Response.json({ items: remote ? [remote] : [], next_cursor: null })
   if (remote && url === `${prefix}/raw-data/${remote.id}`) return Response.json(remote)

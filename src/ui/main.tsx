@@ -49,8 +49,8 @@ function SignedOut({
       <section className="art">
         <Brand />
         <div className="intro">
-          <h1>音频工作台</h1>
-          <p>录制、导入和管理你的音频原件</p>
+          <h1>你的工作台</h1>
+          <p>采集音频、管理资料，使用你的应用</p>
           <div className="graphic">
             <Wave />
           </div>

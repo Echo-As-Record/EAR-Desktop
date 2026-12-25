@@ -1,0 +1,52 @@
+.app-markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+  user-select: text;
+}
+.app-markdown :is(p, ul, ol, pre, blockquote, hr, h1, h2, h3, h4, h5, h6) {
+  margin: 0.6em 0;
+}
+.app-markdown :is(ul, ol) {
+  padding-inline-start: 1.65em;
+}
+.app-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 1em;
+  line-height: 1.45;
+}
+.app-markdown h1 {
+  font-size: 1.3em;
+}
+.app-markdown h2 {
+  font-size: 1.15em;
+}
+.app-markdown p {
+  color: inherit;
+  font-size: inherit;
+  white-space: pre-wrap;
+}
+.app-markdown blockquote {
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 1em;
+  color: var(--muted);
+}
+.app-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+}
+.app-markdown :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.95em;
+}
+.app-markdown pre {
+  padding: 10px;
+  background: var(--rail);
+  border-radius: 8px;
+}
+.app-markdown > :first-child {
+  margin-top: 0;
+}
+.app-markdown > :last-child {
+  margin-bottom: 0;
+}
