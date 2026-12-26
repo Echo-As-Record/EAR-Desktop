@@ -36,7 +36,7 @@ export function libraryActions(
       const owner = libraryScope(library, account)
       const id = requireId(input)
       const item = findItem(store, owner, id)
-      const location = owner === 'local' ? '本机未归属空间' : `${origin()} · ${user()?.username}`
+      const location = owner === 'local' ? '仅本机' : `${origin()} · ${user()?.username}`
       const { response } = await dialog.showMessageBox(window, {
         type: 'warning',
         buttons: ['取消', '移到回收站'],
@@ -50,10 +50,10 @@ export function libraryActions(
           `原始文件：${item.metadata.file_name}`,
           `原始数据 ID：${id}`,
           item.receipt
-            ? '已有历史回执，但服务器副本可能不再存在。'
-            : '尚无上传回执，这可能是唯一副本。',
+            ? '文件曾经上传过，但服务器上可能已没有这份文件。'
+            : '尚未确认上传成功，这可能是唯一一份文件。',
           item.pendingUpload ? '此操作还会取消待上传任务。' : '',
-          '仅移除 Desktop 管理的本地副本，不触碰外部源文件和服务器。清空回收站后可能无法恢复。',
+          '只删除 EAR 中的本地副本，不影响原文件或服务器。清空回收站后可能无法恢复。',
         ]
           .filter(Boolean)
           .join('\n'),
@@ -67,11 +67,11 @@ export function libraryActions(
       const item = findItem(store, 'local', id)
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
-        buttons: ['取消', '转入并上传'],
+        buttons: ['取消', '移入账号并上传'],
         cancelId: 0,
         defaultId: 0,
         noLink: true,
-        message: '将本机资料转入当前账号并上传？',
+        message: `移入「${user()?.username}」并上传？`,
         detail: [
           item.displayName ?? item.metadata.file_name,
           `原始文件：${item.metadata.file_name}`,
@@ -79,7 +79,7 @@ export function libraryActions(
           `服务器：${origin()}`,
           `实例：${owner.instanceId}`,
           `账号：${user()?.username}（${owner.userId}）`,
-          '确认后将从未归属空间移出，并发送原件和采集信息。即使上传失败，副本也只留在目标账号下，可手动重试。',
+          '文件会从「仅本机」移到「账号文件」，并上传原文件和录音信息。若上传失败，请在该账号下重试。',
         ].join('\n'),
       })
       if (response !== 1) return false

@@ -110,7 +110,7 @@ Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意�
 
 ## 上传策略
 
-工作台的[统一设置](src/ui/SettingsDialog.tsx)只保留当前分组的编辑草稿。采集设置复用主进程的 `configureCollectors`；本地保存、接收方和传输中心共用工作台的 `useTransfers` 状态及 `setPolicy`。全局暂停独立于来源授权；访客无法读写账号策略。设置不增加新 IPC、凭据或数据库表。
+工作台的[统一设置](src/ui/SettingsDialog.tsx)只保留当前分组的编辑草稿。「录音与导入」复用主进程的 `configureCollectors`；「文件保留时间」「自动上传」和「上传管理」共用工作台的 `useTransfers` 状态及 `setPolicy`。资料库从同一份账号传输状态显示排队、暂停或重试，不根据本机保存推断上传成功。全局暂停独立于来源授权；访客无法读写账号策略。设置不增加新 IPC、凭据或数据库表。
 
 依据 [D007](DECISIONS.md#d007)，框架分开判断“是否有权创建任务”和“当前能否发送”。采集器只交付采集结果，不直接触发网络请求。
 

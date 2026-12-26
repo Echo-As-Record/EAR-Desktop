@@ -52,7 +52,7 @@
   text-decoration: none;
 }
 .ae-app-actions > button {
-  width: 32px;
+  min-width: 32px;
   height: 32px;
 }
 .ae-app-actions > .ae-more {

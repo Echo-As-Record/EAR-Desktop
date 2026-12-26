@@ -27,10 +27,9 @@ export function ImportEditor({
     const local = Number.isFinite(time.valueOf())
       ? new Date(time.valueOf() - time.getTimezoneOffset() * 60000).toISOString().slice(0, 23)
       : ''
-    if (!local.startsWith(input) || !local)
-      return setValidation('该本地时间不存在，请核对录音开始时间。')
+    if (!local.startsWith(input) || !local) return setValidation('请选择有效的录音开始时间。')
     const note = String(fields.get('note'))
-    if (Array.from(note).length > 4096) return setValidation('采集说明不得超过 4096 个字符。')
+    if (Array.from(note).length > 4096) return setValidation('备注最多 4096 个字。')
     setValidation('')
     save(time.toISOString(), fields.get('source') === 'voice_recorder', note)
   }
@@ -70,24 +69,22 @@ export function ImportEditor({
           </select>
         </div>
       </div>
-      <small id="capture-timezone">
-        请按本机时区{timezone && `（${timezone}）`}填写录音开始时间。
-      </small>
-      <label htmlFor="note">采集说明</label>
+      <small id="capture-timezone">本机时间{timezone && ` · ${timezone}`}</small>
+      <label htmlFor="note">录音备注（选填，导入后不可修改）</label>
       <textarea
         id="note"
         name="note"
-        placeholder="选填，例如录音场景或用途。保存后不可修改。"
+        placeholder="例如：周末排练，第一遍合奏"
         rows={2}
         disabled={busy}
       />
       {validation && <div role="alert">{validation}</div>}
       <div className="capture-commit">
-        <small>保留源文件，创建本地副本。</small>
+        <small>原文件不变</small>
         <button type="button" className="quiet" onClick={cancel} disabled={busy}>
           取消
         </button>
-        <button disabled={busy}>保存到本地</button>
+        <button disabled={busy}>{busy ? '正在导入…' : '确认导入'}</button>
       </div>
     </form>
   )

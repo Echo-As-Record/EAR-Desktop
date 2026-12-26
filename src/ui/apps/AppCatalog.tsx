@@ -5,11 +5,11 @@ import type { Session } from '../useSession'
 import { Empty, Icon } from '../Icon'
 
 const labels: Record<AppPermission, string> = {
-  'records.read': '全部记录（含未来类型）',
-  'raw_data.read_metadata': '原始数据列表及信息',
-  'raw_data.read_content': '已知原始文件内容',
-  'model.invoke': '模型调用',
-  'data.egress': '指定范围外发',
+  'records.read': '读取全部记录（含未来新增类型）',
+  'raw_data.read_metadata': '查看文件列表和信息',
+  'raw_data.read_content': '读取原文件内容',
+  'model.invoke': '调用模型',
+  'data.egress': '向指定目标发送数据',
   'background.run': '后台运行',
 }
 
@@ -78,8 +78,8 @@ export function useCatalog(session: Session) {
       if (generation !== seq.current) return
       setItems(list.status === 'fulfilled' ? list.value : [])
       setGrants(personal.status === 'fulfilled' ? personal.value : [])
-      if (list.status === 'rejected') setIssue('未能读取在线应用。已保留本机草稿，请稍后刷新。')
-      else if (personal.status === 'rejected') setIssue('个人授权列表未能加载，暂时不能移除应用。')
+      if (list.status === 'rejected') setIssue('应用加载失败，请刷新。草稿仍在本机。')
+      else if (personal.status === 'rejected') setIssue('权限加载失败，刷新后再试移除应用。')
     } catch (error) {
       if (generation === seq.current) {
         setIssue((error as { error?: string }).error ?? '暂时无法获取应用，请重试。')
@@ -123,10 +123,7 @@ export function useCatalog(session: Session) {
       () => window.ear.appChange(app.id, app.app_revision, app.policy_revision, action),
       (next) => {
         setItems((list) => list.map((item) => (item.id === next.id ? next : item)))
-        current.current.feedback(
-          '',
-          action === 'add' ? `已添加「${app.name}」，可从侧栏打开。` : '已撤回授权。',
-        )
+        current.current.feedback('', action === 'add' ? `已添加「${app.name}」` : '已撤回授权')
       },
     )
     if (epoch === lifetime.current) await refresh()
@@ -139,7 +136,8 @@ function Permissions({ grant }: { grant: AppGrant }) {
     <div className="app-grants">
       {grant.granted_permissions.length ? (
         <>
-          <b>已允许</b> {grant.granted_permissions.map((k) => labels[k]).join('、')}
+          <b>已允许：</b>
+          {grant.granted_permissions.map((k) => labels[k]).join('、')}
           {grant.granted_scopes.map((s) => (
             <small key={s.id}>
               {s.target} · {s.purpose} · {s.categories.join('、')}
@@ -196,7 +194,7 @@ export function AppCatalog({
                 <AppMark app={app} />
                 <div className="catalog-title">
                   <h2>{app.name}</h2>
-                  <small>{app.description || `版本 ${app.version}`}</small>
+                  {app.description && <small>{app.description}</small>}
                 </div>
                 {enabled ? (
                   <button className="quiet" disabled={disabled} onClick={() => open(app)}>
@@ -209,26 +207,25 @@ export function AppCatalog({
                     onClick={() => void change(app, 'add')}
                   >
                     <Icon name="plus" size={15} />
-                    添加
+                    添加到侧栏
                   </button>
                 )}
                 <button
                   className="plain inspect"
-                  aria-label="应用详情"
-                  title="详情与权限"
+                  title={details ? '收起详情' : '查看详情与权限'}
                   aria-expanded={details}
                   onClick={() => setExpanded(details ? null : app.id)}
                 >
-                  <Icon name="more" size={18} />
+                  {details ? '收起' : '详情与权限'} <Icon name="down" size={13} />
                 </button>
               </div>
               {details && (
                 <div className="catalog-details">
-                  <small>
-                    <code>{app.id}</code> · 版本 {app.version}
-                  </small>
                   <Permissions grant={app} />
-                  {enabled ? (
+                  <small>
+                    版本 {app.version} · <code>{app.id}</code>
+                  </small>
+                  {enabled && (
                     <div className="actions">
                       {!!app.granted_permissions.length && (
                         <button
@@ -244,11 +241,9 @@ export function AppCatalog({
                         disabled={disabled || !grant}
                         onClick={() => grant && void remove(grant)}
                       >
-                        移除
+                        移除应用
                       </button>
                     </div>
-                  ) : (
-                    <small>添加不会授予额外权限。需要使用其他数据时，会单独向你确认。</small>
                   )}
                 </div>
               )}
@@ -276,7 +271,7 @@ export function AppCatalog({
         <Empty
           icon="apps"
           title={pending ? '正在查找应用…' : term ? '没有匹配的应用' : '这台服务器还没有可用应用'}
-          hint={pending ? '' : term ? '试试应用名称或关键词' : '服务器提供应用后，可在这里添加。'}
+          hint={term && !pending ? '换个关键词试试' : ''}
         />
       ) : null}
       {group(true)}
@@ -284,9 +279,9 @@ export function AppCatalog({
       {!!retained.length && (
         <section className="catalog-group">
           <h3>
-            已保留的授权<span>{retained.length}</span>
+            未启用的应用授权<span>{retained.length}</span>
           </h3>
-          <p>应用未启用或暂时不在线。撤销授权不会删除文档和草稿。</p>
+          <p>应用离线时也能撤销授权，文档和草稿会保留。</p>
           {retained.map((grant) => (
             <article key={grant.id} className="catalog-line">
               <div className="catalog-title">
@@ -303,12 +298,6 @@ export function AppCatalog({
             </article>
           ))}
         </section>
-      )}
-      {!!visible.length && (
-        <p className="catalog-note">
-          <Icon name="check" size={15} />
-          添加到侧栏即可使用。需要额外权限时，应用会单独询问。
-        </p>
       )}
     </div>
   )

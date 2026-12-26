@@ -5,9 +5,9 @@ import { Icon } from './Icon'
 
 export function environmentLabel(snapshot: Snapshot) {
   return snapshot.environment === 'staging'
-    ? '联调实例'
+    ? '测试服务器'
     : snapshot.environment === 'production'
-      ? '正式实例'
+      ? '正式服务器'
       : '用途未核实'
 }
 
@@ -63,7 +63,7 @@ export function ServerForm({ session, back }: { session: Session; back: () => vo
   return (
     <>
       <h2>更换服务器</h2>
-      <p>仅连接可信的 HTTPS 服务。检查时不发送账号或密码。</p>
+      <p>检查地址时不会发送账号或密码。</p>
       <Message session={session} />
       <form onSubmit={discover}>
         <label htmlFor="origin">服务器地址</label>
@@ -105,7 +105,7 @@ export function ServerForm({ session, back }: { session: Session; back: () => vo
               {candidate.info.mode}
             </dd>
           </dl>
-          <p>请与管理员核对以上信息。切换后需重新登录，不迁移原账号的本地副本。</p>
+          <p>请先核对服务器。切换后需重新登录，原账号的文件不会转移。</p>
           <button
             className="wide"
             disabled={busy}
@@ -179,7 +179,7 @@ export function Connection({ session }: { session: Session }) {
       {snapshot.pendingRecheck && !registering && (
         <div className="actions">
           <button disabled={busy} onClick={() => session.refresh()}>
-            重新验证已保存的登录
+            重新验证登录
           </button>
           <button
             disabled={busy}
@@ -195,7 +195,7 @@ export function Connection({ session }: { session: Session }) {
         <input
           id="username"
           name="username"
-          placeholder={registering ? '3–32 位字母、数字、短横线或下划线' : '测试账号用户名'}
+          placeholder={registering ? '3–32 位字母、数字、短横线或下划线' : '输入测试账号'}
           required
           autoComplete="off"
           disabled={busy}
@@ -237,7 +237,7 @@ export function Connection({ session }: { session: Session }) {
         ) : (
           <label className="remember">
             <input type="checkbox" name="remember" disabled={busy} />
-            记住登录
+            记住登录 <small>仅限私人电脑</small>
           </label>
         )}
         <button className="wide" disabled={busy || !snapshot.info}>
@@ -255,9 +255,7 @@ export function Connection({ session }: { session: Session }) {
           重新连接
         </button>
       )}
-      <small>
-        {registering ? '注册不会保存密码或自动登录。' : '仅在私人电脑上记住登录。EAR 不保存密码。'}
-      </small>
+      {registering && <small>注册后需重新登录。EAR 不保存密码。</small>}
       <button
         className="link switch"
         disabled={busy || (!registering && !snapshot.info)}

@@ -63,6 +63,9 @@ button.capture-settings:enabled:hover {
 }
 .capture-destination {
   min-width: 0;
+  width: max-content;
+  flex: 0 1 auto;
+  min-inline-size: min(280px, 52%);
   max-width: 58%;
   text-align: right;
 }
@@ -76,8 +79,8 @@ button.capture-settings:enabled:hover {
   color: var(--muted);
 }
 .capture-target select {
-  width: fit-content;
-  min-width: min(184px, calc(100% - 52px));
+  width: auto;
+  min-width: min(210px, calc(100% - 52px));
   padding: 4px 7px;
   max-width: calc(100% - 52px);
   font-weight: 500;

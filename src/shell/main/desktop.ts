@@ -286,7 +286,7 @@ export async function registerDesktop(
       return capture.select(owner, choice.filePaths[0])
     },
     save: async (_window, form, which) => {
-      if (!validForm(form)) throw new CaptureError('请检查采集时间及说明。')
+      if (!validForm(form)) throw new CaptureError('请检查录音开始时间和备注。')
       await capture.save(libraryScope(which, account), form)
       return state()
     },
@@ -298,7 +298,7 @@ export async function registerDesktop(
     micBegin: async (window, which) => {
       const owner = libraryScope(which, account)
       if (!capture.state.settings.microphone.enabled)
-        throw new CaptureError('请先启用麦克风采集器。')
+        throw new CaptureError('请先在「录音与导入」设置中开启麦克风录音。')
       const result = await dialog.showMessageBox(window, {
         type: 'question',
         buttons: ['取消', '开始录音'],
@@ -306,7 +306,15 @@ export async function registerDesktop(
         cancelId: 0,
         noLink: true,
         message: '允许使用麦克风录音？',
-        detail: `保存位置：${owner === 'local' ? '本机未归属空间' : target.identity.user?.username}。${owner !== 'local' && settings.autoUpload(owner, 'microphone') ? '将自动上传至 ' + target.origin + '，仅限合成音源。' : '仅本地保存，不会自动上传。'}请确认已取得相关人员同意。`,
+        detail: [
+          owner === 'local'
+            ? '保存到：仅本机'
+            : `保存到：账号文件 · ${target.identity.user?.username}`,
+          owner !== 'local' && settings.autoUpload(owner, 'microphone')
+            ? `自动上传至：${target.origin}`
+            : '不会自动上传',
+          '隐藏窗口会停止录音。请先征得同意，仅使用合成音源。',
+        ].join('\n'),
       })
       if (result.response !== 1 || current() !== window) throw new CaptureError('已取消录音。')
       if (owner !== 'local') account()
@@ -320,7 +328,7 @@ export async function registerDesktop(
       return state()
     },
     rename: (_window, which, id, name) => {
-      if (typeof name !== 'string') throw new LibraryError('展示名无效。')
+      if (typeof name !== 'string') throw new LibraryError('文件名称无效。')
       store.rename(libraryScope(which, account), requireId(id), name)
       return state()
     },
@@ -337,7 +345,7 @@ export async function registerDesktop(
       return state()
     },
     upload: async (_window, id) => {
-      if (settings.paused) throw new TransferError('上传已全局暂停。', 'paused')
+      if (settings.paused) throw new TransferError('请先在「上传管理」中恢复上传。', 'paused')
       await target.transfer.manual(requireId(id))
       return state()
     },

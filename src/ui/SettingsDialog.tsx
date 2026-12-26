@@ -9,10 +9,10 @@ import './settings.css'
 
 const groups = [
   { id: 'account', label: '账号', icon: 'person' },
-  { id: 'capture', label: '本机读取', icon: 'mic' },
-  { id: 'retention', label: '本地保存', icon: 'storage' },
-  { id: 'receiver', label: '接收方', icon: 'transfers' },
-  { id: 'device', label: '这台电脑', icon: 'local' },
+  { id: 'capture', label: '录音与导入', icon: 'mic' },
+  { id: 'retention', label: '文件保留时间', icon: 'storage' },
+  { id: 'receiver', label: '自动上传', icon: 'upload' },
+  { id: 'device', label: '空间与权限', icon: 'local' },
 ] as const
 export type SettingsGroup = (typeof groups)[number]['id']
 type Props = {
@@ -62,11 +62,7 @@ function Account({
         <div>
           <b>{user?.username ?? '未登录'}</b>
           <small>
-            {user
-              ? snapshot.remembered
-                ? '已记住登录'
-                : '仅本次登录'
-              : '无需登录即可使用本机资料'}
+            {user ? (snapshot.remembered ? '已记住登录' : '仅本次登录') : '仅使用本机文件'}
           </small>
         </div>
         {user ? (
@@ -100,7 +96,7 @@ function Account({
       </div>
       {switching ? (
         <div className="switch-warning">
-          <p>更换前需要退出当前账号。原账号的任务将暂停，本地副本和授权不会转给新服务器。</p>
+          <p>切换会退出当前账号并暂停上传。文件和授权不会转到新服务器。</p>
           <div className="actions">
             <button className="quiet" disabled={busy} onClick={() => setSwitching(false)}>
               取消
@@ -184,7 +180,7 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
         () => window.ear.configureCollectors(capture, 'local'),
         (next) => {
           sync(next)
-          saved('已保存采集设置')
+          saved('设置已保存')
         },
       )
     } else if (user && status && auto && days !== undefined) {
@@ -194,7 +190,7 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
       const accepted =
         result.policy.retention === days &&
         collectors.modules.every(({ id }) => result.policy.auto[id] === auto[id])
-      saved(accepted ? '传输设置已保存' : '传输设置未变更')
+      saved(accepted ? '设置已保存' : '设置未更改')
     }
   }
   const policyGroup = group === 'receiver' || group === 'retention'
@@ -239,8 +235,7 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
         </div>
         {discard ? (
           <div role="alert">
-            <b>有尚未保存的更改</b>
-            <p>离开此页将放弃这些更改。</p>
+            <b>放弃还没保存的更改？</b>
             <div className="actions">
               <button className="quiet" onClick={() => navigate(discard, true)}>
                 放弃更改
@@ -256,12 +251,12 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
             )}
             {group === 'capture' && (
               <>
-                <p>这台电脑共用的采集设置。启用来源不会启动采集，也不会授权上传。</p>
-                {collectors.modules.map(({ id, name }) => (
+                <p>适用于这台电脑上的所有账号</p>
+                {collectors.modules.map(({ id }) => (
                   <label key={id} className="setting-row">
                     <span>
                       <Icon name={id === 'microphone' ? 'mic' : 'import'} />
-                      启用{name}
+                      {id === 'microphone' ? '允许麦克风录音' : '允许导入音频'}
                     </span>
                     <input
                       type="checkbox"
@@ -277,7 +272,7 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                   </label>
                 ))}
                 <label className="setting-row">
-                  自动封段
+                  录音分段时长
                   <select
                     disabled={busy}
                     value={capture.microphone.segmentMinutes}
@@ -292,19 +287,19 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                   >
                     {[5, 15, 30].map((n) => (
                       <option key={n} value={n}>
-                        每 {n} 分钟
+                        {n} 分钟一段
                       </option>
                     ))}
                   </select>
                 </label>
-                <small>使用系统默认麦克风，开始录音前会再次确认。</small>
               </>
             )}
             {policyGroup &&
               (!user ? (
                 <>
                   <p>
-                    未归属资料永久保留在本机，不会随登录自动上传。登录后可设置当前账号的保存期限和自动上传来源。
+                    本机文件不会自动上传或清理。登录后可设置
+                    {group === 'receiver' ? '自动上传' : '账号文件的保留时间'}。
                   </p>
                   <button className="quiet" disabled={busy} onClick={login}>
                     前往登录
@@ -313,16 +308,13 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
               ) : (
                 <>
                   {view.problem && <div role="alert">{view.problem}</div>}
-                  {!status && !view.problem && <p>正在读取传输设置…</p>}
+                  {!status && !view.problem && <p>正在加载设置…</p>}
                   {status && group === 'retention' && (
                     <>
-                      <p>
-                        仅针对 {user.username}{' '}
-                        在这台电脑上的账号副本，不影响未归属资料或服务器上的原始数据。
-                      </p>
                       <label className="setting-row">
-                        本地保留期限
+                        {user.username} 的本地文件
                         <select
+                          aria-label="本地保留时间"
                           disabled={busy || !status.cleanupAllowed}
                           value={days ?? 'forever'}
                           onChange={(e) => {
@@ -338,12 +330,12 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                           ))}
                         </select>
                       </label>
-                      {!status.cleanupAllowed && (
-                        <aside>联调或用途未确认的服务器不允许自动清理。</aside>
+                      {!status.cleanupAllowed && <small>内测版不会自动删除本机文件。</small>}
+                      {status.cleanupAllowed && (
+                        <small>
+                          从确认上传成功时起算。到期后仅当服务器文件完整且本机文件未被占用，才移到回收站。不影响「仅本机」或服务器文件。
+                        </small>
                       )}
-                      <small>
-                        从本机首次确认服务器已保存时起算。到期后，只有在线核对远端完整内容、确认副本未被占用，才会移到系统回收站。
-                      </small>
                     </>
                   )}
                   {status && group === 'receiver' && auto && (
@@ -355,13 +347,13 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                         </div>
                         <PauseUploads view={view} disabled={busy || changed} />
                       </div>
-                      <p>
-                        {status.policy.paused ? '已全部暂停' : '全局暂停适用于所有账号'}
-                        。暂停期间，已授权的新数据仍会入队，恢复后继续上传。
-                      </p>
-                      {collectors.modules.map(({ id, name }) => (
+                      {status.policy.paused && <p>上传已暂停，新文件会排队等候。</p>}
+                      {collectors.modules.map(({ id }) => (
                         <label key={id} className="setting-row">
-                          <span>{name}自动上传</span>
+                          <span>
+                            <Icon name={id === 'microphone' ? 'mic' : 'import'} />
+                            {id === 'microphone' ? '自动上传新录音' : '自动上传新导入的音频'}
+                          </span>
                           <input
                             type="checkbox"
                             disabled={busy}
@@ -370,26 +362,29 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                           />
                         </label>
                       ))}
-                      <small>
-                        仅为当前账号授权。关闭后，该来源未完成的自动任务暂停，需手动恢复。重新开启不会补传关闭期间的数据。
-                      </small>
+                      <small>只上传开启后新增的账号文件。</small>
+                      {collectors.modules.some(({ id }) => status.policy.auto[id] && !auto[id]) && (
+                        <aside>关闭后，未完成的自动上传需要手动恢复。重新开启也不会补传。</aside>
+                      )}
                     </>
                   )}
                 </>
               ))}
             {group === 'device' && (
               <>
-                <p>仅统计当前可见的本地副本，不含数据库、暂存或其他账号的文件。</p>
-                <Usage title="本机未归属" items={snapshot.localItems} />
-                {user && <Usage title="当前账号" items={snapshot.items} />}
+                <p>文件占用空间</p>
+                <Usage title="仅本机" items={snapshot.localItems} />
+                {user && <Usage title="账号文件" items={snapshot.items} />}
                 <div className="setting-row">
                   <div>
-                    <b>麦克风权限</b>
-                    <small>
-                      macOS：系统设置 → 隐私与安全性 → 麦克风
-                      <br />
-                      Windows：设置 → 隐私和安全性 → 麦克风
-                    </small>
+                    <details>
+                      <summary>如何开启麦克风权限？</summary>
+                      <small>
+                        {navigator.platform.startsWith('Mac')
+                          ? '系统设置 → 隐私与安全性 → 麦克风'
+                          : '设置 → 隐私和安全性 → 麦克风'}
+                      </small>
+                    </details>
                   </div>
                 </div>
               </>
@@ -403,7 +398,7 @@ export function SettingsDialog({ initial, session, view, close, login, openServe
                   取消
                 </button>
                 <button disabled={busy || !changed} onClick={() => void save()}>
-                  {group === 'capture' ? '保存设置' : '保存传输设置'}
+                  保存设置
                 </button>
               </div>
             )}

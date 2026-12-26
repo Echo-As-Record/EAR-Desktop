@@ -4,7 +4,7 @@ import type { SettingsGroup } from './SettingsDialog'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
 
-const states = {
+export const states = {
   queued: '排队中',
   sending: '上传中',
   waiting: '等待重试',
@@ -35,7 +35,7 @@ function Job({ job, name, view }: { job: UploadJob; name: string; view: Transfer
   const command = (action: 'pause' | 'resume' | 'cancel') =>
     void view.control(
       () => window.ear.control(job.id, action),
-      action === 'cancel' ? '已取消本次上传，服务端可能已保存原件。' : '',
+      action === 'cancel' ? '已取消上传，服务器可能已收到文件。' : '',
     )
   return (
     <article className="transfer-job">
@@ -44,15 +44,14 @@ function Job({ job, name, view }: { job: UploadJob; name: string; view: Transfer
         <span className="count">{states[job.state]}</span>
       </div>
       <small>
-        {job.auto ? '自动上传' : '手动上传'} · 尝试 {job.attempts} 次
+        {job.auto ? '自动上传' : '手动上传'}
+        {job.attempts > 1 && ` · 第 ${job.attempts} 次尝试`}
         {job.retryAt && job.state === 'waiting'
           ? ` · 下次尝试 ${new Date(job.retryAt).toLocaleString('zh-CN')}`
           : ''}
       </small>
       <Progress done={job.sent} total={job.total} />
-      {job.sent === job.total && job.state === 'sending' && (
-        <small>正在等待服务器确认，不代表已保存。</small>
-      )}
+      {job.sent === job.total && job.state === 'sending' && <small>正在等待服务器确认…</small>}
       {job.error && <small className="awaiting">{job.error}</small>}
       <div className="row-actions">
         <button
@@ -62,7 +61,12 @@ function Job({ job, name, view }: { job: UploadJob; name: string; view: Transfer
         >
           {resume ? '恢复' : '暂停'}
         </button>
-        <button className="link danger" disabled={view.editing} onClick={() => command('cancel')}>
+        <button
+          className="link danger"
+          disabled={view.editing}
+          title="不会删除服务器已收到的文件"
+          onClick={() => command('cancel')}
+        >
           取消上传
         </button>
       </div>
@@ -89,7 +93,7 @@ export function PauseUploads({
       }
     >
       <Icon name={policy.paused ? 'play' : 'pause'} size={15} />
-      {policy.paused ? '全部恢复' : '全部暂停'}
+      {policy.paused ? '恢复所有账号上传' : '暂停所有账号上传'}
     </button>
   )
 }
@@ -98,10 +102,12 @@ export function TransferCenter({
   view,
   session,
   openSettings,
+  browse,
 }: {
   view: TransferView
   session: Session
   openSettings: (group: SettingsGroup) => void
+  browse: () => void
 }) {
   const { status, problem } = view
   const names = new Map(
@@ -110,7 +116,7 @@ export function TransferCenter({
       item.displayName || item.metadata.file_name,
     ]),
   )
-  if (!status) return <div className="empty">{problem || '正在读取传输队列…'}</div>
+  if (!status) return <div className="empty">{problem || '正在查看上传进度…'}</div>
   const { jobs, policy } = status
   return (
     <>
@@ -118,51 +124,47 @@ export function TransferCenter({
       <div className="panels transfer-panels">
         <section>
           <div className="row library-heading">
-            <h2>
-              上传队列 <span className="count">{jobs.length}</span>
-            </h2>
+            <h2>上传进度 {jobs.length > 0 && <span className="count">{jobs.length}</span>}</h2>
             <PauseUploads view={view} />
           </div>
-          <p>
-            {policy.paused ? '已暂停全部上传，保留任务与原有授权。' : '全局暂停适用于所有账号。'}
-            取消任务不代表服务器没有收到原件。
-          </p>
+          {policy.paused && <p>上传已暂停，自动上传的文件会排队等候。</p>}
           {jobs.length ? (
             jobs.map((job) => (
               <Job key={job.id} job={job} name={names.get(job.id) ?? job.id} view={view} />
             ))
           ) : (
-            <Empty
-              title="暂无待上传任务"
-              icon="transfers"
-              hint="已完成的上传可在账号资料中查看回执"
-            />
+            <div className="upload-empty">
+              <Empty title="当前没有上传任务" icon="upload" />
+              <button className="quiet" disabled={session.busy} onClick={browse}>
+                <Icon name="library" />
+                查看账号文件
+              </button>
+            </div>
           )}
         </section>
         <section className="transfer-preferences">
-          <h2>接收方</h2>
-          <p>{session.snapshot.user?.username} · 当前账号</p>
+          <h2>上传到</h2>
+          <p>{session.snapshot.user?.username}</p>
           <code>{session.snapshot.origin}</code>
-          {session.snapshot.collectors.modules.map(({ id, name }) => (
+          {session.snapshot.collectors.modules.map(({ id }) => (
             <div key={id} className="summary-row">
-              <span>{name}</span>
-              <b>{policy.auto[id] ? '自动上传' : '仅手动'}</b>
+              <span>{id === 'microphone' ? '麦克风录音' : '导入的音频'}</span>
+              <b>{policy.auto[id] ? '自动上传' : '手动上传'}</b>
             </div>
           ))}
           <button
             className="link summary-row"
-            aria-label="本地保存"
+            aria-label="文件保留时间"
             aria-haspopup="dialog"
             disabled={session.busy || view.editing}
             onClick={() => openSettings('retention')}
           >
-            本地保存
+            文件保留时间
             <span>
               {policy.retention ? `${policy.retention} 天` : '永久保留'}{' '}
               <Icon name="forward" size={14} />
             </span>
           </button>
-          <small>暂停保留上传授权。关闭某个来源的自动上传后，关闭期间的数据不自动补传。</small>
         </section>
       </div>
     </>

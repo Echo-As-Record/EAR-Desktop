@@ -97,7 +97,7 @@ export function useSession() {
         if (key !== 'background' || !current.ok || !current.value.user)
           feedback(
             response.code === 'copy-incomplete'
-              ? `${response.error} 可使用「检查副本」重新核验。`
+              ? `${response.error} 请在资料库中选择「检查文件」。`
               : response.error,
           )
       }

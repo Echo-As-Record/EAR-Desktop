@@ -14,7 +14,7 @@ import './library.css'
 type Scope = Library | 'remote'
 type Entry = Item | RemoteItem
 type Selection = { id: string }
-const headings = { account: '我的文件', local: '仅此电脑', remote: '服务器资料' }
+const headings = { account: '本机保存', local: '本机文件', remote: '已上传的文件' }
 const clock = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit',
   minute: '2-digit',
@@ -70,7 +70,7 @@ export function FileSummary({ item, status }: { item: Entry; status: string }) {
         </div>
       </div>
       <div className="lb-facts">
-        <span>采集时间</span>
+        <span>开始时间</span>
         <time dateTime={m.started_at}>
           {date.format(start)} {clock.format(start)}
         </time>
@@ -140,14 +140,7 @@ function Blank({
           <Icon name={remote ? 'remote' : 'mic'} size={25} />
         </g>
       </svg>
-      <h2>{unavailable ?? (remote ? '服务器尚无原始数据' : '还没有音频')}</h2>
-      {!unavailable && (
-        <p>
-          {remote
-            ? '从账号资料上传后，可在这里查看和下载。'
-            : '点击上方「录音」或「导入 M4A」，添加第一份资料。'}
-        </p>
-      )}
+      <h2>{unavailable ?? (remote ? '服务器上还没有文件' : '还没有录音')}</h2>
       {action}
     </div>
   )
@@ -159,6 +152,8 @@ type BrowserProps<T extends Entry> = {
   items: T[]
   focusItem?: Selection | null | undefined
   tools: ReactNode
+  emptyActions?: ReactNode
+  uploadStatus?: ReadonlyMap<string, string>
   unavailable?: string | undefined
   more?: ReactNode
   children: (selected: T) => ReactNode
@@ -169,6 +164,8 @@ export function LibraryBrowser<T extends Entry>({
   items,
   focusItem,
   tools,
+  emptyActions,
+  uploadStatus,
   unavailable,
   more,
   children,
@@ -253,7 +250,7 @@ export function LibraryBrowser<T extends Entry>({
     options[index]?.click()
   }
   if (!items.length && !more)
-    return <Blank action={tools} remote={remote} unavailable={unavailable} />
+    return <Blank action={emptyActions ?? tools} remote={remote} unavailable={unavailable} />
   const today = new Date()
   const yesterday = new Date(today)
   yesterday.setDate(today.getDate() - 1)
@@ -268,7 +265,7 @@ export function LibraryBrowser<T extends Entry>({
           <h2>
             {headings[scope]}{' '}
             <span>
-              {remote ? '已加载 ' : ''}
+              {remote && more ? '已加载 ' : ''}
               {visible.length === items.length ? items.length : `${visible.length}/${items.length}`}
             </span>
           </h2>
@@ -280,7 +277,7 @@ export function LibraryBrowser<T extends Entry>({
             <input
               type="search"
               aria-label="搜索资料"
-              placeholder={remote ? '搜索已加载的资料' : '搜索名称、说明或 ID'}
+              placeholder={remote ? '搜索已加载的文件' : '搜索文件名或备注'}
               value={query}
               onChange={(e) => setFilters({ ...filters, query: e.target.value })}
             />
@@ -304,7 +301,7 @@ export function LibraryBrowser<T extends Entry>({
               onChange={(e) => setFilters({ ...filters, state: e.target.value })}
             >
               <option value="all">全部状态</option>
-              <option value="pending">待上传</option>
+              <option value="pending">未上传</option>
               <option value="uploaded">已上传</option>
             </select>
           )}
@@ -344,7 +341,8 @@ export function LibraryBrowser<T extends Entry>({
                     </time>
                     {scope === 'account' && 'metadata' in item && (
                       <span className={item.pendingUpload ? 'lb-waiting' : ''}>
-                        {item.pendingUpload ? '已入队' : item.receipt ? '已上传' : '待上传'}
+                        {uploadStatus?.get(m.id) ??
+                          (item.receipt ? '已上传' : item.pendingUpload ? '待确认' : '未上传')}
                       </span>
                     )}
                   </button>

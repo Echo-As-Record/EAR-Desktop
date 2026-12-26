@@ -6,7 +6,7 @@ import { Icon } from './Icon'
 import { Target, Message, environmentLabel } from './Connection'
 import { QuickFind } from './QuickFind'
 import type { Session } from './useSession'
-import { LibraryList } from './LibraryList'
+import { CheckFiles, LibraryList } from './LibraryList'
 import { CaptureCenter } from './CaptureCenter'
 import { TransferCenter } from './TransferCenter'
 import { RemoteLibrary } from './RemoteLibrary'
@@ -17,8 +17,14 @@ import { AppEditor } from './apps/AppEditor'
 import './workspace.css'
 
 type Page = 'library' | 'capture' | 'sync' | 'catalog' | 'app'
-const titles = { library: '资料', capture: '采集', sync: '同步', catalog: '应用', app: '应用' }
-const locations = { account: '账号资料', local: '本机资料', remote: '服务器' }
+const titles = {
+  library: '资料库',
+  capture: '录音与导入',
+  sync: '上传管理',
+  catalog: '应用',
+  app: '应用',
+}
+const locations = { account: '账号文件', local: '仅本机', remote: '服务器文件' }
 
 function syncLabel(view: TransferView, offline: boolean) {
   if (offline) return '等待联网'
@@ -29,7 +35,7 @@ function syncLabel(view: TransferView, offline: boolean) {
   if (jobs.some((j) => j.state === 'blocked')) return '需要处理'
   if (jobs.some((j) => j.state === 'sending')) return `上传中 · ${jobs.length}`
   if (jobs.length && jobs.every((j) => j.state === 'paused')) return '任务已暂停'
-  return jobs.length ? `${jobs.length} 项待上传` : '无待上传'
+  return jobs.length ? `${jobs.length} 项待上传` : ''
 }
 
 export function Workspace({
@@ -127,7 +133,7 @@ export function Workspace({
     setActive(null)
     setPage('catalog')
     void catalog.refresh()
-    feedback('应用或访问资格已变化，请核对后重新打开。')
+    feedback('应用或权限有变，请重新打开。')
   }
   function openSettings(group: SettingsGroup) {
     if (!canLeave.current()) return
@@ -159,6 +165,37 @@ export function Workspace({
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
   }
   const syncStatus = syncLabel(view, offline)
+  const emptyLibrary =
+    destination === 'local' ? !snapshot.localItems.length : !snapshot.items.length
+  const captureActions = (
+    <div className="new-audio">
+      <button
+        className="quiet"
+        disabled={busy}
+        title="选择 M4A 文件"
+        onClick={() => {
+          if (snapshot.collectors.settings['file-import'].enabled) chooseFile()
+          else {
+            setMethod('file-import')
+            go('capture')
+          }
+        }}
+      >
+        <Icon name="import" />
+        导入音频
+      </button>
+      <button
+        disabled={busy}
+        onClick={() => {
+          setMethod('microphone')
+          go('capture')
+        }}
+      >
+        <Icon name="mic" />
+        新建录音
+      </button>
+    </div>
+  )
   const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏'
   const accountAction = (fn: () => void) => {
     accountPanel.current?.hidePopover()
@@ -194,18 +231,18 @@ export function Workspace({
             <kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
           </button>
           <button
-            aria-label="资料"
-            title="资料"
+            aria-label={titles.library}
+            title={titles.library}
             aria-current={page === 'library' ? 'page' : undefined}
             disabled={busy}
             onClick={() => go('library')}
           >
             <Icon name="library" size={19} />
-            <span className="rail-text">资料</span>
+            <span className="rail-text">{titles.library}</span>
           </button>
           <button
-            aria-label="采集"
-            title="采集"
+            aria-label={titles.capture}
+            title={titles.capture}
             aria-current={page === 'capture' ? 'page' : undefined}
             disabled={busy}
             onClick={() => {
@@ -214,7 +251,7 @@ export function Workspace({
             }}
           >
             <Icon name="capture" size={19} />
-            <span className="rail-text">采集</span>
+            <span className="rail-text">{titles.capture}</span>
           </button>
           {user && catalog.supported && (
             <>
@@ -250,15 +287,15 @@ export function Workspace({
         {user && (
           <button
             className="sync-link"
-            aria-label="同步"
-            title={`同步 · ${syncStatus}`}
+            aria-label={titles.sync}
+            title={syncStatus ? `${titles.sync} · ${syncStatus}` : titles.sync}
             aria-current={page === 'sync' ? 'page' : undefined}
             disabled={busy && !transferring}
             onClick={() => go('sync')}
           >
-            <Icon name="remote" size={19} />
-            <span className="rail-text">同步</span>
-            <small>{syncStatus}</small>
+            <Icon name="upload" size={19} />
+            <span className="rail-text">{titles.sync}</span>
+            {syncStatus && <small>{syncStatus}</small>}
           </button>
         )}
         <button
@@ -345,37 +382,16 @@ export function Workspace({
           <div className="page-title">
             {displayed && <AppMark app={displayed} />}
             <h1 title={activeName}>{activeName ?? titles[page]}</h1>
-            {!user && <span className="guest">仅本机</span>}
+            {!user && <span className="guest">未登录</span>}
           </div>
           <div id="page-actions">
-            {page === 'library' && location !== 'remote' && (
-              <>
-                <button
-                  className="quiet"
-                  disabled={busy}
-                  onClick={() => {
-                    if (snapshot.collectors.settings['file-import'].enabled) chooseFile()
-                    else {
-                      setMethod('file-import')
-                      go('capture')
-                    }
-                  }}
-                >
-                  <Icon name="import" />
-                  导入 M4A
-                </button>
-                <button
-                  disabled={busy}
-                  onClick={() => {
-                    setMethod('microphone')
-                    go('capture')
-                  }}
-                >
-                  <Icon name="mic" />
-                  录音
-                </button>
-              </>
-            )}
+            {page === 'library' &&
+              location !== 'remote' &&
+              (emptyLibrary ? (
+                <CheckFiles session={session} library={destination} />
+              ) : (
+                captureActions
+              ))}
             {page === 'catalog' && user && !offline && !opening && (
               <button
                 className="plain"
@@ -394,7 +410,7 @@ export function Workspace({
                 aria-haspopup="dialog"
               >
                 <Icon name="settings" size={16} />
-                传输设置
+                自动上传设置
               </button>
             )}
           </div>
@@ -402,9 +418,9 @@ export function Workspace({
         <div className="content" key={active?.ticket ?? selected}>
           {offline && (
             <aside className="offline-note">
-              离线时可以在本机采集和查看资料。
+              已离线，仍可录音和查看本机文件。
               <button className="link" disabled={busy} onClick={() => session.refresh()}>
-                重新验证
+                重新连接
               </button>
             </aside>
           )}
@@ -415,7 +431,7 @@ export function Workspace({
           )}
           {session.localExit && (
             <div className="fallback">
-              服务器退出未确认。仅退出本机后，远端会话可能仍有效。
+              服务器未确认退出。仅退出本机后，服务器上的登录可能仍有效。
               <button className="quiet" disabled={busy} onClick={() => logout(true)}>
                 仅退出本机
               </button>
@@ -444,14 +460,14 @@ export function Workspace({
                   </nav>
                 ) : (
                   <b className="local-title">
-                    <Icon name="local" /> 本机资料
+                    <Icon name="local" /> {locations.local}
                   </b>
                 )}
               </div>
               {destination === 'local' && (
                 <div className="local-privacy">
                   <Icon name="local" />
-                  <span>仅保存在这台电脑，不自动上传。同一系统账户的使用者也能查看。</span>
+                  <span>不自动上传。共用此电脑账户的人也能看到这些文件。</span>
                 </div>
               )}
               {location === 'remote' && user ? (
@@ -459,6 +475,9 @@ export function Workspace({
               ) : (
                 <div className="panels server-panel library">
                   <LibraryList
+                    transfers={view.status}
+                    manageUploads={() => go('sync')}
+                    emptyActions={captureActions}
                     session={session}
                     library={destination}
                     focusItem={focusItem}
@@ -487,7 +506,15 @@ export function Workspace({
             />
           )}
           {page === 'sync' && user && (
-            <TransferCenter session={session} view={view} openSettings={openSettings} />
+            <TransferCenter
+              session={session}
+              view={view}
+              openSettings={openSettings}
+              browse={() => {
+                setLocation('account')
+                go('library')
+              }}
+            />
           )}
           {page === 'catalog' &&
             user &&
@@ -526,13 +553,13 @@ export function Workspace({
             setPage('library')
           }}
           pages={[
-            { label: '资料', icon: 'library', select: () => go('library') },
-            { label: '采集', icon: 'capture', select: () => go('capture') },
+            { label: titles.library, icon: 'library', select: () => go('library') },
+            { label: titles.capture, icon: 'capture', select: () => go('capture') },
             ...(user && catalog.supported && !offline
               ? [{ label: '添加应用', icon: 'apps' as const, select: () => go('catalog') }]
               : []),
             ...(user
-              ? [{ label: '同步', icon: 'transfers' as const, select: () => go('sync') }]
+              ? [{ label: titles.sync, icon: 'transfers' as const, select: () => go('sync') }]
               : []),
             ...(!file
               ? [{ label: '设置', icon: 'gear' as const, select: () => openSettings('account') }]

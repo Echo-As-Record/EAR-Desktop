@@ -102,13 +102,13 @@ test('自定义目标只提供 dev0-1：重启复核后保留基础资料能力�
     await checkRemembered(page)
     await expect(button('添加应用')).toHaveCount(0)
     await expect(page.getByText('我的应用', { exact: true })).toHaveCount(0)
-    await button('导入 M4A').click()
+    await button('导入音频').click()
     await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
     await page.getByLabel('来源', { exact: true }).selectOption('voice_recorder')
-    await button('保存到本地').click()
+    await button('确认导入').click()
     await button('上传').click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
-    await button('服务器').click()
+    await button('服务器文件').click()
     await expect(page.getByRole('article')).toContainText('ear-synthetic.m4a')
   })
 })
@@ -116,30 +116,30 @@ test('自定义目标只提供 dev0-1：重启复核后保留基础资料能力�
 test('服务维护锁定资料，重启后不能借离线解锁；显式在线复核可恢复原登录', async () => {
   await launch('online', login)
   await launch('maintenance', async (page) => {
-    await expect(page.getByRole('button', { name: '重新验证已保存的登录' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '重新验证登录' })).toBeEnabled()
     expect(await page.evaluate(() => window.ear.state())).toMatchObject({
       ok: true,
       value: { user: null, items: [], pendingRecheck: true },
     })
   })
   await launch('offline', async (page) => {
-    await expect(page.getByRole('button', { name: '重新验证已保存的登录' })).toBeEnabled()
-    await expect(page.getByRole('button', { name: '账号资料' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '重新验证登录' })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '账号文件' })).toHaveCount(0)
   })
   await launch('maintenance', async (page) => {
-    await page.getByRole('button', { name: '重新验证已保存的登录' }).click()
+    await page.getByRole('button', { name: '重新验证登录' }).click()
     await checkRemembered(page)
-    await expect(page.getByRole('button', { name: '账号资料' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '账号文件' })).toBeVisible()
   })
 })
 
 test('离线仅开放已有会话的本地副本；确认本地退出后不再恢复', async () => {
   await launch('online', async (page) => {
     await login(page)
-    await page.getByRole('button', { name: '导入 M4A' }).click()
+    await page.getByRole('button', { name: '导入音频' }).click()
     await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
-    await page.getByRole('button', { name: '保存到本地' }).click()
-    await expect(page.getByRole('status')).toHaveText('已保存到本地')
+    await page.getByRole('button', { name: '确认导入' }).click()
+    await expect(page.getByRole('status')).toHaveText('已导入账号文件')
   })
   await launch('offline', async (page) => {
     await expect(page.getByRole('button', { name: '账号菜单' })).toContainText('离线')
@@ -148,10 +148,10 @@ test('离线仅开放已有会话的本地副本；确认本地退出后不再�
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const panel = page.getByRole('dialog')
     await expect(panel).toContainText('当前服务器 · 离线')
-    await panel.getByRole('button', { name: '本地保存' }).click()
-    await expect(panel.getByLabel('本地保留期限')).toBeDisabled()
-    await panel.getByRole('button', { name: '接收方' }).click()
-    await expect(panel.getByLabel('麦克风自动上传')).not.toBeChecked()
+    await panel.getByRole('button', { name: '文件保留时间' }).click()
+    await expect(panel.getByLabel('本地保留时间')).toBeDisabled()
+    await panel.getByRole('button', { name: '自动上传' }).click()
+    await expect(panel.getByLabel('自动上传新录音')).not.toBeChecked()
     await panel.getByRole('button', { name: '关闭设置' }).click()
     await page.getByRole('button', { name: '账号菜单' }).click()
     await page.getByRole('button', { name: '退出登录' }).click()

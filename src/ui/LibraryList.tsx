@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { Icon } from './Icon'
 import { LibraryBrowser, FileSummary } from './LibraryBrowser'
-import type { Item, Library, Metadata, RemoteItem, Snapshot } from '../contracts/desktop'
+import type { Item, Library, Metadata, RemoteItem, Snapshot, Transfers } from '../contracts/desktop'
+import { states } from './TransferCenter'
 import type { Session } from './useSession'
 
 const fields = {
@@ -15,7 +16,7 @@ const fields = {
   file_size_bytes: '文件大小（字节）',
   media_type: '媒体类型',
   format: '格式',
-  capture_note: '采集说明',
+  capture_note: '录音备注',
   id: '原始数据 ID',
   capture_device_id: '采集设备 ID',
   sha256: 'SHA-256',
@@ -51,14 +52,14 @@ function Rename({
     const input = String(new FormData(event.currentTarget).get('name'))
     const value = input.trim()
     if (/\p{Cc}/u.test(input) || [...value].length > 128 || (input && !value))
-      return setError('展示名限 1–128 个字符，不能含控制字符或仅有空格。')
+      return setError('名称最多 128 个字，不能只填空格或包含控制字符。')
     setError('')
     save(value)
   }
   return (
     <form className="rename" onSubmit={submit}>
       <label>
-        展示名
+        本机显示名称
         <input
           name="name"
           defaultValue={name}
@@ -67,7 +68,7 @@ function Rename({
           placeholder="清空以恢复原始文件名"
         />
       </label>
-      <small>只改本地展示名，不修改原始文件名。清空并保存可恢复原名。</small>
+      <small>只在这台电脑上改名，原文件不变。</small>
       {error && <div role="alert">{error}</div>}
       <div className="actions">
         <button type="button" className="quiet" onClick={cancel} disabled={busy}>
@@ -80,6 +81,9 @@ function Rename({
 }
 
 type LibraryProps = {
+  emptyActions: ReactNode
+  transfers: Transfers | null
+  manageUploads: () => void
   session: Session
   library: Library
   onClaim: (id: string) => void
@@ -87,20 +91,27 @@ type LibraryProps = {
 }
 const records = (s: Snapshot, library: Library) => (library === 'local' ? s.localItems : s.items)
 
-function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item: Item }) {
+function LocalSummary({
+  session,
+  library,
+  item,
+  onClaim,
+  jobState,
+  manageUploads,
+  transfers,
+}: LibraryProps & { item: Item; jobState: string | undefined }) {
   const { run, busy, pending, snapshot, sync, feedback } = session
   const { metadata: m, receipt: r, displayName, pendingUpload } = item
   const local = library === 'local'
   const [details, setDetails] = useState(false)
   const [editing, setEditing] = useState(false)
   const active = pending === m.id
-  const status = local
-    ? '本机未归属'
-    : pendingUpload
-      ? '已入队 · 上传待确认'
-      : r
-        ? '已上传'
-        : '待上传'
+  const queued =
+    !!jobState &&
+    (transfers?.policy.paused ||
+      !transfers?.jobs.some((job) => job.id === m.id && job.state === 'blocked'))
+  const status =
+    jobState ?? (local ? '仅本机' : r ? '已上传' : pendingUpload ? '等待上传确认' : '未上传')
 
   function remove() {
     void run(
@@ -141,7 +152,7 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
             onClaim(m.id)
             return {
               ...result,
-              error: `已转入账号，上传未确认。${result.error} 可在账号资料中重试。`,
+              error: `已转入账号，上传未确认。${result.error} 可在「账号文件」里重试。`,
             }
           }
         }
@@ -154,7 +165,7 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
         if (!target) return
         onClaim(m.id)
         if (target.receipt && !target.pendingUpload) feedback('', '已转入账号并上传成功')
-        else feedback('已转入账号，上传未确认，请在账号资料中重试。')
+        else feedback('已转入账号，上传未确认。请在「账号文件」里重试。')
       },
     )
   }
@@ -168,11 +179,19 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
         </small>
       )}
       <div className="lb-actions">
-        {snapshot.user && !r && (
-          <button disabled={busy || snapshot.offline || editing} onClick={submit}>
-            <Icon name="upload" size={15} />
-            {active ? '上传中…' : local ? '转入并上传' : pendingUpload ? '重试上传' : '上传'}
+        {queued && !active ? (
+          <button disabled={busy || editing} onClick={manageUploads}>
+            <Icon name="transfers" size={15} />
+            查看上传进度
           </button>
+        ) : (
+          snapshot.user &&
+          !r && (
+            <button disabled={busy || snapshot.offline || editing} onClick={submit}>
+              <Icon name="upload" size={15} />
+              {active ? '上传中…' : local ? '移入账号并上传' : pendingUpload ? '重试上传' : '上传'}
+            </button>
+          )
         )}
         <button
           className="quiet"
@@ -198,7 +217,7 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
               (next) => {
                 sync(next)
                 setEditing(false)
-                feedback('', '已更新展示名')
+                feedback('', '已改名')
               },
             )
           }
@@ -206,7 +225,7 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
       )}
       {r && !local && (
         <details className="lb-receipt">
-          <summary>查看回执 · {new Date(r.uploaded_at).toLocaleString('zh-CN')}</summary>
+          <summary>上传详情 · {new Date(r.uploaded_at).toLocaleDateString('zh-CN')}</summary>
           <code>
             原始数据 ID：{r.id}
             <br />
@@ -222,9 +241,13 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
               <span title={snapshot.origin}>{snapshot.origin}</span>
             </small>
           )}
-          <button className="link" disabled={busy || snapshot.offline || editing} onClick={submit}>
+          <button
+            className="link"
+            disabled={busy || snapshot.offline || editing || queued}
+            onClick={submit}
+          >
             <Icon name="refresh" size={14} />
-            重传验证
+            重新上传
           </button>
         </details>
       )}
@@ -237,8 +260,8 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
           {item.capture && (
             <div className="task-info">
               <small>
-                本地采集任务 · {item.capture.collectorId === 'microphone' ? '麦克风' : '文件导入'} ·
-                分段 {item.capture.segment}
+                {item.capture.collectorId === 'microphone' ? '麦克风录音' : '导入音频'} · 第{' '}
+                {item.capture.segment} 段
               </small>
               <code>{item.capture.taskId}</code>
             </div>
@@ -249,10 +272,8 @@ function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item
   )
 }
 
-export function LibraryList(props: LibraryProps) {
-  const { session, library } = props
-  const { snapshot, busy, pending, run, sync, feedback } = session
-  const items = records(snapshot, library)
+export function CheckFiles({ session, library }: { session: Session; library: Library }) {
+  const { busy, pending, run, sync, feedback } = session
   function audit() {
     void run(
       'audit',
@@ -261,24 +282,49 @@ export function LibraryList(props: LibraryProps) {
         sync(next)
         feedback(
           '',
-          `检查完成：${records(next, library).length} 份可用，${incomplete} 份缺失或损坏，${orphaned} 个未登记文件。未删除任何文件。`,
+          incomplete || orphaned
+            ? `检查完成：${incomplete} 个文件缺失或损坏，${orphaned} 个未收录。未删除任何文件。`
+            : `已检查 ${records(next, library).length} 个文件，未发现问题`,
         )
       },
     )
   }
   return (
+    <button className="link" disabled={busy} onClick={audit} title="检查文件是否缺失或损坏">
+      <Icon name="check" size={15} />
+      {pending === 'audit' ? '正在检查…' : '检查文件'}
+    </button>
+  )
+}
+
+export function LibraryList(props: LibraryProps) {
+  const { session, library, transfers } = props
+  const items = records(session.snapshot, library)
+  const jobs = library === 'account' ? (transfers?.jobs ?? []) : []
+  const uploadStatus = new Map(
+    jobs.map((job) => [
+      job.id,
+      job.state === 'blocked'
+        ? states.blocked
+        : job.state === 'paused' || transfers?.policy.paused
+          ? states.paused
+          : session.snapshot.offline
+            ? '等待联网'
+            : states[job.state],
+    ]),
+  )
+  return (
     <LibraryBrowser
       scope={library}
+      uploadStatus={uploadStatus}
+      emptyActions={props.emptyActions}
       items={items}
       focusItem={props.focusItem}
-      tools={
-        <button className="link" disabled={busy} onClick={audit}>
-          <Icon name="check" size={15} />
-          {pending === 'audit' ? '正在检查…' : '检查副本'}
-        </button>
-      }
+      tools={<CheckFiles session={session} library={library} />}
     >
-      {(item) => <LocalSummary item={item} {...props} />}
+      {(item) => (
+        <LocalSummary item={item} {...props} jobState={uploadStatus.get(item.metadata.id)} />
+      )}
     </LibraryBrowser>
   )
 }

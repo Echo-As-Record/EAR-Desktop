@@ -219,8 +219,8 @@ export function useAppDocument(
           setMarksUnavailable(false)
           const granted = error.code === 'app-granted'
           setCanRequest(!granted)
-          setReadError(granted ? '' : '查看此内容需要额外权限。')
-          setFeedback(granted ? { code: error.code, text: '授权已更新，点击刷新后查看。' } : null)
+          setReadError(granted ? '' : '授权后才能查看。')
+          setFeedback(granted ? { code: error.code, text: '授权已更新，请刷新。' } : null)
           return false
         }
         setCanRequest(false)
@@ -238,7 +238,7 @@ export function useAppDocument(
 
   function leave() {
     if (writing.current) return false
-    return !unsaved.current || window.confirm('本机草稿尚未保存，离开后可能丢失更改。仍要离开吗？')
+    return !unsaved.current || window.confirm('草稿还没保存，离开可能丢失修改。仍要离开吗？')
   }
 
   // Browsing a month must not change the active date, draft or action flags.
@@ -353,7 +353,7 @@ export function useAppDocument(
     setFeedback(null)
     try {
       if (!(await persist(submitted))) {
-        setFeedback({ code: 'local', text: '无法保存本机请求，尚未发送。', error: true })
+        setFeedback({ code: 'local', text: '本机保存失败，未发送到服务器。', error: true })
         return
       }
       setSnapshot(submitted)
@@ -404,9 +404,9 @@ export function useAppDocument(
       if (!rejected || error.code === 'conflict' || error.code === 'app-running') await load()
       if (!live.current) return
       if (error.code === 'app-granted')
-        setFeedback({ code: error.code, text: '已更新授权，请再次发起操作。' })
+        setFeedback({ code: error.code, text: '已授权，请再试一次。' })
       else if (error.code === 'app-permission')
-        setFeedback({ code: error.code, text: '未授予所需权限，操作未执行。', error: true })
+        setFeedback({ code: error.code, text: '未授权，操作已取消。', error: true })
       else if (error.code === 'paused') setFeedback({ code: error.code, text: '已取消操作' })
       else if (error.code !== 'conflict' || !draft) setFeedback(error)
     } finally {

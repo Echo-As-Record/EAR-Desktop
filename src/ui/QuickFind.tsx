@@ -42,7 +42,7 @@ export function QuickFind({
   const matches = (s: string) => s.toLowerCase().includes(needle)
   const results: Result[] = pages
     .filter((p) => matches(p.label))
-    .map((p) => ({ key: p.icon, icon: p.icon, name: p.label, detail: '页面', select: p.select }))
+    .map((p) => ({ key: p.icon, icon: p.icon, name: p.label, detail: '', select: p.select }))
   for (const app of apps) {
     if (matches(app.name))
       results.push({
@@ -71,7 +71,7 @@ export function QuickFind({
           library,
           id: m.id,
           name: item.displayName || m.file_name,
-          detail: `${library === 'account' ? '账号资料' : '本机资料'} · ${new Date(m.started_at).toLocaleDateString('zh-CN')}`,
+          detail: `${library === 'account' ? '账号文件' : '仅本机'} · ${new Date(m.started_at).toLocaleDateString('zh-CN')}`,
         })
       }
     }
@@ -113,13 +113,13 @@ export function QuickFind({
       <div className="find-bar">
         <Icon name="search" size={20} />
         <input
-          aria-label="查找页面、应用或本地资料"
+          aria-label="搜索应用、文件或功能"
           role="combobox"
           aria-expanded="true"
           aria-controls="found-items"
           aria-activedescendant={results.length ? `found-${current}` : undefined}
           value={query}
-          placeholder="查找页面、应用或本地资料"
+          placeholder="搜索应用、文件或功能"
           onChange={(e) => {
             setQuery(e.target.value)
             setIndex(0)
@@ -142,7 +142,7 @@ export function QuickFind({
         </button>
       </div>
       <div className="find-results" id="found-items" role="listbox" aria-label="查找结果">
-        {!results.length && <p>未找到匹配的页面或资料</p>}
+        {!results.length && <p>没有找到匹配的结果</p>}
         {results.map((item, i) => (
           <button
             type="button"
@@ -155,7 +155,7 @@ export function QuickFind({
           >
             {item.app ? <AppMark app={item.app} /> : <Icon name={item.icon} size={18} />}
             <span>{item.name}</span>
-            <small>{item.detail}</small>
+            {item.detail && <small>{item.detail}</small>}
           </button>
         ))}
       </div>

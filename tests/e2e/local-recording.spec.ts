@@ -15,8 +15,8 @@ test('本机录音不随登录过期卸载，账号资料立即隐藏，停止�
     await page.getByLabel('用户名').fill('test_user')
     await page.getByLabel('密码').fill('synthetic-only')
     await button('登录').click()
-    await button('本机资料').click()
-    await button('录音').click()
+    await button('仅本机').click()
+    await button('新建录音').click()
     await page.evaluate(() => {
       Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
         value: async () => {
@@ -39,11 +39,11 @@ test('本机录音不随登录过期卸载，账号资料立即隐藏，停止�
       Date.now = () => Date.UTC(2099, 0, 2)
       window.dispatchEvent(new Event('focus'))
     })
-    await expect(button('账号资料')).toHaveCount(0)
+    await expect(button('账号文件')).toHaveCount(0)
     await expect(page.getByRole('alert')).toContainText('本机录音仍在继续')
     await button('停止录音').click()
-    await expect(page.getByRole('status')).toContainText('录音已保存到本地')
-    await button('本机资料').click()
+    await expect(page.getByRole('status')).toContainText('录音已存到本机')
+    await button('不登录，直接使用').click()
     await expect(page.locator('article')).toHaveCount(1)
     await expect(button('上传')).toHaveCount(0)
   } finally {

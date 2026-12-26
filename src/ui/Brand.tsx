@@ -59,7 +59,7 @@ export function Warning() {
         <path d="M10 7v5m0 1.5V15" />
       </svg>
       <div>
-        <strong>内测版</strong> 仅使用测试账号和合成样本，请勿导入或上传真实录音及个人信息。
+        <strong>内测版</strong> 仅用测试账号和合成音频，勿用真实录音或个人信息。
       </div>
     </aside>
   )

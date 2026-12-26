@@ -57,6 +57,7 @@ function AppActions({ model, manage }: { model: DocumentModel; manage: () => voi
         onClick={model.refresh}
       >
         <Icon name="refresh" size={16} />
+        刷新
       </button>
       <button
         aria-label="更多操作"
@@ -127,12 +128,12 @@ function Notices({ model }: { model: DocumentModel }) {
               disabled={loading}
               onClick={model.requestPermission}
             >
-              请求授权
+              查看所需权限
             </button>
           )}
         </div>
       )}
-      {model.marksUnavailable && <small>日期标记暂不可用，仍可按日期查看内容。</small>}
+      {model.marksUnavailable && <small>日历标记暂时无法加载</small>}
       {feedback && (
         <div role={feedback.error ? 'alert' : 'status'} data-app-notice={feedback.code}>
           {feedback.text}
@@ -145,15 +146,15 @@ function Notices({ model }: { model: DocumentModel }) {
           data-local
         >
           {local}
-          {draft && dirty ? ' · 未提交' : ''}
+          {draft && dirty && local === '本机草稿已保存' ? '，尚未同步' : ''}
         </small>
       )}
       {readOnly && remote && !('readonlyRows' in remote) && (
-        <aside>条目含未知字段，仅供阅读。{(draft || pending) && '本机编辑状态已保留。'}</aside>
+        <aside>当前版本仅支持查看，更新 EAR 后再编辑。{(draft || pending) && '草稿已保留。'}</aside>
       )}
       {running && (
         <div className="ae-progress" data-generation="running" aria-live="polite">
-          {model.paused ? '已暂停自动刷新，请手动重试。' : '正在生成，完成后将自动刷新。'}
+          {model.paused ? '自动刷新已暂停，请点击刷新。' : '正在生成…'}
         </div>
       )}
       {generation?.status === 'failed' && (
@@ -207,7 +208,7 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
     else act(a)
   }
   const add = inline && page.operations.includes('add') && (
-    <AddRow add={() => begin('tail')} disabled={(list?.length ?? 0) >= 100} />
+    <AddRow page={page} add={() => begin('tail')} disabled={(list?.length ?? 0) >= 100} />
   )
   return (
     <section className="ae-sheet" aria-label={page.section}>
@@ -237,14 +238,14 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
       <Notices model={model} />
       {!saving && (pending || conflict) && (
         <div className="ae-conflict" role="alert">
-          <b>{pending ? '结果待核对' : '版本冲突 · 草稿已保留'}</b>
+          <b>{pending ? '还不能确认是否成功' : '其他设备有更新，草稿已保留'}</b>
           <p>
             {pending
-              ? '操作可能已完成。请核对服务器内容，系统不会重复提交。'
-              : '另一端更新了这一天的内容。请先复制需要保留的更改，再放弃旧草稿，重新编辑。'}
+              ? '请先核对最新内容，不要重复操作。'
+              : '请先复制想保留的内容，再放弃旧草稿并重新编辑。'}
           </p>
           <details>
-            <summary>查看服务器内容</summary>
+            <summary>对比最新内容</summary>
             {doc?.list.length ? (
               <Fields page={page} list={doc.list} comparison />
             ) : (
@@ -301,9 +302,9 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
           }
           message={
             confirm === 'ack'
-              ? '确认已检查本次操作的结果。只清除待确认状态，保留现有草稿，不再提交请求。'
+              ? '确认后保留草稿，不会再次发送。'
               : confirm.intent === 'discard'
-                ? '尚未提交的修改将丢失，服务器内容不会改变。'
+                ? '本机修改会丢失，服务器上的内容不变。'
                 : '该操作可能更改已有内容。'
           }
           approve={

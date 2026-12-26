@@ -99,13 +99,13 @@ export function transferActions(
         type: 'warning',
         defaultId: 0,
         cancelId: 0,
-        buttons: ['取消', '确认修改'],
-        message: '确认当前账号的传输设置？',
+        buttons: ['取消', additions.length ? '开启自动上传' : '更改保留时间'],
+        message: additions.length ? '为这个账号开启自动上传？' : '缩短本地文件保留时间？',
         detail: [
           origin,
           `账号：${identity.user?.username}（${owner.userId}）`,
           additions.length
-            ? `仅新产生的${additions.map((k) => (k === 'microphone' ? '麦克风录音' : '导入文件')).join('和')}会自动上传，不补发历史资料。请勿将真实录音发送至共享测试环境。`
+            ? `仅自动上传今后新增的${additions.map((k) => (k === 'microphone' ? '麦克风录音' : '导入文件')).join('和')}。不会补传旧文件。请勿上传真实录音。`
             : '',
           shorter
             ? `已确认上传满 ${next.retention} 天的副本也将纳入清理。仅在线核对远端完整内容后移到系统回收站。`
@@ -145,7 +145,7 @@ export function transferActions(
       job.total = item.file_size_bytes
       if (window.isDestroyed() || job.controller.signal.aborted) return null
       const result = await dialog.showSaveDialog(window, {
-        title: '另存服务器原件（请选择新文件）',
+        title: '下载到电脑（请使用新文件名）',
         defaultPath: defaultFilename(item),
       })
       if (result.canceled || !result.filePath || job.controller.signal.aborted) return null

@@ -137,11 +137,20 @@ export function Fields({
   ))
 }
 
-export function AddRow({ add, disabled }: { add: () => void; disabled: boolean }) {
+export function AddRow({
+  add,
+  disabled,
+  page,
+}: {
+  add: () => void
+  disabled: boolean
+  page: AppPage
+}) {
+  const field = page.fields.length === 1 ? page.fields[0]?.label : null
   return (
     <button className="ae-new" disabled={disabled} onClick={add}>
       <Icon name="plus" size={16} />
-      添加条目
+      {field && [...field].length <= 6 ? `添加${field}` : '新增一项'}
     </button>
   )
 }
@@ -349,7 +358,7 @@ export function EditList({
         )
       })}
       <div className="ae-add">
-        {canAdd && <AddRow add={add} disabled={full} />}
+        {canAdd && <AddRow page={page} add={add} disabled={full} />}
         {full && <small>已达到 100 条上限</small>}
         {undo && (
           <button className="link" disabled={full} onClick={restore}>

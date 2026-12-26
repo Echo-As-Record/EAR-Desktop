@@ -47,7 +47,7 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
       () => window.ear.download(id),
       (result) => {
         setReceipt(result)
-        feedback('', result ? '下载完成，SHA-256 校验通过' : '已取消下载')
+        feedback('', result ? '下载完成，文件已核对' : '已取消下载')
       },
     )
   }
@@ -76,7 +76,7 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
       {downloadActive && (
         <div className="lb-progress">
           <div className="row">
-            <b>{downloading ? '下载并核验原件' : '准备下载…'}</b>
+            <b>{downloading ? '正在下载并检查文件' : '准备下载…'}</b>
             <button className="quiet" disabled={canceling} onClick={() => void cancel()}>
               取消下载
             </button>
@@ -104,12 +104,11 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
       >
         {(row) => (
           <>
-            <FileSummary item={row} status="已保存到服务器" />
-            <small>下载仅导出原件，不会新建本地资料。</small>
+            <FileSummary item={row} status="已上传" />
             <div className="lb-actions">
               <button disabled={disabled} onClick={() => download(row.id)}>
                 <Icon name="download" size={15} />
-                下载原件
+                下载到电脑
               </button>
               <button
                 className="quiet"
@@ -125,7 +124,7 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
             </div>
             {receipt?.id === row.id && (
               <details className="lb-receipt">
-                <summary>下载校验回执</summary>
+                <summary>下载详情</summary>
                 <code>
                   原始数据 ID：{receipt.id}
                   <br />

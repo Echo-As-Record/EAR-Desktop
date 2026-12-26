@@ -334,7 +334,21 @@
   gap: 8px;
   flex: none;
 }
-#page-actions > button {
+.new-audio {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.lb-blank .new-audio {
+  margin-top: 20px;
+  flex-direction: row-reverse;
+}
+.lb-blank .new-audio button {
+  padding: 9px 17px;
+  font-size: 14px;
+}
+#page-actions > button,
+#page-actions .new-audio button {
   padding: 6px 13px;
   min-height: 32px;
   font-size: 13px;
@@ -605,8 +619,26 @@
 .transfer-panels section:first-child {
   background: none;
 }
-.transfer-panels .empty {
-  min-height: 310px;
+.upload-empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 14px;
+  min-height: clamp(220px, 42vh, 420px);
+}
+.upload-empty .empty {
+  min-height: 0;
+  padding: 0;
+}
+.upload-empty button {
+  font-size: 13px;
+}
+.transfer-panels .library-heading {
+  flex-wrap: wrap;
+}
+.transfer-panels .library-heading button {
+  font-size: 12px;
+  padding-inline: 9px;
 }
 
 /* The launcher operates only on the current in-memory projections. */

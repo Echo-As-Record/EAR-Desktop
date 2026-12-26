@@ -49,21 +49,20 @@ function SignedOut({
       <section className="art">
         <Brand />
         <div className="intro">
-          <h1>从一段声音开始</h1>
-          <p>录下此刻，随时回来翻阅。</p>
+          <h1>你的录音资料库</h1>
           <div className="graphic">
             <Wave />
           </div>
         </div>
         <button
           className="local-entry"
-          aria-label="本机资料"
+          aria-label="不登录，直接使用"
           disabled={session.busy && session.pending !== 'init'}
           onClick={() => change(true)}
         >
           <Icon name="local" size={22} />
           <span>
-            打开本机资料<small>无需登录，录音或导入 M4A</small>
+            不登录，直接使用<small>录音和导入的文件仅存本机</small>
           </span>
           <Icon name="forward" size={20} />
         </button>
@@ -71,7 +70,7 @@ function SignedOut({
       <section className="signin">
         <div>
           {session.pending === 'init' ? (
-            <div role="status">正在核验会话…</div>
+            <div role="status">正在登录…</div>
           ) : server ? (
             <ServerForm session={session} back={() => change(false)} />
           ) : (

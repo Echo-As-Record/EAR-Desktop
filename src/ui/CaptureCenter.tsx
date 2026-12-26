@@ -106,7 +106,7 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
       },
       (next) => {
         sync(next)
-        feedback('', '录音已保存到本地')
+        feedback('', library === 'local' ? '录音已存到本机' : '录音已存入账号文件')
         saved()
       },
     )
@@ -117,10 +117,10 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
         {view?.phase === 'running'
           ? '录音中'
           : view?.phase === 'starting'
-            ? '正在请求麦克风权限…'
+            ? '等待麦克风授权…'
             : view?.phase === 'saving'
               ? '正在保存…'
-              : '准备录音'}
+              : '准备就绪'}
       </span>
       <output role="timer" aria-label="录音时长">
         {clock(view?.seconds ?? 0)}
@@ -142,7 +142,7 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
         <span className="rec-ring" aria-hidden="true" />
         {view ? '停止录音' : '开始录音'}
       </button>
-      <small className="rec-privacy">请先取得录音同意。窗口隐藏或输入中断时会自动停止。</small>
+      <small className="rec-privacy">隐藏窗口或断开麦克风会停止录音</small>
     </div>
   )
 }
@@ -185,7 +185,7 @@ export function CaptureCenter({
       onClick={openSettings}
     >
       <Icon name="settings" size={16} />
-      采集设置
+      录音与导入设置
     </button>
   )
   return (
@@ -198,20 +198,19 @@ export function CaptureCenter({
         {file ? (
           <h2>导入音频</h2>
         ) : (
-          <nav aria-label="采集器" className="capture-modes">
+          <nav aria-label="添加方式" className="capture-modes">
             {[...modules].reverse().map((module) => (
               <button
                 key={module.id}
                 disabled={busy}
                 aria-pressed={module.id === selected}
-                title={module.name}
                 onClick={() => {
                   feedback('')
                   setSelected(module.id)
                 }}
               >
                 <Icon name={module.id === 'microphone' ? 'mic' : 'import'} size={16} />
-                {module.name}
+                {module.id === 'microphone' ? '麦克风录音' : '导入音频'}
               </button>
             ))}
           </nav>
@@ -223,11 +222,7 @@ export function CaptureCenter({
               <select
                 aria-label="保存到"
                 aria-describedby="capture-policy"
-                title={
-                  library === 'account'
-                    ? `账号资料 · ${snapshot.user.username}`
-                    : '本机资料 · 不归属账号'
-                }
+                title={library === 'account' ? `账号文件 · ${snapshot.user.username}` : '仅本机'}
                 value={library}
                 disabled={busy || !!file}
                 onChange={(event) => {
@@ -235,29 +230,31 @@ export function CaptureCenter({
                   changeLibrary(event.target.value === 'local' ? 'local' : 'account')
                 }}
               >
-                <option value="account">账号资料 · {snapshot.user.username}</option>
-                <option value="local">本机资料 · 不归属账号</option>
+                <option value="account">账号文件 · {snapshot.user.username}</option>
+                <option value="local">仅本机</option>
               </select>
             ) : (
-              <strong>本机资料</strong>
+              <strong>仅本机</strong>
             )}
           </div>
           <small id="capture-policy" className="capture-policy">
             {library === 'local'
-              ? '不会自动上传。同一系统账户的使用者也能查看。'
+              ? '不上传，共用此电脑账户的人可见'
               : !policy
-                ? '请在「同步」中确认是否自动上传。'
+                ? '自动上传状态待确认'
                 : policy.auto[selected]
                   ? `${policy.paused || snapshot.offline ? '恢复后自动上传至' : '自动上传至'} ${snapshot.origin}`
-                  : '不会自动上传。'}
+                  : '手动上传'}
           </small>
         </div>
       </div>
       {!settings[selected].enabled ? (
         <div className="capture-blank">
           <Icon name={selected === 'microphone' ? 'mic' : 'import'} size={28} />
-          <h2>{selected === 'microphone' ? '麦克风' : '文件导入'}已停用</h2>
-          <p>在「采集设置」中启用后即可使用。</p>
+          <h2>{selected === 'microphone' ? '麦克风录音' : '音频导入'}已关闭</h2>
+          <button disabled={busy} onClick={openSettings} aria-haspopup="dialog">
+            前往设置开启
+          </button>
         </div>
       ) : selected === 'microphone' ? (
         <MicPanel session={session} library={library} saved={saved} />
@@ -283,10 +280,11 @@ export function CaptureCenter({
                 sync(next)
                 feedback(
                   '',
-                  '已保存到本地' +
-                    (library === 'account' && next.items[0]?.pendingUpload
-                      ? '，已按授权加入上传队列'
-                      : ''),
+                  library === 'local'
+                    ? '已导入本机'
+                    : next.items[0]?.pendingUpload
+                      ? '已导入账号文件，等待上传'
+                      : '已导入账号文件',
                 )
                 saved()
               },
@@ -298,12 +296,7 @@ export function CaptureCenter({
           <span className="capture-file-icon">
             <Icon name="audio" size={31} />
           </span>
-          <h2>导入已有录音</h2>
-          <p>
-            选择一个 M4A 文件，填写录音开始时间。
-            <br />
-            请先确认保存位置和自动上传设置。
-          </p>
+          <h2>从电脑导入录音</h2>
           <button disabled={busy} aria-label="选择 M4A 文件" onClick={chooseFile}>
             <Icon name="import" />
             选择 M4A 文件
