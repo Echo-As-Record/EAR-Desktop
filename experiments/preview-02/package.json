@@ -1,0 +1,30 @@
+{
+  "name": "ear-desktop-preview-02",
+  "version": "0.2.0-experimental",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0 || ^26.0.0"
+  },
+  "scripts": {
+    "setup": "node scripts/upstream.mjs",
+    "verify": "node scripts/upstream.mjs --verify",
+    "build": "node markdown/build.mjs && node scripts/build.mjs",
+    "start": "npm run build && node scripts/run.mjs open",
+    "test:unit": "node --test tests/*.test.mjs",
+    "test:upstream": "node scripts/run.mjs upstream",
+    "test:node": "node scripts/run.mjs node",
+    "test:ui": "node scripts/run.mjs ui",
+    "test:markdown": "node tests/markdown.mjs",
+    "check": "npm run verify && npm run build && npm run test:unit && npm run test:upstream && npm run test:markdown && npm run test:node && npm run test:ui"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "electron": "45.8.2",
+    "mdast-util-from-markdown": "2.0.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rolldown": "1.5.1",
+    "vite": "8.4.4"
+  }
+}
