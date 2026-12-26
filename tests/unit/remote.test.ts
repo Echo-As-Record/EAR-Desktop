@@ -12,7 +12,7 @@ import {
 import { EarApi } from '../../src/infrastructure/http'
 import { Identity } from '../../src/modules/identity'
 
-const base = TEST_ORIGIN + '/api/dev0-1/raw-data'
+const base = TEST_ORIGIN + '/api/dev0-2/raw-data'
 const token = 'synthetic-session'
 const userId = 7
 const id = '01941f29-7c00-7a31-8d92-34a6d38c1e71'

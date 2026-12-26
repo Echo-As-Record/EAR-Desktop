@@ -22,6 +22,8 @@ const operations = [
   'download',
   'cancelDownload',
   'appsList',
+  'appGrants',
+  'appRemove',
   'appOpen',
   'appChange',
   'appCall',

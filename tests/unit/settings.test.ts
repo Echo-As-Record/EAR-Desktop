@@ -64,6 +64,25 @@ it('HTTPS origin 规范化；首次登记和冲突重试都不覆盖已知实例
   )
 })
 
+it('同实例升级协议不改上传授权，重启后不能降级或跨版本冒用实例', () => {
+  const first = settings.selectInstance(origin, account.instanceId, 'dev0-1')
+  settings.setAutoUpload(account, 'file-import', true)
+  expect(() =>
+    settings.ensureInstance('https://alias.example.org', first.instanceId, 'dev0-2'),
+  ).toThrow(StorageError)
+  expect(() => settings.upgradeInstance(origin, elsewhere.instanceId)).toThrow(StorageError)
+  expect(settings.instance(origin)).toEqual(first)
+  settings.upgradeInstance(origin, account.instanceId)
+  settings = new Settings(db)
+  expect(settings.selectedInstance(first)).toEqual({ ...first, protocol: 'dev0-2' })
+  expect(settings.autoUpload(account, 'file-import')).toBe(true)
+  expect(() => settings.selectInstance(origin, account.instanceId, 'dev0-1')).toThrow(StorageError)
+  expect(() =>
+    settings.ensureInstance('https://alias.example.org', first.instanceId, 'dev0-1'),
+  ).toThrow(StorageError)
+  expect(settings.instance(origin)?.protocol).toBe('dev0-2')
+})
+
 it('唯一选定的目标跨启动保留，拒绝其他主机冒用既有实例 ID', () => {
   const first = settings.ensureInstance(origin, account.instanceId, 'dev0-1')
   expect(settings.selectedInstance(first)).toEqual(first)

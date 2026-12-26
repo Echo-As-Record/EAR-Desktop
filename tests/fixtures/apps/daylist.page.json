@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "type": "Page",
+  "id": "daylist",
+  "title": "随手清单",
+  "requires": ["dated_list", "editable_list", "protected_draft"],
+  "filters": [
+    {"type": "DatePicker", "label": "日期", "bind": "view.date", "marks": "data.index.days"}
+  ],
+  "content": [{
+    "type": "Section",
+    "title": "这一天的事",
+    "content": [{
+      "type": "List", "bind": "draft.items", "key": "id",
+      "operations": ["add", "remove", "move"],
+      "read": [{"type": "Text", "bind": "item.text", "format": "plain", "role": "body"}],
+      "edit": [{"type": "TextField", "bind": "item.text", "label": "事项", "multiline": true, "required": true, "max_chars": 512}]
+    }]
+  }],
+  "actions": [
+    {"type": "Action", "id": "edit", "label": "编辑", "intent": "edit", "priority": "primary", "destructive": false, "when": [{"flag": "editing", "is": false}]},
+    {"type": "Action", "id": "discard", "label": "放弃修改", "intent": "discard", "priority": "secondary", "destructive": false, "when": [{"flag": "editing", "is": true}]},
+    {"type": "Action", "id": "save", "label": "保存清单", "intent": "save", "priority": "primary", "destructive": false, "when": [{"flag": "editing", "is": true}, {"flag": "valid", "is": true}]},
+    {"type": "Action", "id": "delete", "label": "删除当天清单", "intent": "delete", "priority": "secondary", "destructive": true, "when": [{"flag": "exists", "is": true}, {"flag": "editing", "is": false}]}
+  ],
+  "document": {"source": "data.load.sheet", "list_field": "items"},
+  "calls": {
+    "index": {"service": "example.daylist", "version": "1.0", "method": "days", "arguments": {"start_date": "view.start_date", "end_date": "view.end_date"}},
+    "load": {"service": "example.daylist", "version": "1.0", "method": "read", "arguments": {"date": "view.date"}},
+    "save": {"service": "example.daylist", "version": "1.0", "method": "put", "arguments": {"date": "view.date", "id": "draft.id", "base_revision": "draft.base_revision", "items": "draft.list"}},
+    "delete": {"service": "example.daylist", "version": "1.0", "method": "remove", "arguments": {"date": "view.date", "id": "data.id", "base_revision": "data.revision"}}
+  }
+}

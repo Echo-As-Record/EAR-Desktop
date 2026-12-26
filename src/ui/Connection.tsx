@@ -88,7 +88,9 @@ export function ServerForm({ session, back }: { session: Session; back: () => vo
             </dd>
             <dt>版本与模式</dt>
             <dd>
-              {candidate.info.server_version} · dev0-1 · {candidate.info.mode}
+              {candidate.info.server_version} ·{' '}
+              {candidate.info.api_versions.includes('dev0-2') ? 'dev0-2' : 'dev0-1'} ·{' '}
+              {candidate.info.mode}
             </dd>
           </dl>
           <p>请与管理员核对以上信息。切换后需重新登录，不迁移原账号的本地副本。</p>

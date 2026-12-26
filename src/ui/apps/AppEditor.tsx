@@ -343,7 +343,11 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
   } = model
   const edit = actions.find((a) => a.intent === 'edit')
   const [confirm, setConfirm] = useState<PageAction | 'ack' | null>(null)
-  const list = readOnly ? doc?.list : (draft?.list ?? doc?.list)
+  const list = page.readonly
+    ? remote?.readonlyRows
+    : readOnly
+      ? doc?.list
+      : (draft?.list ?? doc?.list)
   const generation = remote?.generation
   function choose(a: PageAction) {
     if (
@@ -377,7 +381,22 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
           ))}
         </div>
       </div>
-      {readError && <div role="alert">{readError}</div>}
+      {readError && (
+        <div role="alert">
+          {readError}
+          {model.canRequest && (
+            <button
+              className="quiet"
+              data-request-permission
+              disabled={loading}
+              onClick={model.requestPermission}
+            >
+              请求授权
+            </button>
+          )}
+        </div>
+      )}
+      {model.marksUnavailable && <small>日期标记暂不可用，仍可按日期查看内容。</small>}
       {feedback && (
         <div role={feedback.error ? 'alert' : 'status'} data-app-notice={feedback.code}>
           {feedback.text}
@@ -393,7 +412,7 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
           {draft && dirty ? ' · 未提交' : ''}
         </small>
       )}
-      {readOnly && (
+      {readOnly && !page.readonly && (
         <aside>条目含未知字段，仅供阅读。{(draft || pending) && '本机编辑状态已保留。'}</aside>
       )}
       {running && (
@@ -443,8 +462,8 @@ function Sheet({ page, model }: { page: AppPage; model: DocumentModel }) {
               disabled={saving || !!pending}
               replace={model.replace}
             />
-          ) : doc?.list.length ? (
-            <Fields page={page} list={doc.list} />
+          ) : list?.length ? (
+            <Fields page={page} list={list} />
           ) : (
             <div className="ae-empty">
               <Icon name="empty" size={30} />

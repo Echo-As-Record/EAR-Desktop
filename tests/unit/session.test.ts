@@ -23,6 +23,26 @@ function setup() {
   return { api, identity: new Identity(api, '01941f29-7c00-7a31-8d92-34a6d38c1e72') }
 }
 
+it('后台重验期间资料同步能看到已核验的协议；新请求仍须等待服务器身份匹配', async () => {
+  const { identity, api } = setup()
+  const current = { ...(await api.info()), api_versions: ['dev0-2', 'dev0-1'] }
+  api.info = async () => current
+  await identity.login(user.username, 'test-only')
+  let respond!: (info: Info) => void
+  api.info = () =>
+    new Promise((resolve) => {
+      respond = resolve
+    })
+  const operation = vi.fn()
+  const pending = identity.authorized(identity.account(), operation)
+  expect(identity.status.info).toEqual(current)
+  expect(operation).not.toHaveBeenCalled()
+  respond({ ...current, instance_id: '01941f29-7c00-7a31-8d92-34a6d38c1e72' })
+  await expect(pending).rejects.toThrow('协议不匹配')
+  expect(operation).not.toHaveBeenCalled()
+  expect(identity.status).toMatchObject({ user: null, info: null })
+})
+
 it('上传前重新核验身份，不向不匹配的账号发送', async () => {
   const { identity, api } = setup()
   await identity.login(user.username, 'test-only')

@@ -11,7 +11,8 @@
 ### 单账号及可信目标
 
 - 未登录时 `discover` 对规范化 HTTPS 来源匿名读取 `/info`，`configure` 只接受上次预览的来源和 ID，重新核对后才保存绑定。不同来源复用同一实例 ID 时拒绝绑定，防止本地资料被冒领。此限制不改变服务端的实例身份语义。首次绑定依赖用户核对管理员提供的地址和 ID。
-- `register` 调用 `POST /api/dev0-1/auth/register`，只接受普通用户 `201`；不自动登录，不自动重试。密码登录后复核 `/users/me`，记住登录失败时明确提示仅本次有效。受保护请求的 `401 unauthorized` 与 `401 invalid-credentials` 区分处理。
+- 协商优先 `dev0-2`。已绑定的旧 HTTPS 实例仅在同来源、同实例的正常 `/info` 明确声明新版后单向升级并持久化，不因请求出错而回退。仅有 `dev0-1` 时保留账号与原件路径，不发出应用请求。已登录时复核中的状态快照保留上次验证的显示信息，业务调用仍等待本次实例及用户校验，避免同步轮询短暂隐藏应用入口。
+- `register` 在已协商版本下调用 `POST /auth/register`，只接受普通用户 `201`；不自动登录，不自动重试。密码登录后复核 `/users/me`，记住登录失败时明确提示仅本次有效。受保护请求的 `401 unauthorized` 与 `401 invalid-credentials` 区分处理。
 - `state` 首次读取触发一次恢复。已验证会话在 UI 空闲时在线每 5 分钟、离线每分钟及收到联网事件时复核；可手动 `refresh`。主进程在访问资料和提交异步结果前核对身份，界面到期定时锁定。过期、撤销、目标不符或恢复时非网络错误不授予离线访问。远端退出 `204` 或明确的失效凭据完成退出；其他失败需用户确认仅本地退出。关闭窗口释放内存而不主动撤销远端会话。
 
 `Identity` 在登录前调用 `/info`，密码登录后以 `/users/me` 核对身份。`Capture` 交付原件；`Raw Data` 按空间保存 14 字段。`Transfer` 在发送前校验 SHA-256、实例及账号，以 UTF-8 JSON 文本 `metadata` 和原始文件 `file` 组成 multipart。仅 `201` 或 `200` 且 ID、大小、摘要一致才持久保存回执。`409` 不覆盖。传输进度与控制允许在发送期间通过受限 IPC 读取和操作。
@@ -34,7 +35,7 @@
 | Capture 采集管理 | 内置采集器、权限、配置、运行任务 | 任务开始时固定空间，接收采集结果并交给 Raw Data。采集器无权读取令牌、写业务表或直接上传。 |
 | Raw Data 原始数据 | 不可变的 14 个字段、原件、本地副本索引及展示名 | 按空间保存、查询、校验和读取。区分首次创建与保留身份的接收。数据本身没有全局“已上传”标志。 |
 | Transfer 传输管理 | 上传授权、目标、队列、进度、重试和回执 | 按任务读取指定副本，通过 Identity 核对目标，负责上传与下载。设备签收不等于服务端持久化。 |
-| Apps 声明式宿主 | 当前账号、安装、交付和短期页面票据、文档基线 | 经身份模块调用已登记服务，向渲染器返回白名单投影，不提供任意请求或文件接口。 |
+| Apps 声明式宿主 | 当前账号、模块 ID、契约指纹、短期页面票据、文档基线 | 经身份模块调用已登记服务，向渲染器返回白名单投影，不提供任意请求或文件接口。 |
 
 Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意图。业务模块通过公开能力接口协作，文件系统、SQLite、HTTP、系统凭据和原生采集由适配器实现。Capture 和 Transfer 都可使用 Raw Data，但 Raw Data 不调用 Transfer，保存成功本身不触发上传授权。
 
@@ -42,12 +43,13 @@ Electron 宿主组装模块并校验 IPC；React 展示状态并发出操作意�
 
 按 [D002](DECISIONS.md#d002)，外部文件及采集信息先作为原始数据；Core 生成基础记录，处理器经任务生成其他记录。跨多份原始数据的活动由相应应用管理。Desktop 不把上传回执、处理状态、记录和活动合为一种状态。
 
-按 [D010](DECISIONS.md#d010)，主程序只接收数据和静态页面描述。`appsList` / `appOpen` / `appChange` / `appCall` / `appDraft` / `appClose` 是应用专属桥接；本机草稿和关闭可在请求期间操作，应用调用独立串行，切换视图后旧票据失效。上传队列不承担应用写入。
+按 [D010](DECISIONS.md#d010)，主程序只接收数据和静态页面描述。`appsList` / `appGrants` / `appOpen` / `appChange` / `appRemove` / `appCall` / `appDraft` / `appClose` 是应用专属桥接；本机草稿和关闭可在请求期间操作，应用调用独立串行，切换视图后旧票据失效。上传队列不承担应用写入。
 
-- [HTTP 适配器](src/infrastructure/http/apps.ts)按实际目录发现应用，区分安装、交付、策略和文档修订。优先 `desktop`，仅在没有桌面描述时选 `default`。宿主校验[页面描述](src/modules/apps/descriptor.ts)、[槽位和收发内容](src/modules/apps/binding.ts)；不加载远程脚本、HTML、深链或图片。Markdown 经白名单映射到本机组件。额外条目字段只读，必要字段损坏则拒绝。
-- [应用会话](src/modules/apps/index.ts)校验已登录用户、当前安装和交付。添加从空授权开始；仅明确写操作返回匹配的 `403 permission-denied` 和 `permission_request` 时，重读目录、比对方法需求和缺失范围，原生确认后合并授权，不重放原操作。移除和撤权由用户再次确认，不删除应用私有文档。
-- [编辑器](src/ui/apps/useAppDocument.ts)按日期维护草稿、基线和待确认写入。提交前先持久化快照。`revision-conflict` 保留草稿，`POST /app-calls` 的 `policy-conflict` 表示结果未知，重读后由用户核对，不能换号重发。`PUT …/access` 冲突重新读取策略，不静默覆盖。`202` 仅是受理，前台轮询，连续失败暂停。
-- [应用草稿](src/infrastructure/app-drafts/index.ts)位于配置目录的 `app-drafts-v1`，和原件数据库分开。系统安全存储保护随机密钥，密文绑定来源、实例、账号、安装、交付、页面和日期；不支持明文降级。注销或移除不自动删除本地加密稿，必须原身份与交付重新取得访问资格才可恢复。旧交付草稿导出、永久撤权后的清理规则尚待确认。
+- [HTTP 适配器](src/infrastructure/http/apps.ts)从 `/modules` 重读在线模块，按三段式 ID 和 64 位小写十六进制 `app_revision` 选择资源和调用；不再传安装 UUID。优先 `desktop`，仅在未声明时选 `default`。校验[页面](src/modules/apps/descriptor.ts)与[收发内容](src/modules/apps/binding.ts)，不加载远程脚本、HTML、深链或图片。Markdown 经白名单映射，未知条目字段只读。`readonly_list` 只接受 `index/load`，不构造文档身份、编辑动作或草稿。
+- [应用会话](src/modules/apps/index.ts)按在线策略修订 `PUT /users/me/module-grants/{module_id}`，完整替换策略。首次添加从空权限开始；只有用户发起写操作或明确请求读取授权，并收到匹配的 `403 permission-denied` 和 `permission_request` 时，才重读目录、比对方法和缺失范围、原生确认，授权后不重放。读取 `granted_scopes` 的完整定义，写入只提交批准的范围 ID。同 ID 不同目标、用途或类别不能继承。
+- 模块失联不等于撤权。`GET /users/me/module-grants` 的本人修订只用于确认后 `DELETE …/{module_id}?base_policy_revision=…`，不能替换在线策略修订；移除不删除服务端文档。冲突重读，不能静默覆盖。
+- [编辑器](src/ui/apps/useAppDocument.ts)提交前持久化快照。`revision-conflict` 保留草稿，`POST /app-calls` 的 `policy-conflict` 表示结果未知，重读后由用户核对，不能换号重发。`202` 仅是受理，前台轮询，连续失败暂停。
+- [应用草稿](src/infrastructure/app-drafts/index.ts)按来源、实例、账号、模块、页面和日期在 `app-drafts-v2` 定位，另将契约指纹绑定到密文认证。读、覆盖和删除前均复核已有密文；系统安全存储保护随机密钥，不降级为明文。身份不明、指纹不符或损坏时锁定并保留。重读后检查文档 ID 与业务修订。旧 `app-drafts-v1` 不枚举、不接管、不清理。注销或移除不删除草稿，旧稿导出另议。
 
 [独立实验模块](experiments/preview-02/README.md)只验证 `dated_list`。它不在 `src` 下，不复用正式登录、资料库、IPC 或传输队列。模拟 HTTP、临时草稿和测试控制不构成正式安全能力；正式网络层仍只接受既有 HTTPS 目标。
 

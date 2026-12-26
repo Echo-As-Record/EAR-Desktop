@@ -20,28 +20,28 @@ export type AppExport = {
   slots: Record<string, AppSlot>
   needs: Record<string, AppNeeds>
 }
-export type AppSummary = {
+export type AppGrant = {
   id: string
-  installation_id: string
-  app_revision: string
+  role: 'app'
   policy_revision: string
+  enabled: boolean
+  granted_permissions: AppPermission[]
+  granted_scopes: AppScope[]
+}
+export type AppSummary = AppGrant & {
+  app_revision: string
   name: string
   version: string
-  enabled: boolean
-  availability: 'available' | 'partial' | 'unavailable'
-  granted_permissions: AppPermission[]
-  granted_scope_ids: string[]
+  description: string | null
   egress_scopes: AppScope[]
 }
 export type AppModule = AppSummary & {
-  role: 'app'
   requested_permissions: AppPermission[]
   ui: Record<string, { schema_version: number; requires: string[] }>
   exports: AppExport[]
 }
 export type AppMissing = {
   app_id: string
-  installation_id: string
   app_revision: string
   policy_revision: string
   service: string
@@ -57,7 +57,6 @@ export type AppPolicy = {
 }
 export type AppCall = {
   app_id: string
-  installation_id: string
   app_revision: string
   service: string
   version: string
@@ -85,6 +84,7 @@ export type PageAction = {
   when: AppCondition[]
 }
 export type AppPage = {
+  readonly: boolean
   id: string
   title: string
   section: string
@@ -99,6 +99,7 @@ export type AppRow = Record<string, string>
 export type AppDocument = { id: string; revision: string; list: AppRow[] }
 export type AppGeneration = { status: 'idle' | 'running' | 'failed'; reason?: string }
 export type AppRequest = {
+  userInitiated?: boolean
   slot: AppSlot
   date: string
   timezone?: string
@@ -112,6 +113,7 @@ export type AppResult =
   | {
       slot: 'load'
       doc: AppDocument | null
+      readonlyRows?: AppRow[] | null
       generation: AppGeneration
       readOnly: boolean
       conditions: Record<string, boolean>
@@ -128,4 +130,4 @@ export type AppSnapshot = {
   draft: AppDraft | null
   pending: { request: AppRequest; time: number } | null
 }
-export type AppChange = 'add' | 'remove' | 'revoke'
+export type AppChange = 'add' | 'revoke'

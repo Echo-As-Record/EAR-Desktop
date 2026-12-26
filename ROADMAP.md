@@ -17,15 +17,16 @@
 ## 阶段 7 界面与验收
 
 - [x] 依据会后方向重组[工作台](src/ui/Workspace.tsx)：资料按位置切换、采集独立、同步状态下沉、应用动态加入侧栏。删除独立服务器记录页和专属接口，不删除用户资料。
-- [x] [主程序声明式应用](README.md#使用声明式应用)：按安装发现、零授权添加、受限按日文档渲染、加密草稿、保存及冲突恢复，见[合成窗口验收](tests/e2e/apps.spec.ts)。
-- [ ] 在明确授权的实例验证实际应用安装、系统密钥保护和手机/电脑跨端读回。应用可用性以实时目录为准，不以历史样例或公开 OpenAPI 推断。
+- [x] [主程序声明式应用](README.md#使用声明式应用)：`dev0-2` 模块发现、空权限添加、本人授权独立撤销、加密草稿和冲突恢复。候选 `readonly_list` 只在[合成窗口](tests/e2e/apps.spec.ts)验证，未接入真实统计业务。
+- [x] 2026-12-26 macOS 26.7.3 arm64，Electron 45.8.2，独立用户目录，在 [20002 / Core 0.9.0](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-8064990988) 通过真实登录发现随手清单，零权限添加，空白日期新增两项、重排、保护本机草稿、保存一次、离开页面再打开，正文、顺序、条目 ID 一致，退出联调会话。未清理原件或文档。
+- [ ] 另约 Phone 真机：同一合成账号、不同设备身份，互读、双向旧修订冲突、撤权锁定与重新添加。另验系统密钥跨重启恢复。单机读回和双 HTTP 会话不能代替跨设备验证。
 - [x] [布局回归](tests/e2e/layout.spec.ts)覆盖访客模式、登录、最小 800×640 窗口、采集设置、传输和服务器上的原始数据，以及浅色与深色显示。
 - [x] [设置对齐](https://github.com/Echo-As-Record/EAR-Desktop/pull/17#issuecomment-7978242909)：统一账号、本机读取、本地保存、接收方和这台电脑；[窗口回归](tests/e2e/settings.spec.ts)区分全局暂停与关闭自动上传，覆盖撤销编辑、快捷入口和换服确认。
 - [x] 2026-12-21 [Staging 应用重启验收](https://github.com/Echo-As-Record/Echo-As-Record/issues/115#issuecomment-7905052155)：Desktop `c994a72` 与 Server `67e7841`，同账号前后独立下载的 5,777 字节合成文件、14 字段和回执一致，无补传。不涉及数据库重启或灾备恢复。
 - [x] [EarRecorder #30 合成样本补验](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-7984969322)：手机端同学操作 iPhone 15 Build 184 与 macOS Desktop `dfd7b1a`。全部 45 页内目标唯一、14 字段与回执一致、下载逐字节相同，Desktop 只读。[技术验收通过](https://github.com/Echo-As-Record/EarRecorder/issues/30#issuecomment-8016820040)，复用已有账号，不含专用账号隔离验收。
 - [ ] 正式发行配置、安装和升级、Windows 真实联调、真实设备及异常网络验收。界面就绪不等于可正式发布。
 
-并行实验：[D010](DECISIONS.md#d010) 的 [Preview 0.2 模块](experiments/preview-02/README.md)已用同一渲染器完成 macOS 双应用首轮读写、排序、冲突和账号隔离[验证与反馈](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7979340620)。已按 [#122](https://github.com/Echo-As-Record/Echo-As-Record/pull/122) 对齐未知字段只读和外发范围失效测试。已刷新[联调类型快照](CONTRIBUTING.md#更新类型快照)，[实际日报安装与跨端读写](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-8055319297)、正式鉴权和受保护草稿另验。实验不作为当前原始数据交付前提。
+历史实验：[D010](DECISIONS.md#d010) 的 [Preview 0.2 模块](experiments/preview-02/README.md)已完成早期两应用[验证与反馈](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-7979340620)。现在主程序按[联调类型快照](CONTRIBUTING.md#更新类型快照)和实际目录加载应用，旧日报不再是线上联调目标。
 
 ## 阶段 6.5 审计整改
 

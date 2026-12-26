@@ -10,7 +10,7 @@ export type BoundTarget = TransportTarget & { readonly instanceId: string }
 
 export interface TransportRequest {
   readonly path: string
-  readonly method: 'GET' | 'POST' | 'PUT'
+  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   readonly headers: Headers
   readonly body?: string | FormData
   readonly signal: AbortSignal
@@ -24,6 +24,8 @@ export interface RequestTransport {
 }
 
 function normalize(target: TransportTarget): TransportTarget {
+  if (target.protocol !== 'dev0-1' && target.protocol !== 'dev0-2')
+    throw new InstanceMismatch('未知协议，未建立传输绑定。')
   let address = target.address
   if (target.channel === 'https') {
     try {
@@ -71,6 +73,8 @@ export class HttpsTransport implements RequestTransport {
     ) {
       throw new InstanceMismatch('未绑定的通道仅可匿名发现服务。')
     }
+    if (path !== '/info' && !path.startsWith(`/api/${this.target.protocol}/`))
+      throw new InstanceMismatch('接口路径与已绑定的协议不匹配。')
     const response = await this.send(url, {
       method,
       headers,

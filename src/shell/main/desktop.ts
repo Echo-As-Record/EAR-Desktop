@@ -5,7 +5,13 @@ import { microphone } from '../../collectors/microphone'
 import { WavRecorder } from '../../infrastructure/audio'
 import { build, environmentFor, profileFor } from './environment'
 import { type DesktopBridge, type Snapshot } from '../../contracts/desktop'
-import { ApiError, EarApi, InstanceMismatch, discoverInstance } from '../../infrastructure/http'
+import {
+  ApiError,
+  EarApi,
+  InstanceMismatch,
+  discoverInstance,
+  preferredProtocol,
+} from '../../infrastructure/http'
 import { httpsOrigin, type InstanceBinding } from '../../infrastructure/settings'
 import { LocalStore, inspectAudio, spaceKey, uuid7 } from '../../infrastructure/storage'
 import { failure, publicFailure } from './errors'
@@ -29,7 +35,7 @@ export async function registerDesktop(
   const drafts = new AppDraftStore(root, safeStorage)
   const { defaultTarget } = profileFor(build)
   const initial = settings.selectedInstance(
-    settings.ensureInstance(defaultTarget.origin, defaultTarget.instanceId, 'dev0-1'),
+    settings.ensureInstance(defaultTarget.origin, defaultTarget.instanceId, 'dev0-2'),
   )
   try {
     await store.recover()
@@ -40,7 +46,7 @@ export async function registerDesktop(
   }
   function bind(binding: InstanceBinding) {
     const { origin, instanceId } = binding
-    const api = new EarApi(fetch, binding)
+    const api = new EarApi(fetch, binding, () => settings.upgradeInstance(origin, instanceId))
     const deviceId = store.deviceId
     const identity = new Identity(api, deviceId, instanceId, {
       read: () => credentials.loadSession(origin, instanceId, deviceId)?.login ?? null,
@@ -151,7 +157,7 @@ export async function registerDesktop(
     () => target.origin,
   )
   let restorePending = true
-  let preview: { origin: string; instanceId: string } | null = null
+  let preview: InstanceBinding | null = null
   const reset = () => {
     target.apps.reset()
     target.transfer.suspend()
@@ -198,7 +204,7 @@ export async function registerDesktop(
       const origin = httpsOrigin(input)
       const info = await discoverInstance(origin)
       if (current() !== window) throw new SessionError('窗口已关闭。')
-      preview = { origin, instanceId: info.instance_id }
+      preview = { origin, instanceId: info.instance_id, protocol: preferredProtocol(info) }
       return info
     },
     configure: async (window, input, id) => {
@@ -207,12 +213,22 @@ export async function registerDesktop(
       preview = null
       if (!pending || pending.origin !== input || pending.instanceId !== id)
         throw new SessionError('请重新检查服务器并确认身份。')
-      const next = bind({ ...pending, protocol: 'dev0-1' })
+      const prior = settings.instance(pending.origin)
+      if (
+        prior &&
+        (prior.instanceId !== pending.instanceId ||
+          (prior.protocol === 'dev0-2' && pending.protocol !== 'dev0-2'))
+      )
+        throw new SessionError('已确认的服务器身份或协议发生变化。')
+      const next = bind(pending)
       await next.identity.connect()
       if (current() !== window) throw new SessionError('窗口已关闭。')
+      settings.ensureInstance(pending.origin, pending.instanceId, next.api.protocol)
+      if (next.api.protocol === 'dev0-2')
+        settings.upgradeInstance(pending.origin, pending.instanceId)
+      settings.selectInstance(pending.origin, pending.instanceId, next.api.protocol)
       credentials.forgetSession()
       target.transfer.suspend()
-      settings.selectInstance(pending.origin, pending.instanceId)
       target = next
       capture.clear()
       return state()
@@ -333,6 +349,8 @@ export async function registerDesktop(
     download: (window, id) => target.transfer.download(window, id),
     cancelDownload: () => target.transfer.cancelDownload(),
     appsList: () => target.apps.list(),
+    appGrants: () => target.apps.grants(),
+    appRemove: (_w, id, revision) => target.apps.remove(id, revision),
     appOpen: (_w, id) => target.apps.open(id),
     appChange: (_w, id, delivery, policy, action) =>
       target.apps.change(id, delivery, policy, action),
@@ -375,6 +393,7 @@ export async function registerDesktop(
         'appDraft',
         'appClose',
         'appsList',
+        'appGrants',
         'appCall',
       ].includes(name)
       if (
@@ -384,7 +403,7 @@ export async function registerDesktop(
         return failure('busy', '请先停止录音。')
       if (busy && !concurrent && name !== 'micStop')
         return failure('busy', '操作进行中，请稍后再试。')
-      if (!['transfers', 'state', 'appsList', 'appDraft', 'appClose'].includes(name))
+      if (!['transfers', 'state', 'appsList', 'appGrants', 'appDraft', 'appClose'].includes(name))
         target.transfer.stopCleaning()
       const ownsLock = !busy && !concurrent
       if (ownsLock) busy = true

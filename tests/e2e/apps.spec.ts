@@ -11,6 +11,10 @@ import {
 type Driver = { events: string[]; choices: number[]; fault: string }
 const report = '个人日报'
 const rehearsal = '排练曲单'
+const daylist = '随手清单'
+const daylistId = 'example.daylist.main'
+const stats = '每日记录统计（UTC）'
+const statsId = 'example.record_count.main'
 const reportId = 'ear.daily_report.main'
 const day = '2026-12-21'
 
@@ -23,7 +27,7 @@ async function events(app: ElectronApplication) {
 async function arrange(
   app: ElectronApplication,
   choices: number[] = [],
-  fault: '' | 'revision' | 'policy' | 'extended' | 'disabled' = '',
+  fault: '' | 'revision' | 'policy' | 'extended' | 'disabled' | 'offline-conflict' = '',
 ) {
   await app.evaluate(
     (_, options) => {
@@ -63,14 +67,14 @@ function controls(page: Page) {
     card(name).getByRole('button', { name: action, exact: true })
   const intent = (slot: string) => page.locator(`[data-intent="${slot}"]`)
   const rows = page.locator('article[data-row]')
-  const date = page.getByLabel('选择日期', { exact: true })
   const add = async (name: string) => {
     await manage(name, '添加').click()
     await expect(manage(name, '打开')).toBeVisible()
     await expect(button(name)).toBeEnabled()
   }
-  const open = async (name: string) => {
+  const open = async (name: string, label = '选择日期') => {
     await button(name).click()
+    const date = page.getByLabel(label, { exact: true })
     await expect(date).toBeEnabled()
     await date.fill(day)
     await expect(page.locator('[data-intent]').first()).toBeVisible()
@@ -97,7 +101,7 @@ async function snapshot(page: Page, name: string) {
     })
 }
 
-test('应用目录只显示应用；两份声明通过同一编辑器创建、重排、重读并按安装隔离草稿', async () => {
+test('应用目录只显示应用；两份声明通过同一编辑器创建、重排、重读并按模块隔离草稿', async () => {
   await launch(async (page, app) => {
     const { button, manage, open, add, save, intent, rows, draftSaved, keys } = controls(page)
     await page.emulateMedia({ colorScheme: 'light' })
@@ -227,11 +231,9 @@ test('主动生成才询问全部记录；拒绝或授予均不代为重发，�
       const denied = log.indexOf('denied:403')
       expect(denied).toBeGreaterThan(log.indexOf(`generate:${reportId}`))
       expect(log.indexOf(expected, denied + 1)).toBeGreaterThan(denied)
-      expect(
-        log
-          .slice(denied + 1, log.indexOf(expected, denied + 1))
-          .some((s) => s === 'catalog' || s === `entry:${reportId}`),
-      ).toBe(true)
+      expect(log.slice(denied + 1, log.indexOf(expected, denied + 1)).includes('catalog')).toBe(
+        true,
+      )
       expect(log.filter((s) => s.startsWith('generate:'))).toHaveLength(1)
       expect(log.filter((s) => s.startsWith('access:'))).toHaveLength(answer)
       await expect(rows.first()).toContainText('无额外授权的手写日报')
@@ -251,16 +253,17 @@ test('主动生成才询问全部记录；拒绝或授予均不代为重发，�
     await manage(report, '移除').click()
     await expect.poll(() => events(app)).toContainEqual(expect.stringMatching(/^confirm:.*:0$/))
     await expect(button(report)).toBeVisible()
-    expect((await events(app)).some((s) => s.startsWith('access:'))).toBe(false)
+    expect((await events(app)).some((s) => /^(access|revoke):/.test(s))).toBe(false)
     await manage(report, '移除').click()
     await expect(button(report)).toHaveCount(0)
-    expect(await events(app)).toContain(`access:${reportId}:removed`)
+    expect(await events(app)).toContain(`revoke:${reportId}`)
     await add(report)
     await open(report)
     await expect(rows.first()).toContainText('无额外授权的手写日报')
-    expect(
-      (await events(app)).filter((s) => s.startsWith('access:') || s.startsWith('delete:')),
-    ).toEqual([`access:${reportId}:removed`, `access:${reportId}:none`])
+    expect((await events(app)).filter((s) => /^(access|revoke|delete):/.test(s))).toEqual([
+      `revoke:${reportId}`,
+      `access:${reportId}:none`,
+    ])
   })
 })
 
@@ -325,5 +328,157 @@ test('交付出现扩展字段只读，不覆盖草稿；服务端停用后关�
     expect(
       (await events(app)).filter((entry) => /^(save|access|generate|delete):/.test(entry)),
     ).toEqual([])
+  })
+})
+
+test('随手清单：原始声明零授权添加、两项排序读回与冲突草稿保留', async () => {
+  await launch(async (page, app) => {
+    const { button, open, add, save, rows, draftSaved, keys, intent } = controls(page)
+    await page.emulateMedia({ colorScheme: 'light' })
+    await button('添加应用').click()
+    await add(daylist)
+    await open(daylist, '日期')
+    await expect(page.getByText('这一天还没有内容')).toBeVisible()
+    await expect(intent('generate')).toHaveCount(0)
+    const first = rows.first().getByLabel('事项', { exact: true })
+    await button('编辑').click()
+    await button('添加条目').click()
+    for (const invalid of ['   ', '测'.repeat(513)]) {
+      await first.fill(invalid)
+      await expect(button('保存清单')).toHaveCount(0)
+    }
+    await first.fill('核对清单和保存日期')
+    await button('添加条目').click()
+    await rows.last().getByLabel('事项', { exact: true }).fill('检查重排顺序')
+    const original = await keys()
+    expect(new Set(original).size).toBe(2)
+    await button('上移').last().press('Enter')
+    await draftSaved()
+    await save()
+    await button('资料').click()
+    await open(daylist, '日期')
+    await expect(rows).toHaveCount(2)
+    expect(await keys()).toEqual(original.reverse())
+    await expect(rows.first()).toContainText('检查重排顺序')
+    await expect(rows.last()).toContainText('核对清单和保存日期')
+    expect((await events(app)).filter((s) => /^(access|confirm|save|generate):/.test(s))).toEqual([
+      `access:${daylistId}:none`,
+      `save:${daylistId}`,
+    ])
+    await snapshot(page, 'daylist')
+    await button('后一天').click()
+    await expect(page.getByText('这一天还没有内容')).toBeVisible()
+    await button('编辑').click()
+    await save()
+    await expect(page.getByText('已保存空列表')).toBeVisible()
+    await arrange(app, [0, 1])
+    await button('删除当天清单').click()
+    await expect(page.getByText('已取消操作')).toBeVisible()
+    await expect(page.getByText('已保存空列表')).toBeVisible()
+    expect((await events(app)).some((s) => s.startsWith('delete:'))).toBe(false)
+    await button('删除当天清单').click()
+    await expect(page.getByText('这一天还没有内容')).toBeVisible()
+    await expect(button('删除当天清单')).toHaveCount(0)
+    expect((await events(app)).filter((s) => s.startsWith('delete:'))).toEqual([
+      `delete:${daylistId}`,
+    ])
+    await button('前一天').click()
+    await expect(rows).toHaveCount(2)
+    await button('编辑').click()
+    await first.fill('冲突后只保留在本机的合成草稿')
+    await draftSaved()
+    await arrange(app, [], 'revision')
+    await button('保存清单').click()
+    await expect(page.getByText(/版本冲突/).first()).toBeVisible()
+    await expect(first).toHaveValue('冲突后只保留在本机的合成草稿')
+    await button('资料').click()
+    await open(daylist, '日期')
+    await expect(first).toHaveValue('冲突后只保留在本机的合成草稿')
+    await expect(button('保存清单')).toBeDisabled()
+    await page.getByText('查看服务器内容', { exact: true }).click()
+    await expect(page.getByText('另一端的合成修订', { exact: true })).toBeVisible()
+    expect((await events(app)).filter((s) => /^(save|conflict|revoke|access):/.test(s))).toEqual([
+      `save:${daylistId}`,
+      'conflict:revision',
+    ])
+    await snapshot(page, 'daylist-conflict')
+  })
+})
+
+test('随手清单离线：从我的授权按撤销修订 DELETE，不再请求页面或调用业务', async () => {
+  await launch(async (page, app) => {
+    const { button, manage, add } = controls(page)
+    await button('添加应用').click()
+    await add(daylist)
+    await arrange(app, [1, 1], 'offline-conflict')
+    await button('刷新').click()
+    await expect(button(daylist)).toHaveCount(0)
+    const revoke = manage(daylistId, '撤销授权')
+    await expect(revoke).toBeEnabled()
+    await snapshot(page, 'offline-grant')
+    await revoke.click()
+    await expect
+      .poll(async () => {
+        const log = await events(app)
+        const conflict = log.indexOf('conflict:grant')
+        return conflict >= 0 && log.slice(conflict + 1).includes('grants')
+      })
+      .toBe(true)
+    await expect(revoke).toBeEnabled()
+    expect((await events(app)).filter((s) => /^(attempt-revoke|revoke):/.test(s))).toEqual([
+      `attempt-revoke:${daylistId}`,
+    ])
+    await revoke.click()
+    await expect.poll(() => events(app)).toContain(`revoke:${daylistId}`)
+    await expect(revoke).toHaveCount(0)
+    const log = await events(app)
+    expect(log.filter((s) => s === 'confirm:action:1')).toHaveLength(2)
+    expect(log.filter((s) => /^(access|load|index|page|revoke):/.test(s))).toEqual([
+      `revoke:${daylistId}`,
+    ])
+  })
+})
+
+test('候选只读统计：加载不请求授权；用户确认后手动刷新，仅显示查询结果', async () => {
+  await launch(async (page, app) => {
+    const { button, add, manage, rows } = controls(page)
+    await button('添加应用').click()
+    await add(stats)
+    await arrange(app, [0, 1])
+    await button(stats).click()
+    const ask = page.locator('[data-request-permission]')
+    await expect(ask).toBeEnabled()
+    expect((await events(app)).filter((s) => /^(access|confirm):/.test(s))).toEqual([])
+    await expect(page.locator('[data-intent],[data-local]')).toHaveCount(0)
+    await ask.click()
+    await expect.poll(() => events(app)).toContain('confirm:records:0')
+    expect((await events(app)).some((s) => s.startsWith('access:'))).toBe(false)
+    await expect(ask).toBeEnabled()
+    await ask.click()
+    await expect.poll(() => events(app)).toContain(`access:${statsId}:records.read`)
+    await expect(page.getByText(/授权已更新/)).toBeVisible()
+    await expect(rows).toHaveCount(0)
+    const log = await events(app)
+    expect(
+      log
+        .slice(log.lastIndexOf(`access:${statsId}:records.read`) + 1)
+        .some((s) => /^(load|index):/.test(s)),
+    ).toBe(false)
+    await button('刷新').click()
+    await expect(rows).toHaveCount(2)
+    await expect(rows.first()).toContainText('记录总数：3')
+    await expect(page.locator('[data-intent],[data-local]')).toHaveCount(0)
+    await expect(button('添加条目')).toHaveCount(0)
+    await snapshot(page, 'stats')
+    await button('添加应用').click()
+    await arrange(app, [1])
+    await manage(stats, '撤回授权').click()
+    await expect.poll(() => events(app)).toContain(`access:${statsId}:none`)
+    await expect(button(stats)).toBeEnabled()
+    await expect(manage(stats, '撤回授权')).toHaveCount(0)
+    await button(stats).click()
+    await expect(ask).toBeEnabled()
+    await expect(rows).toHaveCount(0)
+    expect((await events(app)).filter((s) => /^(save|delete|revoke|generate):/.test(s))).toEqual([])
   })
 })

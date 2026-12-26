@@ -2,6 +2,7 @@ import type { Account } from '../../contracts/desktop'
 import type { ErrorCode } from '../../contracts/errors'
 import type {
   AppCall,
+  AppGrant,
   AppMissing,
   AppModule,
   AppPermission,
@@ -26,12 +27,14 @@ export class AppError extends Error {
 }
 type Api = {
   apps(token: string): Promise<AppModule[]>
+  appGrants(token: string): Promise<AppGrant[]>
+  appRevoke(token: string, id: string, grantRevision: string): Promise<void>
   appInfo(token: string, id: string): Promise<AppModule>
   appPage(token: string, app: AppModule, variant: 'desktop' | 'default'): Promise<unknown>
   appAccess(token: string, app: AppModule, policy: AppPolicy): Promise<AppModule>
   appCall(token: string, call: AppCall, slot: AppSlot): Promise<unknown>
 }
-type Scope = Account & { installationId: string; revision: string; pageId: string; date: string }
+type Scope = Account & { moduleId: string; revision: string; pageId: string; date: string }
 export type AppPorts = {
   api: Api
   ticket: () => string
@@ -58,28 +61,28 @@ const permissions: Record<AppPermission, string> = {
 function summary(m: AppModule): AppSummary {
   const {
     id,
-    installation_id,
+    role,
     app_revision,
     policy_revision,
     name,
     version,
     enabled,
-    availability,
+    description,
     granted_permissions,
-    granted_scope_ids,
+    granted_scopes,
     egress_scopes,
   } = m
   return {
     id,
-    installation_id,
+    role,
     app_revision,
     policy_revision,
     name,
     version,
     enabled,
-    availability,
+    description,
     granted_permissions,
-    granted_scope_ids,
+    granted_scopes,
     egress_scopes,
   }
 }
@@ -98,7 +101,6 @@ function grantFor(app: AppModule, call: AppCall, missing: AppMissing) {
   if (
     !needs ||
     app.id !== missing.app_id ||
-    app.installation_id !== missing.installation_id ||
     app.app_revision !== missing.app_revision ||
     app.policy_revision !== missing.policy_revision ||
     call.service !== missing.service ||
@@ -106,7 +108,8 @@ function grantFor(app: AppModule, call: AppCall, missing: AppMissing) {
   )
     throw new AppError('应用权限已变化，请刷新后重试。')
   const required = needs.permissions.filter((p) => !app.granted_permissions.includes(p))
-  const scopeIds = needs.scope_ids.filter((id) => !app.granted_scope_ids.includes(id))
+  const approved = app.granted_scopes.map((scope) => scope.id)
+  const scopeIds = needs.scope_ids.filter((id) => !approved.includes(id))
   if (
     !equal(required, missing.missing_permissions) ||
     !equal(scopeIds, missing.missing_scope_ids) ||
@@ -123,7 +126,7 @@ function grantFor(app: AppModule, call: AppCall, missing: AppMissing) {
     enabled: true,
     base_policy_revision: app.policy_revision,
     granted_permissions: [...app.granted_permissions, ...required],
-    granted_scope_ids: [...app.granted_scope_ids, ...scopeIds],
+    granted_scope_ids: [...approved, ...scopeIds],
   }
   if (policy.granted_permissions.includes('data.egress') !== !!policy.granted_scope_ids.length)
     throw new AppError('外发授权范围不完整。')
@@ -131,14 +134,10 @@ function grantFor(app: AppModule, call: AppCall, missing: AppMissing) {
 }
 
 function sameDelivery(a: AppModule, b: AppModule) {
-  return (
-    a.id === b.id && a.installation_id === b.installation_id && a.app_revision === b.app_revision
-  )
+  return a.id === b.id && a.app_revision === b.app_revision
 }
 function available(m: AppModule) {
   if (!m.enabled) throw new AppError('应用已被移除或停用，请重新查看应用列表。')
-  if (m.availability === 'unavailable')
-    throw new AppError('应用暂不可用，请稍后重试。', 'app-unavailable')
 }
 
 export class AppHost {
@@ -175,7 +174,7 @@ export class AppHost {
     return owner
   }
   private async current(token: string, view: Active) {
-    const app = await this.ports.api.appInfo(token, view.app.installation_id)
+    const app = await this.ports.api.appInfo(token, view.app.id)
     this.view(view.ticket)
     if (!sameDelivery(view.app, app)) throw new AppError('应用已更新，请重新打开。')
     available(app)
@@ -187,6 +186,34 @@ export class AppHost {
       (await this.ports.api.apps(token)).map(summary),
     )
   }
+  async grants() {
+    return this.identity.authorized(this.online(), (token) => this.ports.api.appGrants(token))
+  }
+  // Removal is independent of online availability. Only the personal grant's
+  // revision is valid here; never silently replace it with the catalog revision.
+  async remove(id: unknown, grantRevision: unknown) {
+    const owner = this.online()
+    if (typeof id !== 'string' || typeof grantRevision !== 'string')
+      throw new AppError('授权信息无效。', 'invalid-input')
+    this.reset()
+    return this.identity.authorized(owner, async (token, guard) => {
+      const grants = await this.ports.api.appGrants(token)
+      guard()
+      const grant = grants.find((item) => item.role === 'app' && item.id === id)
+      if (!grant || grant.policy_revision !== grantRevision)
+        throw new AppError('授权已变化，请刷新后确认。')
+      if (
+        !(await this.ports.confirm(
+          '移除应用并撤销授权？',
+          `${id}\n将停用这款应用并撤销其全部授权，不删除已有文档或本机草稿。`,
+          '移除',
+        ))
+      )
+        throw new AppError('已取消。', 'paused')
+      guard()
+      await this.ports.api.appRevoke(token, id, grantRevision)
+    })
+  }
   async open(id: unknown): Promise<AppView> {
     const owner = this.online()
     if (typeof id !== 'string') throw new AppError('无效的应用标识。', 'invalid-input')
@@ -195,9 +222,8 @@ export class AppHost {
     const next = await this.identity.authorized(owner, async (token, guard) => {
       const app = await this.ports.api.appInfo(token, id)
       guard()
+      if (app.id !== id) throw new AppError('应用身份不一致，请重新打开。')
       available(app)
-      if (!this.ports.available())
-        throw new AppError('系统安全存储不可用，无法保护应用草稿。', 'secure-storage')
       let resource: 'desktop' | 'default'
       try {
         resource = variant(app)
@@ -205,11 +231,15 @@ export class AppHost {
         throw new AppError('这台电脑不支持该应用的页面版本或必要能力。', 'app-incompatible')
       }
       const page = await this.ports.api.appPage(token, app, resource)
+      let binding: Binding
       try {
-        return { owner, app, binding: bindPage(app, page), ticket: this.ports.ticket() }
+        binding = bindPage(app, page)
       } catch {
         throw new AppError('无法安全打开这个应用，请检查页面声明和服务版本。', 'app-incompatible')
       }
+      if (!binding.page.readonly && !this.ports.available())
+        throw new AppError('系统安全存储不可用，无法保护应用草稿。', 'secure-storage')
+      return { owner, app, binding, ticket: this.ports.ticket() }
     })
     if (this.epoch !== epoch) throw new AppError('页面已关闭。')
     this.active = next
@@ -217,35 +247,44 @@ export class AppHost {
   }
   async change(id: unknown, delivery: unknown, policy: unknown, action: unknown) {
     const owner = this.online()
-    if (typeof id !== 'string' || (action !== 'add' && action !== 'remove' && action !== 'revoke'))
+    if (typeof id !== 'string' || (action !== 'add' && action !== 'revoke'))
       throw new AppError('未知应用操作。', 'invalid-input')
     this.reset()
     return this.identity.authorized(owner, async (token, guard) => {
       const app = await this.ports.api.appInfo(token, id)
       guard()
       if (
+        app.id !== id ||
         app.app_revision !== delivery ||
         app.policy_revision !== policy ||
         app.enabled === (action === 'add')
       )
         throw new AppError('应用或权限已变化，请刷新后确认。')
+      if (
+        action === 'add' &&
+        app.granted_permissions.length &&
+        !(await this.ports.confirm(
+          `重新添加 · ${app.name}`,
+          `这款应用仍有保留授权。重新添加将清空已有授权，仅启用应用。已有文档不会删除。`,
+          '清空授权并添加',
+        ))
+      )
+        throw new AppError('已取消。', 'paused')
       if (action !== 'add') {
-        const remove = action === 'remove'
         if (
           !(await this.ports.confirm(
-            `${remove ? '移除应用' : '撤回授权'} · ${app.name}`,
-            remove
-              ? '将从当前账号移除应用并撤回全部授权。已有文档不会删除。'
-              : '将收回这款应用的全部权限，保留应用及已有文档。',
-            remove ? '移除' : '撤回授权',
+            `撤回授权 · ${app.name}`,
+            '将收回这款应用的全部权限，保留应用及已有文档。',
+            '撤回授权',
           ))
         )
           throw new AppError('已取消。', 'paused')
         guard()
       }
+      guard()
       return summary(
         await this.ports.api.appAccess(token, app, {
-          enabled: action !== 'remove',
+          enabled: true,
           base_policy_revision: policy,
           granted_permissions: [],
           granted_scope_ids: [],
@@ -258,6 +297,7 @@ export class AppHost {
     if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date))
       throw new AppError('日期无效。', 'invalid-input')
     const { owner, app, binding } = view
+    if (binding.page.readonly) throw new AppError('只读页面没有草稿。', 'invalid-input')
     if (view.loaded?.date !== date) throw new AppError('请先核实当前文档。')
     if (value !== undefined && view.loaded.readOnly)
       throw new AppError('当前只读，草稿保持不变。', 'invalid-input')
@@ -299,7 +339,7 @@ export class AppHost {
     const stored = this.ports.draft(
       {
         ...owner,
-        installationId: app.installation_id,
+        moduleId: app.id,
         revision: app.app_revision,
         pageId: binding.page.id,
         date,
@@ -350,7 +390,14 @@ export class AppHost {
   private async dispatch(ticket: unknown, input: unknown): Promise<AppResult> {
     const view = this.view(ticket)
     this.online()
-    const request = input as AppRequest
+    if (!input || typeof input !== 'object' || Array.isArray(input))
+      throw new AppError('应用请求无效。', 'invalid-input')
+    const { userInitiated, ...request } = input as AppRequest
+    if (
+      userInitiated !== undefined &&
+      (userInitiated !== true || request.slot !== 'load' || !view.binding.page.readonly)
+    )
+      throw new AppError('操作来源无效。', 'invalid-input')
     let call: AppCall
     try {
       call = makeCall(view.binding, request)
@@ -360,7 +407,7 @@ export class AppHost {
     const { slot, date } = request
     const write = slot !== 'load' && slot !== 'index'
     const loaded = view.loaded
-    if (write && (!loaded || loaded.date !== date || loaded.readOnly))
+    if (write && (view.binding.page.readonly || !loaded || loaded.date !== date || loaded.readOnly))
       throw new AppError('请先刷新并确认文档可编辑。', 'invalid-input')
     if (slot === 'generate' && loaded?.running)
       throw new AppError('已有生成任务，正在读取进度。', 'app-running')
@@ -399,8 +446,16 @@ export class AppHost {
           guard()
           this.view(ticket)
           const { status, problem, permission } = this.ports.classify(error)
-          if (write && status === 403 && problem === 'permission-denied' && permission)
-            return this.ask(token, guard, view, call, permission)
+          if (status === 403 && problem === 'permission-denied' && permission) {
+            // Only the read-only profile has an explicit read-grant flow.
+            // Close an editable sheet rather than leaving old protected data visible.
+            if (slot === 'load' && !view.binding.page.readonly)
+              throw new AppError('当前文档已不可访问。')
+            if (write || userInitiated) return this.ask(token, guard, view, call, permission)
+            grantFor(app, call, permission)
+            if (slot === 'load') delete view.loaded
+            throw new AppError('读取需要额外权限，请主动确认。', 'app-permission')
+          }
           if (status === 409 && problem === 'policy-conflict')
             throw new AppError('权限已变化，写入结果尚未确认，请核对当前内容。', 'app-policy')
           if (status === 409 && problem === 'revision-conflict')

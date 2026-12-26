@@ -7,4 +7,7 @@ coverage
 test-results
 playwright-report
 package-lock.json
+# Upstream's published page declarations, kept byte-for-byte for interoperability tests.
+tests/fixtures/apps/daylist.page.json
+tests/fixtures/apps/stats.page.json
 *.md

@@ -28,16 +28,16 @@ function month(date: string) {
 
 // Only copy declared strings. A valid load containing future row extensions
 // may be read, but is never an acceptable request or acknowledgement of a save.
-function rows(page: AppPage, id: string, input: unknown, allowExtensions: boolean) {
-  ensure(Array.isArray(input) && input.length <= 100)
-  const seen = new Set([id])
+function rows(page: AppPage, id: string | null, input: unknown, allowExtensions: boolean) {
+  ensure(Array.isArray(input) && input.length <= (page.readonly ? 1024 : 100))
+  const seen = new Set(id === null ? [] : [id])
   const list: AppRow[] = []
   let readOnly = false
   let chars = 0
   for (const raw of input) {
     const row = object(raw)
     ensure(Object.hasOwn(row, page.key))
-    const rowId = uuid(row[page.key])
+    const rowId = page.readonly ? text(row[page.key], 255) : uuid(row[page.key])
     ensure(!seen.has(rowId))
     seen.add(rowId)
     const result: AppRow = { [page.key]: rowId }
@@ -74,6 +74,7 @@ function sourceValues(page: AppPage, request: AppRequest): Record<string, unknow
     const { start, end } = month(date)
     return { 'view.start_date': start, 'view.end_date': end }
   }
+  ensure(!page.readonly)
   const required = ['slot', 'date', 'requestId', 'id', 'baseRevision']
   const base = request.baseRevision === null ? null : text(request.baseRevision, 1024)
   if (slot === 'save') {
@@ -191,6 +192,25 @@ export function checkReply(binding: Binding, request: AppRequest, input: unknown
   if (slot === 'load') {
     ensure(Object.hasOwn(result, binding.docKey))
     const raw = result[binding.docKey]
+    if (binding.page.readonly) {
+      // Read-only projections may have no document ID or revision, and their
+      // row keys are opaque (not necessarily UUIDs). Never invent write IDs.
+      let readonlyRows: AppRow[] | null = null
+      if (raw !== null) {
+        const value = object(raw)
+        ensure(Object.hasOwn(value, binding.dateKey) && value[binding.dateKey] === date)
+        ensure(Object.hasOwn(value, binding.listKey))
+        readonlyRows = rows(binding.page, null, value[binding.listKey], true).list
+      }
+      return {
+        slot,
+        doc: null,
+        readonlyRows,
+        readOnly: true,
+        generation: { status: 'idle' },
+        conditions: {},
+      }
+    }
     const state = raw === null ? { doc: null, readOnly: false } : document(binding, date, raw, true)
     const task: AppGeneration = binding.generationKey
       ? generation(result[binding.generationKey])

@@ -65,6 +65,7 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
   await launch('online', async (page) => {
     await expect(page.getByText(/已记住登录/)).toBeVisible()
     await expect(page.getByText(alt, { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '添加应用' })).toBeVisible()
   })
   await launch('revoked', async (page) => {
     await expect(page.getByLabel('用户名')).toBeVisible()
@@ -75,6 +76,32 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
   })
   await launch('offline', async (page) => {
     await expect(page.getByLabel('用户名')).toBeVisible()
+  })
+})
+
+test('自定义目标只提供 dev0-1：重启复核后保留基础资料能力，不显示应用入口', async () => {
+  await launch('legacy-alt', async (page) => {
+    await page.getByRole('button', { name: '更换服务器' }).click()
+    await page.getByLabel('服务器地址').fill('https://desktop-test.invalid')
+    await page.getByRole('button', { name: '检查服务器' }).click()
+    await page.getByRole('button', { name: '确认切换' }).click()
+    await expect(page.getByText('服务器已切换，请登录。')).toBeVisible()
+    await login(page)
+    await expect(page.getByRole('button', { name: '添加应用' })).toHaveCount(0)
+  })
+  await launch('legacy-alt', async (page) => {
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await expect(page.getByText(/已记住登录/)).toBeVisible()
+    await expect(button('添加应用')).toHaveCount(0)
+    await expect(page.getByText('我的应用', { exact: true })).toHaveCount(0)
+    await button('导入 M4A').click()
+    await page.getByLabel('录音开始时间').fill('2026-12-17T14:00')
+    await page.getByLabel('来源', { exact: true }).selectOption('voice_recorder')
+    await button('保存到本地').click()
+    await button('上传').click()
+    await expect(page.getByRole('status')).toHaveText('上传成功')
+    await button('服务器').click()
+    await expect(page.getByRole('article')).toContainText('ear-synthetic.m4a')
   })
 })
 

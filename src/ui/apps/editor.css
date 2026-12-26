@@ -126,6 +126,10 @@
 .app-editor .ae-controls button.link {
   padding-inline: 6px;
 }
+.app-editor [data-request-permission] {
+  font-size: 13px;
+  margin-inline-start: 12px;
+}
 .app-editor .ae-local,
 .app-editor .ae-progress {
   font-size: 12px;

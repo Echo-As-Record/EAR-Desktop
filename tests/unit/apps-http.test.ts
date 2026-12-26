@@ -1,22 +1,31 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { AppCall, AppMissing, AppModule, AppPolicy } from '../../src/contracts/apps'
-import { TEST_ORIGIN } from '../../src/contracts/desktop'
+import { TEST_INSTANCE, TEST_ORIGIN } from '../../src/contracts/desktop'
 import { ApiError, EarApi } from '../../src/infrastructure/http'
 
 const auth = 'synthetic-test-token'
-const root = `${TEST_ORIGIN}/api/dev0-1`
+const root = `${TEST_ORIGIN}/api/dev0-2`
 const id = (n: number) => `01941f29-7c00-7a31-8d92-${String(n).padStart(12, '0')}`
-const modulePath = `${root}/modules/${id(1)}`
+const modulePath = `${root}/modules/example.editor.main`
+const grantsPath = `${root}/users/me/module-grants`
+const policyRevision = 'b'.repeat(64)
+const revokeRevision = 'c'.repeat(64)
+const scope = {
+  id: 'scope.1',
+  target: 'synth.invalid',
+  purpose: '合成演示',
+  categories: ['records', 'audio'],
+}
+const processor = { role: 'processor', id: 'example.ignored.main' }
 const mod: AppModule = {
   id: 'example.editor.main',
-  installation_id: id(1),
-  app_revision: id(2),
+  app_revision: 'a'.repeat(64),
   name: '合成清单',
+  description: null,
   role: 'app',
   version: '0.1.0',
   enabled: true,
-  availability: 'available',
-  policy_revision: 'p:opaque/1',
+  policy_revision: policyRevision,
   ui: {
     default: { schema_version: 1, requires: ['dated_list', 'editable_list', 'protected_draft'] },
   },
@@ -31,11 +40,10 @@ const mod: AppModule = {
   ],
   requested_permissions: ['records.read', 'data.egress'],
   granted_permissions: [],
-  egress_scopes: [
-    { id: 'scope.1', target: 'synth.invalid', purpose: '合成演示', categories: ['records'] },
-  ],
-  granted_scope_ids: [],
+  egress_scopes: [scope],
+  granted_scopes: [],
 }
+const wire = { ...mod, icon: false }
 const policy: AppPolicy = {
   enabled: true,
   base_policy_revision: mod.policy_revision,
@@ -44,7 +52,6 @@ const policy: AppPolicy = {
 }
 const call: AppCall = {
   app_id: mod.id,
-  installation_id: mod.installation_id,
   app_revision: mod.app_revision,
   service: 'demo.editor',
   method: 'produce',
@@ -53,7 +60,6 @@ const call: AppCall = {
 }
 const missing: AppMissing = {
   app_id: mod.id,
-  installation_id: mod.installation_id,
   app_revision: mod.app_revision,
   service: call.service,
   method: call.method,
@@ -76,36 +82,51 @@ const problem = (status: number, suffix: string, extra: Record<string, unknown> 
   )
 
 describe('应用目录与静态资源', () => {
-  it('通过凭据绑定的 GET 加载应用及页面；忽略非应用，保留停用和不可用状态，不透传未声明字段', async () => {
+  it('v1 绑定仅用于账号与原始资料；不向已退役的路径发送任何应用请求', async () => {
+    const request = vi.fn<typeof fetch>()
+    const api = new EarApi(request, {
+      origin: TEST_ORIGIN,
+      instanceId: TEST_INSTANCE,
+      protocol: 'dev0-1',
+    })
+    for (const action of [
+      () => api.apps(auth),
+      () => api.appInfo(auth, mod.id),
+      () => api.appGrants(auth),
+      () => api.appRevoke(auth, mod.id, revokeRevision),
+      () => api.appAccess(auth, mod, policy),
+      () => api.appPage(auth, mod, 'default'),
+      () => api.appCall(auth, call, 'generate'),
+    ])
+      await expect(action()).rejects.toMatchObject({ code: 'app-unavailable' })
+    expect(request).not.toHaveBeenCalled()
+  })
+  it('每次均重读在线目录，忽略非应用，保留未启用状态，不透传未声明字段', async () => {
     const next = {
       ...mod,
       id: 'example.other.main',
-      installation_id: id(4),
       enabled: false,
-      availability: 'unavailable',
+      description: '仅供本地测试',
     }
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(
         Response.json({
-          modules: [
-            { role: 'processor' },
-            { ...mod, secret: 'private' },
-            { role: 'collector' },
-            next,
-          ],
+          modules: [processor, { ...wire, secret: 'private' }, { ...next, icon: false }],
         }),
       )
-      .mockResolvedValueOnce(Response.json({ ...mod, icon: false, access_token: 'private' }))
+      .mockResolvedValueOnce(
+        Response.json({ modules: [{ ...wire, access_token: 'private', description: undefined }] }),
+      )
       .mockResolvedValueOnce(Response.json({ type: 'Page' }))
     const api = new EarApi(request)
     expect(await api.apps(auth)).toStrictEqual([mod, next])
-    expect(await api.appInfo(auth, id(1))).toStrictEqual(mod)
+    expect(await api.appInfo(auth, mod.id)).toStrictEqual(mod)
     expect(await api.appPage(auth, mod, 'default')).toStrictEqual({ type: 'Page' })
     expect(request.mock.calls.map(([url]) => url)).toEqual([
       `${root}/modules`,
-      modulePath,
-      `${modulePath}/resources/${id(2)}/default`,
+      `${root}/modules`,
+      `${modulePath}/resources/${mod.app_revision}/default`,
     ])
     for (const [, init] of request.mock.calls) {
       expect(init).toMatchObject({
@@ -119,7 +140,7 @@ describe('应用目录与静态资源', () => {
       expect(new Headers(init?.headers).has('X-Preview-Account')).toBe(false)
     }
   })
-  it('只接受已启用的声明变体，不能绕开桌面声明、替换安装或指定绝对 URL', async () => {
+  it('只接受已启用的声明变体，不能绕开桌面声明、改投其他模块或指定绝对 URL', async () => {
     const req = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ ok: true }))
     const api = new EarApi(req),
       both = { ...mod, ui: { ...mod.ui, desktop: mod.ui.default! } }
@@ -136,8 +157,10 @@ describe('应用目录与静态资源', () => {
     ).rejects.toBeInstanceOf(ApiError)
     expect(req).not.toHaveBeenCalled()
     await api.appPage(auth, both, 'desktop')
-    expect(req.mock.calls[0]?.[0]).toBe(`${modulePath}/resources/${id(2)}/desktop`)
-    await expect(mock(mod).appInfo(auth, id(5))).rejects.toBeInstanceOf(ApiError)
+    expect(req.mock.calls[0]?.[0]).toBe(`${modulePath}/resources/${mod.app_revision}/desktop`)
+    await expect(
+      mock({ modules: [wire] }).appInfo(auth, 'different.module.main'),
+    ).rejects.toMatchObject({ status: 404, code: 'app-changed' })
   })
   it('404 不等于空目录，也不自动降级到其他服务', async () => {
     await expect(mock({ modules: [] }).apps(auth)).resolves.toEqual([])
@@ -149,19 +172,50 @@ describe('应用目录与静态资源', () => {
     expect(req).toHaveBeenCalledOnce()
   })
   it.each([
-    { modules: [mod, mod] },
-    { modules: [mod, { ...mod, installation_id: id(5) }] },
-    { modules: [mod, { ...mod, id: 'other.id.main' }] },
-    { modules: [{ ...mod, app_revision: 'mock-delivery' }] },
-    { modules: [{ ...mod, granted_permissions: ['records.read', 'records.read'] }] },
-    { modules: [{ ...mod, requested_permissions: ['all.new'] }] },
-    { modules: [{ ...mod, granted_permissions: ['model.invoke'] }] },
-    { modules: [{ ...mod, granted_permissions: ['data.egress'], granted_scope_ids: ['old'] }] },
-    { modules: [{ ...mod, exports: [{ ...mod.exports[0], slots: { read: 'load' } }] }] },
+    { modules: [wire, wire] },
+    { modules: [wire, { ...processor, id: wire.id }] },
+    { modules: [{ ...wire, installation_id: id(5) }] },
+    { modules: [{ ...wire, app_revision: id(1) }] },
+    { modules: [{ ...wire, app_revision: 'F'.repeat(64) }] },
+    { modules: [{ ...wire, policy_revision: 'mock-delivery' }] },
+    { modules: [{ ...wire, granted_permissions: ['records.read', 'records.read'] }] },
+    { modules: [{ ...wire, requested_permissions: ['all.new'] }] },
+    { modules: [{ ...wire, granted_permissions: ['model.invoke'] }] },
+    { modules: [{ ...wire, granted_permissions: ['data.egress'], granted_scope_ids: ['old'] }] },
+    { modules: [{ ...wire, granted_scopes: [scope] }] },
+    { modules: [{ ...wire, granted_permissions: ['data.egress'], granted_scopes: [] }] },
     {
       modules: [
         {
-          ...mod,
+          ...wire,
+          granted_permissions: ['data.egress'],
+          granted_scopes: [{ ...scope, target: 'other.invalid' }],
+        },
+      ],
+    },
+    {
+      modules: [
+        {
+          ...wire,
+          granted_permissions: ['data.egress'],
+          granted_scopes: [{ ...scope, purpose: '已变化' }],
+        },
+      ],
+    },
+    {
+      modules: [
+        {
+          ...wire,
+          granted_permissions: ['data.egress'],
+          granted_scopes: [{ ...scope, categories: ['records'] }],
+        },
+      ],
+    },
+    { modules: [{ ...wire, exports: [{ ...mod.exports[0], slots: { read: 'load' } }] }] },
+    {
+      modules: [
+        {
+          ...wire,
           exports: [
             {
               ...mod.exports[0],
@@ -174,14 +228,14 @@ describe('应用目录与静态资源', () => {
   ])('拒绝含混的目录、路由或授权 #%#', async (body) => {
     await expect(mock(body).apps(auth)).rejects.toMatchObject({ code: 'integrity' })
   })
-  it('可选字段缺省按空集合处理，方法名不绑定业务', async () => {
+  it('方法的可选权限缺省按空集合处理，方法名不绑定业务', async () => {
     const info = {
-      ...mod,
-      requested_permissions: undefined,
-      egress_scopes: undefined,
+      ...wire,
+      requested_permissions: [],
+      egress_scopes: [],
       exports: [{ ...mod.exports[0], needs: undefined }],
     }
-    expect(await mock(info).appInfo(auth, id(1))).toMatchObject({
+    expect(await mock({ modules: [info] }).appInfo(auth, mod.id)).toMatchObject({
       requested_permissions: [],
       egress_scopes: [],
       exports: [{ needs: {} }],
@@ -190,7 +244,88 @@ describe('应用目录与静态资源', () => {
 })
 
 describe('应用授权写入', () => {
-  it('提交完整策略并核对返回的安装、交付、开关和实际授予集合，不依赖权限顺序', async () => {
+  it('离线应用按本人授权修订 DELETE，不在请求体传修订，不影响处理器授权', async () => {
+    const grant = {
+      id: mod.id,
+      role: 'app',
+      enabled: false,
+      granted_permissions: ['data.egress'],
+      granted_scopes: [scope],
+      policy_revision: revokeRevision,
+    }
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ grants: [processor, { ...grant, private: 'redact' }] }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    const api = new EarApi(request)
+    const result = await api.appGrants(auth)
+    expect(result).toStrictEqual([grant])
+    await expect(
+      api.appRevoke(auth, result[0]!.id, result[0]!.policy_revision),
+    ).resolves.toBeUndefined()
+    expect(request.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [grantsPath, 'GET', undefined],
+      [`${grantsPath}/${mod.id}?base_policy_revision=${revokeRevision}`, 'DELETE', undefined],
+    ])
+    for (const [, init] of request.mock.calls) {
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${auth}`)
+      expect(new Headers(init?.headers).has('content-type')).toBe(false)
+      expect(init?.redirect).toBe('error')
+    }
+    await expect(mock({ grants: [grant, grant] }).appGrants(auth)).rejects.toThrow()
+    await expect(
+      mock({ grants: [{ ...grant, granted_scopes: [] }] }).appGrants(auth),
+    ).rejects.toThrow()
+  })
+  it('拒绝用旧修订、错误模块身份或缺失登录请求撤销；不自动补交冲突', async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(problem(409, 'policy-conflict'))
+    const api = new EarApi(request)
+    await expect(api.appRevoke(auth, id(1), revokeRevision)).rejects.toThrow()
+    await expect(api.appRevoke(auth, mod.id, '../bad')).rejects.toThrow()
+    await expect(api.appRevoke(auth, mod.id, 'C'.repeat(64))).rejects.toThrow()
+    await expect(api.appRevoke('', mod.id, revokeRevision)).rejects.toThrow()
+    expect(request).not.toHaveBeenCalled()
+    await expect(api.appRevoke(auth, mod.id, revokeRevision)).rejects.toMatchObject({
+      status: 409,
+      problem: 'policy-conflict',
+      code: 'app-changed',
+    })
+    expect(request).toHaveBeenCalledOnce()
+    await expect(mock({}).appRevoke(auth, mod.id, revokeRevision)).rejects.toThrow()
+  })
+  it('同 ID 但外发目标、用途或数据类别改变时不承认回执', async () => {
+    const change: AppPolicy = {
+      ...policy,
+      granted_permissions: ['data.egress'],
+      granted_scope_ids: [scope.id],
+    }
+    for (const delta of [
+      { target: 'different.invalid' },
+      { purpose: '另一用途' },
+      { categories: ['records', 'audio', 'image'] },
+    ]) {
+      const altered = { ...scope, ...delta }
+      const response = {
+        ...wire,
+        granted_permissions: ['data.egress'],
+        granted_scopes: [altered],
+        egress_scopes: [altered],
+      }
+      await expect(mock(response).appAccess(auth, mod, change)).rejects.toMatchObject({
+        code: 'integrity',
+      })
+      await expect(
+        new EarApi(vi.fn<typeof fetch>()).appAccess(
+          auth,
+          { ...mod, granted_scopes: [scope], egress_scopes: [altered] },
+          change,
+        ),
+      ).rejects.toMatchObject({ code: 'integrity' })
+    }
+  })
+  it('提交完整策略并核对返回的模块、指纹、开关和实际授予集合，不依赖权限顺序', async () => {
     const change: AppPolicy = {
       ...policy,
       granted_permissions: ['data.egress', 'records.read'],
@@ -198,28 +333,30 @@ describe('应用授权写入', () => {
     }
     const next = {
       ...mod,
-      policy_revision: 'p2',
+      policy_revision: 'd'.repeat(64),
       granted_permissions: ['records.read', 'data.egress'],
-      granted_scope_ids: ['scope.1'],
+      granted_scopes: [{ ...scope, categories: ['audio', 'records'] }],
     }
-    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json(next))
+    const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ ...next, icon: false }))
     expect(await new EarApi(request).appAccess(auth, mod, change)).toStrictEqual(next)
     const [url, init] = request.mock.calls[0]!
-    expect(url).toBe(modulePath + '/access')
+    expect(url).toBe(grantsPath + '/' + mod.id)
     expect(init?.method).toBe('PUT')
     expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
     expect(JSON.parse(String(init?.body))).toStrictEqual(change)
     for (const delta of [
-      { app_revision: id(9) },
-      { installation_id: id(8) },
+      { app_revision: 'e'.repeat(64) },
+      { id: 'example.other.main' },
       { enabled: false },
       { granted_permissions: ['data.egress'] },
     ]) {
-      await expect(mock({ ...next, ...delta }).appAccess(auth, mod, change)).rejects.toThrow()
+      await expect(
+        mock({ ...next, icon: false, ...delta }).appAccess(auth, mod, change),
+      ).rejects.toThrow()
     }
   })
   it.each([
-    { base_policy_revision: 'new' },
+    { base_policy_revision: revokeRevision },
     { enabled: false },
     { granted_permissions: ['model.invoke'] },
     { granted_permissions: ['data.egress'] },
@@ -235,7 +372,7 @@ describe('应用授权写入', () => {
   })
   it('PUT access 不接受上传的 201，断流不标记成可重试上传', async () => {
     await expect(
-      mock({ ...mod, granted_permissions: policy.granted_permissions }, 201).appAccess(
+      mock({ ...wire, granted_permissions: policy.granted_permissions }, 201).appAccess(
         auth,
         mod,
         policy,
@@ -310,6 +447,12 @@ describe('应用调用与问题响应', () => {
         permission_request: { ...missing, policy_revision: undefined },
       }),
       problem(403, 'permission-denied', {
+        permission_request: { ...missing, installation_id: id(9) },
+      }),
+      problem(403, 'permission-denied', {
+        permission_request: { ...missing, app_revision: id(9) },
+      }),
+      problem(403, 'permission-denied', {
         permission_request: { ...missing, missing_permissions: [] },
       }),
       Response.json(
@@ -361,6 +504,7 @@ describe('应用调用与问题响应', () => {
       api = new EarApi(req)
     for (const delta of [
       { user_id: 1 },
+      { installation_id: id(1) },
       { service: 'host' },
       { version: '01.0' },
       { method: 'a/b' },

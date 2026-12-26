@@ -39,9 +39,11 @@ const bridge: DesktopBridge = {
   download: (id) => ipcRenderer.invoke('ear:download', id),
   cancelDownload: () => ipcRenderer.invoke('ear:cancelDownload'),
   appsList: () => ipcRenderer.invoke('ear:appsList'),
-  appOpen: (installation) => ipcRenderer.invoke('ear:appOpen', installation),
-  appChange: (installation, delivery, policy, action) =>
-    ipcRenderer.invoke('ear:appChange', installation, delivery, policy, action),
+  appOpen: (id) => ipcRenderer.invoke('ear:appOpen', id),
+  appChange: (id, delivery, policy, action) =>
+    ipcRenderer.invoke('ear:appChange', id, delivery, policy, action),
+  appGrants: () => ipcRenderer.invoke('ear:appGrants'),
+  appRemove: (id, revision) => ipcRenderer.invoke('ear:appRemove', id, revision),
   appCall: (ticket, request) => ipcRenderer.invoke('ear:appCall', ticket, request),
   appDraft: (ticket, date, value) => ipcRenderer.invoke('ear:appDraft', ticket, date, value),
   appClose: (ticket) => ipcRenderer.invoke('ear:appClose', ticket),

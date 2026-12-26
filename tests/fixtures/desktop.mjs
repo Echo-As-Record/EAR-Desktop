@@ -25,6 +25,7 @@ let stored
 let remote
 let bytes
 const transferTest = process.env.EAR_FAKE_STATE === 'transfer'
+const legacyAlt = process.env.EAR_FAKE_STATE === 'legacy-alt'
 const apps = process.env.EAR_FAKE_STATE === 'apps' ? createAppsFixture() : null
 dialog.showSaveDialog = async () => ({
   canceled: false,
@@ -47,6 +48,10 @@ shell.trashItem = async (file) => {
 }
 let rejectFirst = process.env.EAR_FAKE_STATE === 'library'
 let maintenance = process.env.EAR_FAKE_STATE === 'maintenance'
+// The first two authorized directory requests can still be rechecking /info
+// when the transfer poll reads a fresh snapshot. Reproduce real network timing.
+let rechecks = 0
+let verified = false
 dialog.showOpenDialog = async () => ({
   canceled: false,
   filePaths: [path.join(import.meta.dirname, 'ear-synthetic.m4a')],
@@ -56,14 +61,19 @@ globalThis.fetch = async (url, init) => {
     throw new TypeError('offline', { cause: { code: 'ENETUNREACH' } })
   const origin = new URL(url).origin
   if (![TEST_ORIGIN, alt].includes(origin)) throw new Error('Unexpected origin')
-  const prefix = origin + '/api/dev0-1'
+  const legacy = legacyAlt && origin === alt
+  const versions = legacy ? ['dev0-1'] : apps || transferTest ? ['dev0-2', 'dev0-1'] : ['dev0-2']
+  const prefix = origin + '/api/' + versions[0]
+  if (apps && verified && url === origin + '/info' && rechecks++ < 2)
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 180))
   if (url === origin + '/info')
     return Response.json({
       mode: 'normal',
-      api_versions: ['dev0-1'],
+      api_versions: versions,
       server_version: 'test',
       instance_id: origin === alt ? altId : TEST_INSTANCE,
     })
+  if (!url.startsWith(prefix + '/')) throw new Error('Unexpected protocol')
   if (url === prefix + '/auth/register' && init.method === 'POST') {
     const fields = JSON.parse(init.body)
     if (
@@ -86,6 +96,7 @@ globalThis.fetch = async (url, init) => {
   if (init.headers.get('authorization') !== `Bearer ${token}`)
     return new Response(null, { status: 401 })
   if (url === prefix + '/users/me') {
+    verified = true
     if (maintenance) {
       maintenance = false
       return new Response(null, { status: 503 })
@@ -98,8 +109,12 @@ globalThis.fetch = async (url, init) => {
     return Response.json(user)
   }
   if (url === prefix + '/auth/logout') return new Response(null, { status: 204 })
+  if (legacy && !url.startsWith(prefix + '/raw-data'))
+    throw new Error('Legacy target only supports basic resources')
   if (apps) return apps.respond(url.slice(prefix.length), init)
   if (url === prefix + '/modules' && init.method === 'GET') return Response.json({ modules: [] })
+  if (url === prefix + '/users/me/module-grants' && init.method === 'GET')
+    return Response.json({ grants: [] })
   if (url.startsWith(prefix + '/raw-data?'))
     return Response.json({ items: remote ? [remote] : [], next_cursor: null })
   if (remote && url === `${prefix}/raw-data/${remote.id}`) return Response.json(remote)

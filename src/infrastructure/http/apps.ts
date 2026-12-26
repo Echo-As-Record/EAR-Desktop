@@ -2,6 +2,7 @@ import {
   appPermissions,
   type AppCall,
   type AppExport,
+  type AppGrant,
   type AppMissing,
   type AppModule,
   type AppNeeds,
@@ -30,6 +31,7 @@ const reserved = new Set([
   'policy_revision',
   'granted_permissions',
   'granted_scope_ids',
+  'granted_scopes',
 ])
 const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -81,8 +83,15 @@ function version(input: unknown) {
   return value
 }
 
-export function appId(value: unknown) {
+function requestId(value: unknown) {
   check(typeof value === 'string' && uuid7.test(value))
+  return value
+}
+
+export const moduleId = (value: unknown) => name(value, 3)
+
+export function revision(value: unknown) {
+  check(typeof value === 'string' && /^[0-9a-f]{64}$/.test(value))
   return value
 }
 
@@ -171,20 +180,43 @@ function scopes(value: unknown): AppScope[] {
   })
 }
 
-export function appModule(value: unknown, installation?: string): AppModule {
-  const m = object(value),
-    installationId = appId(m.installation_id)
-  check(
-    m.role === 'app' &&
-      (installation === undefined || installationId === installation) &&
-      typeof m.enabled === 'boolean',
+function matchesScope(grant: AppScope, declared: AppScope[]) {
+  return declared.some(
+    (s) =>
+      s.id === grant.id &&
+      s.target === grant.target &&
+      s.purpose === grant.purpose &&
+      s.categories.length === grant.categories.length &&
+      subset(grant.categories, s.categories),
   )
-  const requested = permissions(optional(m, 'requested_permissions')),
-    granted = permissions(m.granted_permissions)
-  const egress = scopes(optional(m, 'egress_scopes')),
-    available = egress.map((s) => s.id),
-    approved = scopeIds(m.granted_scope_ids)
-  checkGrants(granted, approved, requested, available)
+}
+
+function appGrant(m: Record<string, unknown>): AppGrant {
+  check(m.role === 'app' && typeof m.enabled === 'boolean')
+  check(!Object.hasOwn(m, 'installation_id') && !Object.hasOwn(m, 'granted_scope_ids'))
+  const granted = permissions(m.granted_permissions)
+  const approved = scopes(m.granted_scopes)
+  check(!!approved.length === granted.includes('data.egress'))
+  return {
+    id: moduleId(m.id),
+    role: 'app',
+    enabled: m.enabled,
+    policy_revision: revision(m.policy_revision),
+    granted_permissions: granted,
+    granted_scopes: approved,
+  } satisfies components['schemas']['AppGrant']
+}
+
+function appModule(m: Record<string, unknown>): AppModule {
+  const grant = appGrant(m)
+  const requested = permissions(m.requested_permissions)
+  const egress = scopes(m.egress_scopes),
+    available = egress.map((s) => s.id)
+  check(
+    subset(grant.granted_permissions, requested) &&
+      grant.granted_scopes.every((s) => matchesScope(s, egress)),
+  )
+  check(typeof m.icon === 'boolean')
   const ui: AppModule['ui'] = {}
   for (const [variant, spec] of Object.entries(object(m.ui))) {
     const parsed = object(spec)
@@ -195,46 +227,41 @@ export function appModule(value: unknown, installation?: string): AppModule {
   // No unknown response fields (including names of tokens, users or routes)
   // become part of the host's directory or authorization decisions.
   return {
-    id: name(m.id, 3),
+    ...grant,
     name: text(m.name),
-    role: 'app',
+    description: m.description == null ? null : text(m.description, 1024),
     version: text(m.version),
-    installation_id: installationId,
-    app_revision: appId(m.app_revision),
-    policy_revision: text(m.policy_revision),
-    enabled: m.enabled,
-    availability: choice(m.availability, ['available', 'partial', 'unavailable'] as const),
+    app_revision: revision(m.app_revision),
     requested_permissions: requested,
-    granted_permissions: granted,
     egress_scopes: egress,
-    granted_scope_ids: approved,
     ui,
     exports: exportsOf(m.exports, requested, available),
   }
 }
 
-export function appDirectory(data: Record<string, unknown>): AppModule[] {
-  check(Array.isArray(data.modules))
+function selectApps<T>(entries: unknown, parse: (m: Record<string, unknown>) => T): T[] {
+  check(Array.isArray(entries))
   const ids = new Set<string>(),
-    installs = new Set<string>(),
-    apps: AppModule[] = []
-  for (const value of data.modules) {
+    apps: T[] = []
+  for (const value of entries) {
     const m = object(value)
-    if (m.role === 'processor' || m.role === 'collector') continue
-    const app = appModule(m)
-    check(!ids.has(app.id) && !installs.has(app.installation_id))
-    ids.add(app.id)
-    installs.add(app.installation_id)
-    apps.push(app)
+    const id = moduleId(m.id)
+    check(!ids.has(id))
+    ids.add(id)
+    if (m.role === 'app') apps.push(parse(m))
   }
   return apps
 }
+
+export const appDirectory = (data: Record<string, unknown>) => selectApps(data.modules, appModule)
+export const appGrants = (data: Record<string, unknown>) => selectApps(data.grants, appGrant)
 
 export function accessBody(app: AppModule, input: AppPolicy) {
   const p = object(input),
     granted = permissions(p.granted_permissions),
     ids = scopeIds(p.granted_scope_ids)
-  check(typeof p.enabled === 'boolean' && text(p.base_policy_revision) === app.policy_revision)
+  check(typeof p.enabled === 'boolean' && revision(p.base_policy_revision) === app.policy_revision)
+  check(app.granted_scopes.every((s) => matchesScope(s, app.egress_scopes)))
   checkGrants(
     granted,
     ids,
@@ -242,7 +269,13 @@ export function accessBody(app: AppModule, input: AppPolicy) {
     app.egress_scopes.map((s) => s.id),
   )
   if (!p.enabled)
-    check(subset(granted, app.granted_permissions) && subset(ids, app.granted_scope_ids))
+    check(
+      subset(granted, app.granted_permissions) &&
+        subset(
+          ids,
+          app.granted_scopes.map((s) => s.id),
+        ),
+    )
   return {
     enabled: p.enabled,
     base_policy_revision: app.policy_revision,
@@ -252,14 +285,22 @@ export function accessBody(app: AppModule, input: AppPolicy) {
 }
 
 export function accessResult(value: unknown, app: AppModule, policy: AppPolicy) {
-  const result = appModule(value, app.installation_id)
+  const result = appModule(object(value))
   check(
     result.id === app.id &&
       result.app_revision === app.app_revision &&
       result.enabled === policy.enabled,
   )
-  for (const field of ['granted_permissions', 'granted_scope_ids'] as const)
-    check(result[field].length === policy[field].length && subset(result[field], policy[field]))
+  check(
+    result.granted_permissions.length === policy.granted_permissions.length &&
+      subset(result.granted_permissions, policy.granted_permissions),
+  )
+  check(
+    result.granted_scopes.length === policy.granted_scope_ids.length &&
+      result.granted_scopes.every(
+        (s) => policy.granted_scope_ids.includes(s.id) && matchesScope(s, app.egress_scopes),
+      ),
+  )
   return result
 }
 
@@ -307,10 +348,10 @@ export function parseAppJSON(raw: string) {
 }
 
 function route(v: Record<string, unknown>) {
+  check(!Object.hasOwn(v, 'installation_id'))
   return {
-    app_id: name(v.app_id, 3),
-    installation_id: appId(v.installation_id),
-    app_revision: appId(v.app_revision),
+    app_id: moduleId(v.app_id),
+    app_revision: revision(v.app_revision),
     service: name(v.service, 2),
     method: member(v.method),
   }
@@ -320,13 +361,13 @@ export function appBody(input: AppCall, slot?: AppSlot) {
   const call = object(input),
     args = object(call.arguments),
     keys = Object.keys(args)
-  check(Object.keys(call).length === 7 && keys.length <= 32)
+  check(Object.keys(call).length === 6 && keys.length <= 32)
   keys.forEach(member)
   validateJSON(args, true)
   const hasId = Object.hasOwn(args, 'request_id')
   if (slot !== undefined)
     check(slots.includes(slot) && hasId === (slot !== 'load' && slot !== 'index'))
-  if (hasId) appId(args.request_id)
+  if (hasId) requestId(args.request_id)
   const data = {
     ...route(call),
     version: version(call.version),
@@ -346,7 +387,7 @@ export function appPermission(value: unknown): AppMissing | undefined {
     check(missing.length || ids.length)
     return {
       ...route(v),
-      policy_revision: text(v.policy_revision),
+      policy_revision: revision(v.policy_revision),
       missing_permissions: missing,
       missing_scope_ids: ids,
     } satisfies components['schemas']['Missing']

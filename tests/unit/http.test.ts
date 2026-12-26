@@ -4,13 +4,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { TEST_INSTANCE, TEST_ORIGIN, type Metadata } from '../../src/contracts/desktop'
-import { EarApi, ApiError, discoverInstance, InstanceMismatch } from '../../src/infrastructure/http'
+import {
+  EarApi,
+  ApiError,
+  discoverInstance,
+  InstanceMismatch,
+  preferredProtocol,
+} from '../../src/infrastructure/http'
 
 const instance = {
   instance_id: TEST_INSTANCE,
   mode: 'normal',
   server_version: '0.1.0',
-  api_versions: ['dev0-1'],
+  api_versions: ['dev0-2'],
 }
 const account = { id: 3, username: 'alice', display_name: '测试', is_admin: false }
 const token = 'synthetic-token'
@@ -38,7 +44,7 @@ const receipt = {
   file_size_bytes: bytes.length,
   uploaded_at: timestamp,
 }
-const apiRoot = TEST_ORIGIN + '/api/dev0-1'
+const apiRoot = TEST_ORIGIN + '/api/dev0-2'
 const problem = (status: number, type: string) =>
   Response.json(
     { type: 'https://example.com/problems/' + type, status, title: '不应展示', detail: '秘密' },
@@ -46,6 +52,94 @@ const problem = (status: number, type: string) =>
   )
 
 describe('服务发现与离线判断（仅模拟请求）', () => {
+  it('发现文档含重名协议字段时不允许最后一项覆盖首项并改变持久化协议', async () => {
+    const raw = JSON.stringify(instance).replace('{', '{"api_versions":["dev0-1"],')
+    const upgrade = vi.fn()
+    const api = new EarApi(
+      async () => new Response(raw, { headers: { 'content-type': 'application/json' } }),
+      { origin: TEST_ORIGIN, instanceId: TEST_INSTANCE, protocol: 'dev0-1' },
+      upgrade,
+    )
+    await expect(api.info()).rejects.toBeInstanceOf(ApiError)
+    expect(upgrade).not.toHaveBeenCalled()
+    expect(api.protocol).toBe('dev0-1')
+  })
+  it.each(
+    [['dev0-2'], ['dev0-1', 'dev0-2'], ['dev0-2', 'dev0-1']].map((api_versions) => ({
+      api_versions,
+    })),
+  )('同实例向前升级一次，优先使用 dev0-2，禁止静默降级：%j', async ({ api_versions }) => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => Response.json({ ...instance, api_versions }))
+    const onUpgrade = vi.fn()
+    const api = new EarApi(
+      request,
+      { origin: TEST_ORIGIN, instanceId: TEST_INSTANCE, protocol: 'dev0-1' },
+      onUpgrade,
+    )
+    expect(api.protocol).toBe('dev0-1')
+    expect(preferredProtocol(await api.info())).toBe('dev0-2')
+    expect(api.protocol).toBe('dev0-2')
+    await api.info()
+    expect(onUpgrade).toHaveBeenCalledOnce()
+    request.mockResolvedValueOnce(Response.json(account))
+    await api.me(token)
+    expect(request.mock.calls.at(-1)?.[0]).toBe(`${apiRoot}/users/me`)
+    request.mockResolvedValueOnce(Response.json({ ...instance, api_versions: ['dev0-1'] }))
+    await expect(api.info()).rejects.toBeInstanceOf(InstanceMismatch)
+    expect(api.protocol).toBe('dev0-2')
+    expect(request).toHaveBeenCalledTimes(4)
+    for (const [url, init] of request.mock.calls)
+      if (url === TEST_ORIGIN + '/info')
+        expect(new Headers(init?.headers).has('authorization')).toBe(false)
+  })
+  it('旧目标继续按原版本读取账号及原始资料；新绑定不接受退役前缀', async () => {
+    const legacy = { ...instance, api_versions: ['dev0-1'] }
+    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(legacy))
+    const info = await discoverInstance(TEST_ORIGIN, request)
+    const onUpgrade = vi.fn()
+    expect(preferredProtocol(info)).toBe('dev0-1')
+    const api = new EarApi(
+      request,
+      { origin: TEST_ORIGIN, instanceId: TEST_INSTANCE, protocol: preferredProtocol(info) },
+      onUpgrade,
+    )
+    await api.info()
+    await expect(new EarApi(request).info()).rejects.toBeInstanceOf(InstanceMismatch)
+    request
+      .mockResolvedValueOnce(Response.json(account))
+      .mockResolvedValueOnce(Response.json({ items: [], next_cursor: null }))
+    await api.me(token)
+    await api.list(token, account.id)
+    expect(request.mock.calls.slice(-2).map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/api/dev0-1/users/me',
+      '/api/dev0-1/raw-data',
+    ])
+    expect(onUpgrade).not.toHaveBeenCalled()
+  })
+  it('发现身份不符或持久化失败时不完成升级，未发业务请求', async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ ...instance, instance_id: meta.id }))
+      .mockResolvedValueOnce(Response.json(instance))
+    const fail = vi.fn(() => {
+      throw Error('storage failed')
+    })
+    const api = new EarApi(
+      request,
+      { origin: TEST_ORIGIN, instanceId: TEST_INSTANCE, protocol: 'dev0-1' },
+      fail,
+    )
+    await expect(api.info()).rejects.toBeInstanceOf(InstanceMismatch)
+    expect(fail).not.toHaveBeenCalled()
+    await expect(api.info()).rejects.toThrow('storage failed')
+    expect(api.protocol).toBe('dev0-1')
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      TEST_ORIGIN + '/info',
+      TEST_ORIGIN + '/info',
+    ])
+  })
   it('规范化源地址后只发一次无凭据的 GET /info，绑定后必须严格匹配实例', async () => {
     const origin = 'https://ear.example.org'
     const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(instance))

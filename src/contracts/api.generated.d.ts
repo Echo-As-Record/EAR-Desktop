@@ -55,6 +55,7 @@ export interface paths {
     put?: never
     /**
      * 注册普通账号
+     * @deprecated
      * @description 默认关闭。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。
      *
      *     注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
@@ -77,6 +78,7 @@ export interface paths {
     put?: never
     /**
      * 密码登录
+     * @deprecated
      * @description 无需已有令牌。成功后替换同账号同设备的旧会话，失败时保留。超时可能已替换，不自动重试。
      *
      *     注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
@@ -97,6 +99,7 @@ export interface paths {
     }
     /**
      * 查询当前用户
+     * @deprecated
      * @description 用 Bearer 令牌核对账号和权限，不续期，可安全重试。
      */
     get: operations['me_api_dev0_1_users_me_get']
@@ -119,6 +122,7 @@ export interface paths {
     put?: never
     /**
      * 退出当前会话
+     * @deprecated
      * @description 只撤销当前 Bearer 令牌，不影响其他设备。重复退出返回 401，也可完成本地退出。
      */
     post: operations['logout_api_dev0_1_auth_logout_post']
@@ -137,11 +141,13 @@ export interface paths {
     }
     /**
      * 获取原始数据详情
+     * @deprecated
      * @description 只读，可安全重试。其他账号的副本与不存在的副本均返回 404。
      */
     get: operations['detail_api_dev0_1_raw_data__raw_data_id__get']
     /**
      * 保存一份原始数据
+     * @deprecated
      * @description 仅当前账号。metadata 为 JSON 字符串，file 为二进制，顺序不限。超时可原样重试。
      *     metadata 最多 64 KiB。文件默认上限 512 MiB，可按实例配置；整个请求最多再加 128 KiB。
      *     仅 normal 模式下匹配的 201/200 回执证明服务器已保存。409 不覆盖，422 请核对原件和采集字段。
@@ -163,6 +169,7 @@ export interface paths {
     }
     /**
      * 查询原始数据列表
+     * @deprecated
      * @description 当前账号的事件时间范围 [start, end)，默认按起点倒序。可重试，翻页保持条件不变；不用于增量同步。
      */
     get: operations['browse_api_dev0_1_raw_data_get']
@@ -183,6 +190,7 @@ export interface paths {
     }
     /**
      * 下载原始文件
+     * @deprecated
      * @description 仅当前账号。返回完整附件，可从头重试；客户端仍需按详情核对文件大小和 SHA-256。
      */
     get: operations['download_api_dev0_1_raw_data__raw_data_id__file_get']
@@ -203,6 +211,7 @@ export interface paths {
     }
     /**
      * 查询记录列表
+     * @deprecated
      * @description 仅当前账号。默认按事件时间重叠查询、起点倒序，同时间按 ID 同向排序。可重试。
      *     翻页不提供快照；按更新时间过滤无法发现删除，客户端应完整刷新所需事件时间范围。
      */
@@ -224,6 +233,7 @@ export interface paths {
     }
     /**
      * 获取记录详情
+     * @deprecated
      * @description 可重试。不属于当前账号和已删除的记录均返回 404。来源 ID 不代表原件访问权限。
      */
     get: operations['detail_api_dev0_1_records__record_id__get']
@@ -231,6 +241,7 @@ export interface paths {
     post?: never
     /**
      * 用户删除一条记录
+     * @deprecated
      * @description 只删除本账号指定修订的记录，不可撤销，不影响来源及其他记录。重复删除返回 404。
      *     409 请重新加载并确认；超时可用同一修订重试，不能自动换用新修订。
      */
@@ -239,6 +250,7 @@ export interface paths {
     head?: never
     /**
      * 用户主动修改一条记录
+     * @deprecated
      * @description 只修改自己的记录。必须携带当前修订，正文或结构化数据与时间可一起修改；请求体最多 512 KiB。
      *     纯文本改 content；结构化记录只改 data，由服务端生成正文。写入后 evidence 为 user_stated。
      *     409 或结果未知时保留草稿并重读，不自动覆盖。没有历史版本，不改原始数据，不触发重算。
@@ -246,55 +258,51 @@ export interface paths {
     patch: operations['edit_api_dev0_1_records__record_id__patch']
     trace?: never
   }
-  '/api/dev0-1/processors/{processor_id}/access': {
+  '/api/dev0-2/auth/register': {
     parameters: {
       query?: never
       header?: never
       path?: never
       cookie?: never
     }
-    /**
-     * 读取当前账号处理器开关
-     * @description 开发版仅提供 demo.conversation.main。首次使用默认停用，修订为 null。
-     */
-    get: operations['policy_api_dev0_1_processors__processor_id__access_get']
-    /**
-     * 设置当前账号处理器开关
-     * @description 启用后仅自动处理今后首次上传的匹配来源，停用作废排队和在途任务，不删除已生成记录。超时或修订冲突先重读。
-     */
-    put: operations['configure_api_dev0_1_processors__processor_id__access_put']
-    post?: never
-    delete?: never
-    options?: never
-    head?: never
-    patch?: never
-    trace?: never
-  }
-  '/api/dev0-1/raw-data/{raw_data_id}/processing/{processor_id}': {
-    parameters: {
-      query?: never
-      header?: never
-      path?: never
-      cookie?: never
-    }
-    /**
-     * 查询指定来源最近创建的处理批次
-     * @description 仅查询本人原始数据。没有任务、成功零条和失败分别表示；只读可重试。
-     */
-    get: operations['latest_api_dev0_1_raw_data__raw_data_id__processing__processor_id__get']
+    get?: never
     put?: never
     /**
-     * 重新处理或重试失败批次
-     * @description 仅限已启用的匹配处理器。新批次与旧记录共存；失败重试沿用原批次。超时只按原请求标识和参数重发。
+     * 注册普通账号
+     * @description 默认关闭。无需认证，不绑定设备。超时后不要自动重试，重名不代表上次注册成功。
+     *
+     *     注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
      */
-    post: operations['submit_api_dev0_1_raw_data__raw_data_id__processing__processor_id__post']
+    post: operations['register_api_dev0_2_auth_register_post']
     delete?: never
     options?: never
     head?: never
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/processing/{processing_id}': {
+  '/api/dev0-2/auth/login': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * 密码登录
+     * @description 无需已有令牌。成功后替换同账号同设备的旧会话，失败时保留。超时可能已替换，不自动重试。
+     *
+     *     注册与登录共享两个密码处理名额。并发已满时返回 429，遵守 Retry-After。
+     */
+    post: operations['login_api_dev0_2_auth_login_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/users/me': {
     parameters: {
       query?: never
       header?: never
@@ -302,10 +310,10 @@ export interface paths {
       cookie?: never
     }
     /**
-     * 按批次 ID 查询处理状态
-     * @description 可重试。他人批次和不存在的批次均返回 404。成功时可按 processing_id 查询记录。
+     * 查询当前用户
+     * @description 用 Bearer 令牌核对账号和权限，不续期，可安全重试。
      */
-    get: operations['detail_api_dev0_1_processing__processing_id__get']
+    get: operations['me_api_dev0_2_users_me_get']
     put?: never
     post?: never
     delete?: never
@@ -314,7 +322,27 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/modules': {
+  '/api/dev0-2/auth/logout': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * 退出当前会话
+     * @description 只撤销当前 Bearer 令牌，不影响其他设备。重复退出返回 401，也可完成本地退出。
+     */
+    post: operations['logout_api_dev0_2_auth_logout_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/raw-data/{raw_data_id}': {
     parameters: {
       query?: never
       header?: never
@@ -322,10 +350,36 @@ export interface paths {
       cookie?: never
     }
     /**
-     * 列出当前账号可见模块
-     * @description 仅当前账号。启用状态、已授予的权限与运行时可用性互相独立。只读可重试。
+     * 获取原始数据详情
+     * @description 只读，可安全重试。其他账号的副本与不存在的副本均返回 404。
      */
-    get: operations['modules_api_dev0_1_modules_get']
+    get: operations['detail_api_dev0_2_raw_data__raw_data_id__get']
+    /**
+     * 保存一份原始数据
+     * @description 仅当前账号。metadata 为 JSON 字符串，file 为二进制，顺序不限。超时可原样重试。
+     *     metadata 最多 64 KiB。文件默认上限 512 MiB，可按实例配置；整个请求最多再加 128 KiB。
+     *     仅 normal 模式下匹配的 201/200 回执证明服务器已保存。409 不覆盖，422 请核对原件和采集字段。
+     */
+    put: operations['upload_api_dev0_2_raw_data__raw_data_id__put']
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/raw-data': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 查询原始数据列表
+     * @description 当前账号的事件时间范围 [start, end)，默认按起点倒序。可重试，翻页保持条件不变；不用于增量同步。
+     */
+    get: operations['browse_api_dev0_2_raw_data_get']
     put?: never
     post?: never
     delete?: never
@@ -334,7 +388,7 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/modules/{installation_id}': {
+  '/api/dev0-2/raw-data/{raw_data_id}/file': {
     parameters: {
       query?: never
       header?: never
@@ -342,10 +396,10 @@ export interface paths {
       cookie?: never
     }
     /**
-     * 获取安装项及本人授权
-     * @description 只读可重试。重新安装后旧安装身份不再有效。
+     * 下载原始文件
+     * @description 仅当前账号。返回完整附件，可从头重试；客户端仍需按详情核对文件大小和 SHA-256。
      */
-    get: operations['module_api_dev0_1_modules__installation_id__get']
+    get: operations['download_api_dev0_2_raw_data__raw_data_id__file_get']
     put?: never
     post?: never
     delete?: never
@@ -354,7 +408,99 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/modules/{installation_id}/access': {
+  '/api/dev0-2/records': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 查询记录列表
+     * @description 仅当前账号。默认按事件时间重叠查询、起点倒序，同时间按 ID 同向排序。可重试。
+     *     翻页不提供快照；按更新时间过滤无法发现删除，客户端应完整刷新所需事件时间范围。
+     */
+    get: operations['browse_api_dev0_2_records_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/records/{record_id}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 获取记录详情
+     * @description 可重试。不属于当前账号和已删除的记录均返回 404。来源 ID 不代表原件访问权限。
+     */
+    get: operations['detail_api_dev0_2_records__record_id__get']
+    put?: never
+    post?: never
+    /**
+     * 用户删除一条记录
+     * @description 只删除本账号指定修订的记录，不可撤销，不影响来源及其他记录。重复删除返回 404。
+     *     409 请重新加载并确认；超时可用同一修订重试，不能自动换用新修订。
+     */
+    delete: operations['remove_api_dev0_2_records__record_id__delete']
+    options?: never
+    head?: never
+    /**
+     * 用户主动修改一条记录
+     * @description 只修改自己的记录。必须携带当前修订，正文或结构化数据与时间可一起修改；请求体最多 512 KiB。
+     *     纯文本改 content；结构化记录只改 data，由服务端生成正文。写入后 evidence 为 user_stated。
+     *     409 或结果未知时保留草稿并重读，不自动覆盖。没有历史版本，不改原始数据，不触发重算。
+     */
+    patch: operations['edit_api_dev0_2_records__record_id__patch']
+    trace?: never
+  }
+  '/api/dev0-2/modules': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 列出当前可用的处理器和应用
+     * @description 只显示已通过业务准入的在线模块；可用不代表用户已授权。
+     */
+    get: operations['modules_api_dev0_2_modules_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/users/me/module-grants': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 列出本人的模块授权
+     * @description 列出当前仍保留的授权，含已离线模块；修订仅用于撤销。
+     */
+    get: operations['mine_api_dev0_2_users_me_module_grants_get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/users/me/module-grants/{module_id}': {
     parameters: {
       query?: never
       header?: never
@@ -363,18 +509,22 @@ export interface paths {
     }
     get?: never
     /**
-     * 设置本人使用状态与权限
-     * @description 提交完整授予集合；仅停用时保留原集合，移除时清空，不删除数据。停用期间不可扩大授权。409 或超时后先重读。
+     * 批准当前模块的访问范围
+     * @description 按在线项最新修订明确确认处理器输入或替换应用权限。
      */
-    put: operations['access_api_dev0_1_modules__installation_id__access_put']
+    put: operations['approve_api_dev0_2_users_me_module_grants__module_id__put']
     post?: never
-    delete?: never
+    /**
+     * 撤销本人的模块授权
+     * @description 使用我的授权中该项的修订，不要求模块在线，不删除历史或私有分区。
+     */
+    delete: operations['revoke_api_dev0_2_users_me_module_grants__module_id__delete']
     options?: never
     head?: never
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/modules/{installation_id}/resources/{app_revision}/{key}': {
+  '/api/dev0-2/processing/{processing_id}': {
     parameters: {
       query?: never
       header?: never
@@ -382,10 +532,10 @@ export interface paths {
       cookie?: never
     }
     /**
-     * 获取交付快照资源
-     * @description 图标可在启用前查看，页面需要启用。不读取客户端指定的文件路径。修订变化时重读目录。
+     * 按批次查询本人处理历史
+     * @description 只返回本人的历史批次，不要求模块在线。
      */
-    get: operations['asset_api_dev0_1_modules__installation_id__resources__app_revision___key__get']
+    get: operations['detail_api_dev0_2_processing__processing_id__get']
     put?: never
     post?: never
     delete?: never
@@ -394,7 +544,52 @@ export interface paths {
     patch?: never
     trace?: never
   }
-  '/api/dev0-1/app-calls': {
+  '/api/dev0-2/processing': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 查询本人的处理批次列表
+     * @description 包含离线和退役处理器的历史，默认按创建时间、批次 ID 倒序。
+     *     指定 raw_data_id 时须有本人原件，否则返回 404。分页不是快照，状态可能变化。
+     */
+    get: operations['browse_api_dev0_2_processing_get']
+    put?: never
+    /**
+     * 显式重处理或重试失败批次
+     * @description 按当前在线修订申请明确的新批次或重试失败批次；同请求 ID 不重复执行。
+     */
+    post: operations['submit_api_dev0_2_processing_post']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/modules/{module_id}/resources/{app_revision}/{key}': {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    /**
+     * 获取当前绑定的应用资源
+     * @description 图标可在启用前查看，页面需要启用。不读取客户端指定的文件路径。修订变化时重读目录。
+     */
+    get: operations['asset_api_dev0_2_modules__module_id__resources__app_revision___key__get']
+    put?: never
+    post?: never
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/api/dev0-2/app-calls': {
     parameters: {
       query?: never
       header?: never
@@ -405,9 +600,9 @@ export interface paths {
     put?: never
     /**
      * 调用指定应用已导出的方法
-     * @description 按账号、安装、交付、导出、权限和实际提供者准入。403 可带 permission_request，先核对当前目录再向用户请求授权。结果未知不换 ID 重试。
+     * @description 按账号、应用内容指纹、导出、权限和实际提供者准入。403 可带 permission_request，先核对当前目录再向用户请求授权。结果未知不换 ID 重试。
      */
-    post: operations['call_api_dev0_1_app_calls_post']
+    post: operations['call_api_dev0_2_app_calls_post']
     delete?: never
     options?: never
     head?: never
@@ -418,29 +613,16 @@ export interface paths {
 export type webhooks = Record<string, never>
 export interface components {
   schemas: {
-    /** Access */
-    Access: {
-      /**
-       * Enabled
-       * @description 是否授权自动处理此后首次上传的匹配原件
-       */
-      enabled: boolean
-      /**
-       * Policy Revision
-       * @description 当前策略修订；尚未设置为 null
-       */
-      policy_revision: string | null
-    }
     /** AccessChange */
     AccessChange: {
       /**
        * Base Policy Revision
-       * @description 上次读取的策略修订
+       * @description 上次读取的在线应用修订
        */
       base_policy_revision: string
       /**
        * Enabled
-       * @description 添加可只启用，不自动授权
+       * @description 启用不自动授权。停用时仅可保留或缩减已有授权
        */
       enabled: boolean
       /**
@@ -466,13 +648,8 @@ export interface components {
       /** App Id */
       app_id: string
       /**
-       * Installation Id
-       * Format: uuid7
-       */
-      installation_id: string
-      /**
        * App Revision
-       * Format: uuid7
+       * @description 应用内容指纹；同一模块的软件版本和内容不变时保持稳定
        */
       app_revision: string
       /** Service */
@@ -488,6 +665,129 @@ export interface components {
       arguments: {
         [key: string]: unknown
       }
+    }
+    /** AppGrant */
+    AppGrant: {
+      /** Id */
+      id: string
+      /**
+       * Role
+       * @constant
+       */
+      role: 'app'
+      /** Enabled */
+      enabled: boolean
+      /** Granted Permissions */
+      granted_permissions: (
+        | 'records.read'
+        | 'raw_data.read_metadata'
+        | 'raw_data.read_content'
+        | 'model.invoke'
+        | 'data.egress'
+        | 'background.run'
+      )[]
+      /**
+       * Granted Scopes
+       * @description 本人批准的完整外发范围，包括离线时的目标与用途
+       */
+      granted_scopes: components['schemas']['Scope'][]
+      /**
+       * Policy Revision
+       * @description 只用于对应列表和操作的账号修订
+       */
+      policy_revision: string
+    }
+    /** AppModule */
+    AppModule: {
+      /** Id */
+      id: string
+      /**
+       * Role
+       * @constant
+       */
+      role: 'app'
+      /** Enabled */
+      enabled: boolean
+      /** Granted Permissions */
+      granted_permissions: (
+        | 'records.read'
+        | 'raw_data.read_metadata'
+        | 'raw_data.read_content'
+        | 'model.invoke'
+        | 'data.egress'
+        | 'background.run'
+      )[]
+      /**
+       * Granted Scopes
+       * @description 本人批准的完整外发范围，包括离线时的目标与用途
+       */
+      granted_scopes: components['schemas']['Scope'][]
+      /**
+       * Policy Revision
+       * @description 只用于对应列表和操作的账号修订
+       */
+      policy_revision: string
+      /** Name */
+      name: string
+      /** Version */
+      version: string
+      /** Description */
+      description?: string | null
+      /**
+       * App Revision
+       * @description 应用内容指纹；同一模块的软件版本和内容不变时保持稳定
+       */
+      app_revision: string
+      /** Ui */
+      ui: {
+        [key: string]: components['schemas']['Variant']
+      }
+      /** Exports */
+      exports: components['schemas']['Export'][]
+      /** Requested Permissions */
+      requested_permissions: (
+        | 'records.read'
+        | 'raw_data.read_metadata'
+        | 'raw_data.read_content'
+        | 'model.invoke'
+        | 'data.egress'
+        | 'background.run'
+      )[]
+      /** Egress Scopes */
+      egress_scopes: components['schemas']['Scope'][]
+      /** Icon */
+      icon: boolean
+    }
+    /** Approval */
+    Approval: {
+      base_policy_revision: components['schemas']['Revision']
+      /** Confirm Inputs */
+      confirm_inputs: boolean
+    }
+    /** Available */
+    Available: {
+      /** Id */
+      id: string
+      /**
+       * Role
+       * @constant
+       */
+      role: 'processor'
+      /** Granted Inputs */
+      granted_inputs: components['schemas']['InputRule'][]
+      policy_revision: components['schemas']['Revision']
+      /** Name */
+      name: string
+      /** Version */
+      version: string
+      /** Description */
+      description?: string | null
+      /** Inputs */
+      inputs: components['schemas']['InputRule'][]
+      /** Outputs */
+      outputs: components['schemas']['OutputRule'][]
+      /** Input Confirmation Required */
+      input_confirmation_required: boolean
     }
     /** BodyError */
     BodyError: {
@@ -511,11 +811,8 @@ export interface components {
     }
     /** Directory */
     Directory: {
-      /**
-       * Modules
-       * @description 含未启用项，按模块 ID 升序
-       */
-      modules: components['schemas']['Module'][]
+      /** Modules */
+      modules: (components['schemas']['Available'] | components['schemas']['AppModule'])[]
     }
     /** Export */
     Export: {
@@ -536,6 +833,19 @@ export interface components {
       needs?: {
         [key: string]: components['schemas']['Needs']
       }
+    }
+    /** Grant */
+    Grant: {
+      /** Id */
+      id: string
+      /**
+       * Role
+       * @constant
+       */
+      role: 'processor'
+      /** Granted Inputs */
+      granted_inputs: components['schemas']['InputRule'][]
+      policy_revision: components['schemas']['Revision']
     }
     /** HealthResponse */
     HealthResponse: {
@@ -560,14 +870,14 @@ export interface components {
       /**
        * Server Version
        * @description 服务端软件版本，不用于协议协商。
-       * @example 0.1.0
+       * @example 0.9.0
        */
       server_version: string
       /**
        * Api Versions
-       * @description 支持的协议版本，顺序无关。客户端按自身偏好精确匹配。
+       * @description 优先精确匹配 dev0-2。可选过渡版本 dev0-1 仅含账号、原始数据和记录。
        * @example [
-       *       "dev0-1"
+       *       "dev0-2"
        *     ]
        */
       api_versions: string[]
@@ -578,12 +888,21 @@ export interface components {
        */
       mode: 'mock' | 'normal'
     }
-    JsonValue: unknown
-    /** Latest */
-    Latest: {
-      /** @description 最近创建批次；尚无任务为 null，不代表成功零条 */
-      latest: components['schemas']['Task'] | null
+    /** InputRule */
+    InputRule: {
+      /** Type */
+      type: string
+      /** Formats */
+      formats?: string[] | null
+      /**
+       * Unformatted
+       * @default false
+       */
+      unformatted: boolean
+      /** Media Types */
+      media_types?: string[] | null
     }
+    JsonValue: unknown
     /** LoginRequest */
     LoginRequest: {
       /**
@@ -630,13 +949,8 @@ export interface components {
       /** App Id */
       app_id: string
       /**
-       * Installation Id
-       * Format: uuid7
-       */
-      installation_id: string
-      /**
        * App Revision
-       * Format: uuid7
+       * @description 应用内容指纹；同一模块的软件版本和内容不变时保持稳定
        */
       app_revision: string
       /** Policy Revision */
@@ -657,77 +971,10 @@ export interface components {
       /** Missing Scope Ids */
       missing_scope_ids: string[]
     }
-    /** Module */
-    Module: {
-      /** Id */
-      id: string
-      /** Name */
-      name: string
-      /**
-       * Role
-       * @enum {string}
-       */
-      role: 'app' | 'processor' | 'collector'
-      /** Version */
-      version: string
-      /** Ui */
-      ui?: {
-        [key: string]: components['schemas']['Variant']
-      } | null
-      /** Exports */
-      exports?: components['schemas']['Export'][] | null
-      /** Requested Permissions */
-      requested_permissions?: (
-        | 'records.read'
-        | 'raw_data.read_metadata'
-        | 'raw_data.read_content'
-        | 'model.invoke'
-        | 'data.egress'
-        | 'background.run'
-      )[]
-      /** Egress Scopes */
-      egress_scopes?: components['schemas']['Scope'][]
-      /**
-       * Installation Id
-       * Format: uuid7
-       * @description 安装身份；重装换新
-       */
-      installation_id: string
-      /**
-       * App Revision
-       * Format: uuid7
-       * @description 本次交付修订，不是业务文档修订
-       */
-      app_revision: string
-      /**
-       * Enabled
-       * @description 当前账号是否已启用
-       */
-      enabled: boolean
-      /**
-       * Availability
-       * @description 当前导出服务的绑定情况，不代表用户已授权
-       * @enum {string}
-       */
-      availability: 'available' | 'partial' | 'unavailable'
-      /** Icon */
-      icon: boolean
-      /**
-       * Policy Revision
-       * @description 当前账号和交付下的策略修订，仅按相等比较
-       */
-      policy_revision: string
-      /** Granted Permissions */
-      granted_permissions: (
-        | 'records.read'
-        | 'raw_data.read_metadata'
-        | 'raw_data.read_content'
-        | 'model.invoke'
-        | 'data.egress'
-        | 'background.run'
-      )[]
-      /** Granted Scope Ids */
-      granted_scope_ids: string[]
+    /** MyGrants */
+    MyGrants: {
+      /** Grants */
+      grants: (components['schemas']['Grant'] | components['schemas']['AppGrant'])[]
     }
     /** Needs */
     Needs: {
@@ -748,6 +995,18 @@ export interface components {
        * @description 方法要求明确批准的外发范围
        */
       scope_ids?: string[]
+    }
+    /** OutputRule */
+    OutputRule: {
+      /** Type */
+      type: string
+      /** Format */
+      format?: string | null
+      /**
+       * Evidence
+       * @enum {string}
+       */
+      evidence: 'observed' | 'computed' | 'inferred'
     }
     /** ParameterError */
     ParameterError: {
@@ -1099,23 +1358,82 @@ export interface components {
        */
       display_name?: string
     }
+    /**
+     * RejectedTask
+     * @description 打回分支不带结果和失败原因，也不返回内部运行资格。
+     */
+    RejectedTask: {
+      /**
+       * Id
+       * Format: uuid7
+       */
+      id: string
+      /**
+       * Raw Data Id
+       * Format: uuid7
+       */
+      raw_data_id: string
+      /** Processor */
+      processor: string
+      /** Processor Version */
+      processor_version: string
+      /**
+       * Status
+       * @constant
+       */
+      status: 'rejected'
+      /** Attempts */
+      attempts: number
+      /** Result Count */
+      result_count: null
+      /** Failure */
+      failure: null
+      rejection: components['schemas']['Rejection']
+      /**
+       * Created At
+       * Format: date-time
+       * @example 2026-12-17T10:00:00.000000Z
+       */
+      created_at: string
+      /**
+       * Updated At
+       * Format: date-time
+       * @example 2026-12-17T10:00:00.000000Z
+       */
+      updated_at: string
+    }
+    /** Rejection */
+    Rejection: {
+      /** Reason */
+      reason: string
+      /** Message */
+      message: string
+    }
+    Revision: string
     /** RunRequest */
     RunRequest: {
       /**
+       * Raw Data Id
+       * Format: uuid7
+       * @description 本人原始数据的 UUIDv7
+       */
+      raw_data_id: string
+      /**
+       * Processor
+       * @description 在线处理器的完整三段式模块 ID
+       */
+      processor: string
+      /**
        * Request Id
        * Format: uuid7
-       * @description 此操作的 UUIDv7，超时重发必须保持不变
+       * @description 操作 UUIDv7，超时重发须保持不变
        */
       request_id: string
-      /**
-       * Policy Revision
-       * Format: uuid7
-       * @description 当前已启用的策略修订
-       */
-      policy_revision: string
+      /** @description 在线处理器目录中本次绑定的授权修订 */
+      policy_revision: components['schemas']['Revision']
       /**
        * Retry Processing Id
-       * @description null 表示新批次；非空只重试该失败批次
+       * @description null 创建新批次；否则只重试指定失败批次
        */
       retry_processing_id: string | null
     }
@@ -1198,6 +1516,19 @@ export interface components {
        * @example 2026-12-17T10:00:00.000000Z
        */
       updated_at: string
+    }
+    /** TaskPage */
+    TaskPage: {
+      /**
+       * Items
+       * @description 符合条件的本人处理批次
+       */
+      items: (components['schemas']['Task'] | components['schemas']['RejectedTask'])[]
+      /**
+       * Next Cursor
+       * @description 下一页游标；没有更多批次时为 null
+       */
+      next_cursor: string | null
     }
     /** User */
     User: {
@@ -2150,89 +2481,29 @@ export interface operations {
       }
     }
   }
-  policy_api_dev0_1_processors__processor_id__access_get: {
+  register_api_dev0_2_auth_register_post: {
     parameters: {
       query?: never
       header?: never
-      path: {
-        processor_id: string
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description 启用状态及当前修订 */
-      200: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/json': components['schemas']['Access']
-        }
-      }
-      /** @description 未提供有效的身份凭据 */
-      401: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 资源不存在 */
-      404: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 请求参数校验失败 */
-      422: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 服务器内部错误 */
-      500: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-    }
-  }
-  configure_api_dev0_1_processors__processor_id__access_put: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        processor_id: string
-      }
+      path?: never
       cookie?: never
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['Access']
+        'application/json': components['schemas']['RegisterRequest']
       }
     }
     responses: {
-      /** @description 写入后的状态及修订 */
-      200: {
+      /** @description 新建的用户，不签发令牌 */
+      201: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Access']
+          'application/json': components['schemas']['User']
         }
       }
-      /** @description 请求格式错误；请求体不是有效的 JSON */
+      /** @description 请求体不是有效的 JSON；请求格式错误 */
       400: {
         headers: {
           [name: string]: unknown
@@ -2241,165 +2512,7 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
-      /** @description 未提供有效的身份凭据 */
-      401: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 资源不存在 */
-      404: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 启用状态已变化，请重新读取 */
-      409: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 请求体过大 */
-      413: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 请求参数校验失败 */
-      422: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 服务器内部错误 */
-      500: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-    }
-  }
-  latest_api_dev0_1_raw_data__raw_data_id__processing__processor_id__get: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        raw_data_id: string
-        processor_id: string
-      }
-      cookie?: never
-    }
-    requestBody?: never
-    responses: {
-      /** @description 最新批次或空值 */
-      200: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/json': components['schemas']['Latest']
-        }
-      }
-      /** @description 未提供有效的身份凭据 */
-      401: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 资源不存在 */
-      404: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 请求参数校验失败 */
-      422: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 服务器内部错误 */
-      500: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-    }
-  }
-  submit_api_dev0_1_raw_data__raw_data_id__processing__processor_id__post: {
-    parameters: {
-      query?: never
-      header?: never
-      path: {
-        raw_data_id: string
-        processor_id: string
-      }
-      cookie?: never
-    }
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['RunRequest']
-      }
-    }
-    responses: {
-      /** @description 对应批次的当前状态，排队不代表成功 */
-      200: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/json': components['schemas']['Task']
-        }
-      }
-      /** @description 请求格式错误；请求体不是有效的 JSON */
-      400: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 未提供有效的身份凭据 */
-      401: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 处理器未启用 */
+      /** @description 当前实例未开放注册 */
       403: {
         headers: {
           [name: string]: unknown
@@ -2408,16 +2521,7 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
-      /** @description 资源不存在 */
-      404: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 启用状态已变化，请重新读取；已有在途任务、重试条件不符或请求标识冲突 */
+      /** @description 用户名已被占用 */
       409: {
         headers: {
           [name: string]: unknown
@@ -2435,8 +2539,17 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
-      /** @description 请求参数校验失败；处理器不适用于该原始数据 */
+      /** @description 请求参数校验失败 */
       422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求过于频繁 */
+      429: {
         headers: {
           [name: string]: unknown
         }
@@ -2455,24 +2568,176 @@ export interface operations {
       }
     }
   }
-  detail_api_dev0_1_processing__processing_id__get: {
+  login_api_dev0_2_auth_login_post: {
     parameters: {
       query?: never
       header?: never
-      path: {
-        processing_id: string
-      }
+      path?: never
       cookie?: never
     }
-    requestBody?: never
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['LoginRequest']
+      }
+    }
     responses: {
-      /** @description 当前用户的批次状态 */
+      /** @description 令牌、过期时间与用户信息 */
       200: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Task']
+          'application/json': components['schemas']['LoginResponse']
+        }
+      }
+      /** @description 请求体不是有效的 JSON；请求格式错误 */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 用户名或密码错误 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求体过大 */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求过于频繁 */
+      429: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  me_api_dev0_2_users_me_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 当前用户信息 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['User']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  logout_api_dev0_2_auth_logout_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 当前会话已撤销，无响应体 */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  detail_api_dev0_2_raw_data__raw_data_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        raw_data_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 采集字段和当前副本信息 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['RawData']
         }
       }
       /** @description 未提供有效的身份凭据 */
@@ -2513,7 +2778,557 @@ export interface operations {
       }
     }
   }
-  modules_api_dev0_1_modules_get: {
+  upload_api_dev0_2_raw_data__raw_data_id__put: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        raw_data_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'multipart/form-data': {
+          /** @description UTF-8 JSON 文本字段，不带 filename，含全部 14 个采集字段，id 与路径一致。 */
+          metadata: string
+          /**
+           * Format: binary
+           * @description 原始文件字节，带 filename
+           */
+          file: string
+        }
+      }
+    }
+    responses: {
+      /** @description 相同副本已存在且通过复核，返回首次回执 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Receipt']
+        }
+      }
+      /** @description 新建并持久化的副本回执 */
+      201: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Receipt']
+        }
+      }
+      /** @description 请求格式错误 */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 原始数据与已有副本冲突 */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求体过大 */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 不支持此媒体类型 */
+      415: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；路径与采集字段的 ID 不一致；文件大小与声明不符；文件摘要与声明不符 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 已存原件不可用；服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  browse_api_dev0_2_raw_data_get: {
+    parameters: {
+      query?: {
+        /** @description 业务类型；重复传参取并集 */
+        type?: string[]
+        /** @description 事件时间查询起点（含），省略表示无下界 */
+        start?: string | null
+        /** @description 事件时间查询终点（不含），省略表示无上界 */
+        end?: string | null
+        /** @description 时间段匹配方式；瞬时事件始终按发生时刻匹配 */
+        time_match?: 'overlaps' | 'starts_in' | 'ends_in' | 'contained_in'
+        /** @description 每页最多返回的条数 */
+        limit?: number
+        /** @description 上一页返回的游标；首次查询省略 */
+        cursor?: string | null
+        /** @description 排序方向，时间相同按 ID 同向排序 */
+        order?: 'asc' | 'desc'
+        /** @description 来源类别 */
+        source_type?: string | null
+        /** @description 来源实例 ID */
+        source_id?: string | null
+        /** @description 采集客户端安装 ID */
+        capture_device_id?: string | null
+        /** @description 按事件起点或上传时间排序，不改变事件时间筛选 */
+        sort_by?: 'started_at' | 'uploaded_at'
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 按条件匹配的当前页和下一页游标 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['RawPage']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；分页游标无效；查询起点必须早于终点 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  download_api_dev0_2_raw_data__raw_data_id__file_get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        raw_data_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 原始文件，按采集声明的媒体类型下载，未知时 application/octet-stream */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          '*/*': string
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 已存原件不可用；服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  browse_api_dev0_2_records_get: {
+    parameters: {
+      query?: {
+        /** @description 业务类型；重复传参取并集 */
+        type?: string[]
+        /** @description 事件时间查询起点（含），省略表示无下界 */
+        start?: string | null
+        /** @description 事件时间查询终点（不含），省略表示无上界 */
+        end?: string | null
+        /** @description 时间段匹配方式；瞬时事件始终按发生时刻匹配 */
+        time_match?: 'overlaps' | 'starts_in' | 'ends_in' | 'contained_in'
+        /** @description 每页最多返回的条数 */
+        limit?: number
+        /** @description 上一页返回的游标；首次查询省略 */
+        cursor?: string | null
+        /** @description 排序方向，时间相同按 ID 同向排序 */
+        order?: 'asc' | 'desc'
+        /** @description 按来源原始数据 ID 查询 */
+        raw_data_id?: string | null
+        /** @description 按处理批次查询 */
+        processing_id?: string | null
+        /** @description 最初生产模块 ID */
+        producer?: string | null
+        /** @description 最初生产模块版本 */
+        producer_version?: string | null
+        /** @description 按完整记录格式名查询 */
+        format?: string | null
+        /** @description 按当前信息性质查询 */
+        evidence?: ('observed' | 'computed' | 'inferred' | 'user_stated') | null
+        /** @description 创建时间严格晚于此时刻 */
+        created_after?: string | null
+        /** @description 更新时间严格晚于此时刻；不包含已删除记录 */
+        updated_after?: string | null
+        /** @description 按事件起点、更新时间或创建时间排序；不改变事件时间筛选 */
+        sort_by?: 'started_at' | 'updated_at' | 'created_at'
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 完整记录与下一页游标 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['RecordPage']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；分页游标无效；查询起点必须早于终点 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  detail_api_dev0_2_records__record_id__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        record_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 记录当前值及写入所需的修订 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Record']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  remove_api_dev0_2_records__record_id__delete: {
+    parameters: {
+      query: {
+        /** @description 用户看到的记录修订，原样传回，只能提供一次 */
+        base_revision: string
+      }
+      header?: never
+      path: {
+        record_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 已删除，无响应体 */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description 请求格式错误 */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 记录已被修改，请重新读取 */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  edit_api_dev0_2_records__record_id__patch: {
+    parameters: {
+      query: {
+        /** @description 用户看到的记录修订，原样传回，只能提供一次 */
+        base_revision: string
+      }
+      header?: never
+      path: {
+        record_id: string
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RecordEdit']
+      }
+    }
+    responses: {
+      /** @description 修改后的完整记录，包含新修订 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Record']
+        }
+      }
+      /** @description 请求格式错误；请求体不是有效的 JSON */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 记录已被修改，请重新读取 */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求体过大 */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 不支持此媒体类型 */
+      415: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；查询起点必须早于终点；内容与记录格式不匹配 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  modules_api_dev0_2_modules_get: {
     parameters: {
       query?: never
       header?: never
@@ -2522,7 +3337,7 @@ export interface operations {
     }
     requestBody?: never
     responses: {
-      /** @description 按模块 ID 升序，含未启用项 */
+      /** @description Successful Response */
       200: {
         headers: {
           [name: string]: unknown
@@ -2540,6 +3355,15 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
       /** @description 服务器内部错误 */
       500: {
         headers: {
@@ -2551,37 +3375,26 @@ export interface operations {
       }
     }
   }
-  module_api_dev0_1_modules__installation_id__get: {
+  mine_api_dev0_2_users_me_module_grants_get: {
     parameters: {
       query?: never
       header?: never
-      path: {
-        installation_id: string
-      }
+      path?: never
       cookie?: never
     }
     requestBody?: never
     responses: {
-      /** @description 目录项与最新策略修订 */
+      /** @description Successful Response */
       200: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Module']
+          'application/json': components['schemas']['MyGrants']
         }
       }
       /** @description 未提供有效的身份凭据 */
       401: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 资源不存在 */
-      404: {
         headers: {
           [name: string]: unknown
         }
@@ -2609,28 +3422,30 @@ export interface operations {
       }
     }
   }
-  access_api_dev0_1_modules__installation_id__access_put: {
+  approve_api_dev0_2_users_me_module_grants__module_id__put: {
     parameters: {
       query?: never
       header?: never
       path: {
-        installation_id: string
+        module_id: string
       }
       cookie?: never
     }
     requestBody: {
       content: {
-        'application/json': components['schemas']['AccessChange']
+        'application/json':
+          components['schemas']['Approval'] | components['schemas']['AccessChange']
       }
     }
     responses: {
-      /** @description 更新后的目录项 */
+      /** @description Successful Response */
       200: {
         headers: {
           [name: string]: unknown
         }
         content: {
-          'application/json': components['schemas']['Module']
+          'application/json':
+            components['schemas']['Available'] | components['schemas']['AppModule']
         }
       }
       /** @description 请求格式错误；请求体不是有效的 JSON */
@@ -2653,15 +3468,6 @@ export interface operations {
       }
       /** @description 当前账号未授予所需权限 */
       403: {
-        headers: {
-          [name: string]: unknown
-        }
-        content: {
-          'application/problem+json': components['schemas']['Problem']
-        }
-      }
-      /** @description 资源不存在 */
-      404: {
         headers: {
           [name: string]: unknown
         }
@@ -2714,14 +3520,340 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
+      /** @description 指定模块暂不可用 */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
     }
   }
-  asset_api_dev0_1_modules__installation_id__resources__app_revision___key__get: {
+  revoke_api_dev0_2_users_me_module_grants__module_id__delete: {
+    parameters: {
+      query: {
+        base_policy_revision: components['schemas']['Revision']
+      }
+      header?: never
+      path: {
+        module_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown
+        }
+        content?: never
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 授权设置已变化，请重新读取 */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  detail_api_dev0_2_processing__processing_id__get: {
     parameters: {
       query?: never
       header?: never
       path: {
-        installation_id: string
+        processing_id: string
+      }
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Task'] | components['schemas']['RejectedTask']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  browse_api_dev0_2_processing_get: {
+    parameters: {
+      query?: {
+        /** @description 按本人原始数据 ID 精确匹配 */
+        raw_data_id?: string | null
+        /** @description 按完整处理器模块 ID 精确匹配 */
+        processor?: string | null
+        /** @description 按批次锁定的模块软件版本精确匹配 */
+        processor_version?: string | null
+        /** @description 批次状态；重复传参取并集 */
+        status?: ('queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'rejected')[]
+        /** @description 首次排队时间严格晚于此时刻 */
+        created_after?: string | null
+        /** @description 最近状态变更时间严格晚于此时刻 */
+        updated_after?: string | null
+        /** @description 按首次排队时间或最近状态变更时间排序 */
+        sort_by?: 'created_at' | 'updated_at'
+        /** @description 排序方向，同一时刻按批次 ID 同向排序 */
+        order?: 'asc' | 'desc'
+        /** @description 每页最多返回的批次数 */
+        limit?: number
+        /** @description 上一页返回的游标；首次查询省略 */
+        cursor?: string | null
+      }
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody?: never
+    responses: {
+      /** @description 处理批次和下一页游标 */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['TaskPage']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；分页游标无效 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  submit_api_dev0_2_processing_post: {
+    parameters: {
+      query?: never
+      header?: never
+      path?: never
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RunRequest']
+      }
+    }
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Task'] | components['schemas']['RejectedTask']
+        }
+      }
+      /** @description 请求格式错误；请求体不是有效的 JSON */
+      400: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 未提供有效的身份凭据 */
+      401: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 处理器未启用；当前输入不在已确认范围内 */
+      403: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 资源不存在 */
+      404: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 启用状态已变化，请重新读取；已有在途任务、重试条件不符或请求标识冲突 */
+      409: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求体过大 */
+      413: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 不支持此媒体类型 */
+      415: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 请求参数校验失败；处理器不适用于该原始数据 */
+      422: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 服务器内部错误 */
+      500: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+      /** @description 指定模块暂不可用 */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
+    }
+  }
+  asset_api_dev0_2_modules__module_id__resources__app_revision___key__get: {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        module_id: string
+        /** @description 应用内容指纹；同一模块的软件版本和内容不变时保持稳定 */
         app_revision: string
         key: 'default' | 'desktop' | 'phone' | 'icon'
       }
@@ -2766,7 +3898,7 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
-      /** @description 应用交付已变化，请重新加载 */
+      /** @description 应用契约已变化，请重新加载 */
       409: {
         headers: {
           [name: string]: unknown
@@ -2793,9 +3925,18 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
+      /** @description 指定应用服务暂不可用 */
+      503: {
+        headers: {
+          [name: string]: unknown
+        }
+        content: {
+          'application/problem+json': components['schemas']['Problem']
+        }
+      }
     }
   }
-  call_api_dev0_1_app_calls_post: {
+  call_api_dev0_2_app_calls_post: {
     parameters: {
       query?: never
       header?: never
@@ -2862,7 +4003,7 @@ export interface operations {
           'application/problem+json': components['schemas']['Problem']
         }
       }
-      /** @description 应用交付已变化，请重新加载；授权设置已变化，请重新读取；应用内容已改变，请重新加载；应用请求标识已用于其他参数；该日期已有生成任务，请查询进度 */
+      /** @description 应用契约已变化，请重新加载；授权设置已变化，请重新读取；应用内容已改变，请重新加载；应用请求标识已用于其他参数；该日期已有生成任务，请查询进度 */
       409: {
         headers: {
           [name: string]: unknown

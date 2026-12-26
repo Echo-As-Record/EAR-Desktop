@@ -80,7 +80,7 @@ export function Workspace({
     setPage('catalog')
     void run(
       'appOpen',
-      () => window.ear.appOpen(app.installation_id),
+      () => window.ear.appOpen(app.id),
       (view) => {
         setActive(view)
         setPage('app')
@@ -147,24 +147,21 @@ export function Workspace({
             <Icon name="capture" size={19} />
             采集
           </button>
-          {user && (
+          {user && catalog.supported && (
             <>
               <div className="group-label">我的应用</div>
               {enabled.map((app) => (
                 <button
-                  key={app.installation_id}
+                  key={app.id}
                   aria-label={app.name}
                   title={app.name}
                   className="app-link"
-                  aria-current={
-                    active?.app.installation_id === app.installation_id ? 'page' : undefined
-                  }
-                  disabled={busy || offline || app.availability === 'unavailable'}
+                  aria-current={active?.app.id === app.id ? 'page' : undefined}
+                  disabled={busy || offline}
                   onClick={() => openApp(app)}
                 >
                   <AppMark app={app} />
                   <span>{app.name}</span>
-                  {app.availability === 'unavailable' && <small>不可用</small>}
                 </button>
               ))}
               <button

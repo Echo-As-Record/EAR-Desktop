@@ -22,7 +22,7 @@ export type DraftScope = {
   origin: string
   instanceId: string
   userId: number
-  installationId: string
+  moduleId: string
   revision: string
   pageId: string
   date: string
@@ -66,32 +66,31 @@ function slug(value: unknown) {
 }
 
 function binding(scope: DraftScope) {
-  const { origin, instanceId, userId, installationId, revision, pageId, date } = scope
+  const { origin, instanceId, userId, moduleId, revision, pageId, date } = scope
   requireValid(
     httpsOrigin(origin) === origin &&
       uuid(instanceId) &&
       Number.isSafeInteger(userId) &&
       userId > 0 &&
-      uuid(installationId) &&
-      uuid(revision) &&
+      typeof moduleId === 'string' &&
+      moduleId.length <= 194 &&
+      moduleId.split('.').length === 3 &&
+      moduleId.split('.').every(slug) &&
+      typeof revision === 'string' &&
+      /^[a-f0-9]{64}$/.test(revision) &&
       slug(pageId) &&
       typeof date === 'string' &&
       /^\d{4}-\d\d-\d\d$/.test(date) &&
       !date.startsWith('0000') &&
       new Date(date).toISOString().slice(0, 10) === date,
   )
-  return Buffer.from(
-    JSON.stringify([
-      'ear-app-draft-v1',
-      origin,
-      instanceId,
-      userId,
-      installationId,
-      revision,
-      pageId,
-      date,
-    ]),
-  )
+  // The same document slot survives a restart or re-admission. A different
+  // contract must see a locked draft, not an empty slot it could overwrite.
+  const identity = ['ear-app-draft-v2', origin, instanceId, userId, moduleId, pageId, date]
+  return {
+    filename: createHash('sha256').update(JSON.stringify(identity)).digest('hex') + '.draft',
+    aad: Buffer.from(JSON.stringify([...identity, revision])),
+  }
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -228,19 +227,21 @@ function unseal(storage: SecureStorage, aad: Buffer, data: Buffer): unknown {
 
 // The profile root is supplied by the host, never by IPC. Neither the file nor
 // its parent can be a link. Reads validate the opened descriptor before use.
-function target(root: string, aad: Buffer, create = false) {
+function target(root: string, scope: DraftScope, create = false) {
+  const { filename, aad } = binding(scope)
   requireValid(isAbsolute(root) && lstatSync(root).isDirectory())
-  const dir = join(root, 'app-drafts-v1')
+  // Never enumerate, import or clean the old installation-ID namespace.
+  const dir = join(root, 'app-drafts-v2')
   if (create && !lstatSync(dir, { throwIfNoEntry: false })) mkdirSync(dir, { mode: 0o700 })
   const parent = lstatSync(dir, { throwIfNoEntry: false })
   if (parent) {
     requireValid(parent.isDirectory())
     if (process.getuid) requireValid(parent.uid === process.getuid() && !(parent.mode & 0o077))
   }
-  const path = join(dir, createHash('sha256').update(aad).digest('hex') + '.draft')
+  const path = join(dir, filename)
   const file = lstatSync(path, { throwIfNoEntry: false, bigint: true })
   if (file) requireValid(file.isFile() && file.nlink === 1n)
-  return { dir, path, file }
+  return { dir, path, file, aad }
 }
 
 export class AppDraftStore {
@@ -261,51 +262,55 @@ export class AppDraftStore {
     }
   }
 
-  read(scope: DraftScope): AppSnapshot | null {
-    return guarded(() => {
-      const aad = binding(scope)
-      const { path, file } = target(this.root, aad)
-      if (!file) return null
-      requireValid(this.available())
-      const fd = openSync(
-        path,
-        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+  private existing(
+    { path, file, aad }: ReturnType<typeof target>,
+    date: string,
+  ): AppSnapshot | null {
+    if (!file) return null
+    requireValid(this.available())
+    const fd = openSync(
+      path,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    )
+    let data: Buffer
+    try {
+      const actual = fstatSync(fd, { bigint: true })
+      requireValid(
+        actual.isFile() &&
+          actual.nlink === 1n &&
+          actual.ino === file.ino &&
+          actual.dev === file.dev &&
+          actual.size <= maxDraft + maxWrapped + overhead,
       )
-      let data: Buffer
-      try {
-        const actual = fstatSync(fd, { bigint: true })
-        requireValid(
-          actual.isFile() &&
-            actual.nlink === 1n &&
-            actual.ino === file.ino &&
-            actual.dev === file.dev &&
-            actual.size <= maxDraft + maxWrapped + overhead,
-        )
-        data = Buffer.alloc(Number(actual.size))
-        let n = 0
-        while (n < data.length) {
-          const count = readSync(fd, data, n, data.length - n, null)
-          requireValid(count > 0)
-          n += count
-        }
-      } finally {
-        closeSync(fd)
+      data = Buffer.alloc(Number(actual.size))
+      let n = 0
+      while (n < data.length) {
+        const count = readSync(fd, data, n, data.length - n, null)
+        requireValid(count > 0)
+        n += count
       }
-      const snapshot = unseal(this.storage, aad, data)
-      validate(snapshot, scope.date)
-      return snapshot
-    })
+    } finally {
+      closeSync(fd)
+    }
+    const snapshot = unseal(this.storage, aad, data)
+    validate(snapshot, date)
+    return snapshot
+  }
+
+  read(scope: DraftScope): AppSnapshot | null {
+    return guarded(() => this.existing(target(this.root, scope), scope.date))
   }
 
   write(scope: DraftScope, value: AppSnapshot): void {
     guarded(() => {
-      const aad = binding(scope)
       requireValid(this.available())
       validate(value, scope.date)
       const plain = Buffer.from(JSON.stringify(value))
       requireValid(plain.length <= maxDraft)
-      const data = seal(this.storage, aad, plain)
-      const { dir, path } = target(this.root, aad, true)
+      const destination = target(this.root, scope, true)
+      this.existing(destination, scope.date)
+      const data = seal(this.storage, destination.aad, plain)
+      const { dir, path } = destination
       const temp = join(dir, randomUUID() + '.tmp')
       const fd = openSync(temp, 'wx', 0o600)
       try {
@@ -329,8 +334,8 @@ export class AppDraftStore {
 
   remove(scope: DraftScope): void {
     guarded(() => {
-      const { path, file } = target(this.root, binding(scope))
-      if (file) unlinkSync(path)
+      const destination = target(this.root, scope)
+      if (this.existing(destination, scope.date)) unlinkSync(destination.path)
     })
   }
 }

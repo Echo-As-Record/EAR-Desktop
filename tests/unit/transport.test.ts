@@ -129,6 +129,7 @@ describe('单一业务协议与可替换传输', () => {
 
   it.each([
     { channel: 'https' as const, address: TEST_ORIGIN },
+    { protocol: 'dev0-2' as const },
     { address: 'another-peer' },
     { instanceId: device },
     { instanceId: null },
@@ -149,6 +150,20 @@ describe('单一业务协议与可替换传输', () => {
     await expect(api.me('synthetic')).rejects.toBeInstanceOf(InstanceMismatch)
     await expect(api.me('synthetic')).rejects.toBeInstanceOf(InstanceMismatch)
     expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('固定替身不自动重绑到另一协议，目标原协议消失时拒绝', async () => {
+    const request = vi
+      .fn<RequestTransport['request']>()
+      .mockResolvedValueOnce(Response.json({ ...info, api_versions: ['dev0-2', 'dev0-1'] }))
+      .mockResolvedValueOnce(Response.json({ ...info, api_versions: ['dev0-2'] }))
+    const upgrade = vi.fn()
+    const api = new EarApi(synthetic(request), target, upgrade)
+    await api.info()
+    expect(api.protocol).toBe('dev0-1')
+    await expect(api.info()).rejects.toBeInstanceOf(InstanceMismatch)
+    expect(upgrade).not.toHaveBeenCalled()
+    expect(request.mock.calls.map(([r]) => r.path)).toEqual(['/info', '/info'])
   })
 
   it('未注入匹配的非 HTTPS 适配器时不走 HTTP 回退', async () => {
@@ -188,6 +203,8 @@ describe('单一业务协议与可替换传输', () => {
       'https://other.invalid/info',
       '/../info',
       '/@x#fragment',
+      '/api/dev0-2/users/me',
+      '/api/dev0-10/users/me',
     ]) {
       await expect(
         transport.request({

@@ -28,8 +28,8 @@ const scope: DraftScope = {
   origin: 'https://example.invalid:12345',
   instanceId: uuid(1),
   userId: 42,
-  installationId: uuid(2),
-  revision: uuid(3),
+  moduleId: 'example.daylist.main',
+  revision: 'a'.repeat(64),
   pageId: 'sample_page',
   date: '2026-12-25',
 }
@@ -49,7 +49,7 @@ let root: string
 let dir: string
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'ear-drafts-')))
-  dir = join(root, 'app-drafts-v1')
+  dir = join(root, 'app-drafts-v2')
 })
 afterEach(() => {
   vi.mocked(renameSync).mockReset()
@@ -118,7 +118,8 @@ it('未完成内容、空行和未决写请求经重建仍可恢复，明文和�
       scope.pageId,
       scope.date,
       scope.origin,
-      scope.installationId,
+      scope.moduleId,
+      scope.revision,
       draft.id,
       '合成内容',
       intent.requestId,
@@ -126,18 +127,19 @@ it('未完成内容、空行和未决写请求经重建仍可恢复，明文和�
     ])
       expect(bytes.includes(field)).toBe(false)
   }
-  expect(readdirSync(root)).toEqual(['app-drafts-v1'])
+  expect(readdirSync(root)).toEqual(['app-drafts-v2'])
 })
 
 it.each([
   { origin: 'https://another.invalid' },
   { instanceId: uuid(15) },
   { userId: 43 },
-  { installationId: uuid(10) },
-  { revision: uuid(11) },
+  { moduleId: 'demo.daylist.main' },
+  { moduleId: 'example.other.main' },
+  { moduleId: 'example.daylist.another' },
   { pageId: 'another_page' },
   { date: '2026-12-26' },
-])('七维草稿隔离，移动有效密文也不能解密 #%#', (change) => {
+])('稳定身份按来源、实例、账号、完整模块名、页面、日期隔离，移动密文不可复用 #%#', (change) => {
   const { store } = fixture(),
     other = { ...scope, ...change }
   store.write(scope, snapshot)
@@ -145,15 +147,56 @@ it.each([
   expect(store.read(other)).toBeNull()
   store.write(other, snapshot)
   const second = paths().find((path) => path !== first)!
-  writeFileSync(second, readFileSync(first))
+  const moved = readFileSync(first)
+  writeFileSync(second, moved)
   expect(() => store.read(other)).toThrow(AppDraftError)
-  store.remove(other)
-  store.remove(other)
+  expect(() => store.write(other, snapshot)).toThrow(AppDraftError)
+  expect(() => store.remove(other)).toThrow(AppDraftError)
+  expect(readFileSync(second)).toEqual(moved)
   expect(store.read(scope)).toEqual(snapshot)
 })
 
+it('同一模块重新准入后恢复原请求；指纹变化时拒绝读取、覆盖、删除或新建并行草稿', () => {
+  const { store, storage } = fixture()
+  const pending: AppSnapshot = {
+    draft,
+    pending: { time, request: { ...intent, slot: 'save', list } },
+  }
+  store.write(scope, pending)
+  const file = paths()[0]!
+  const original = readFileSync(file)
+  const restarted = new AppDraftStore(root, storage)
+  const changed = { ...scope, revision: 'a'.repeat(63) + 'b' }
+  expect(() => restarted.read(changed)).toThrow(AppDraftError)
+  expect(() => restarted.write(changed, snapshot)).toThrow(AppDraftError)
+  expect(() => restarted.remove(changed)).toThrow(AppDraftError)
+  expect(paths()).toEqual([file])
+  expect(readFileSync(file)).toEqual(original)
+  expect(restarted.read({ ...scope })).toStrictEqual(pending)
+  restarted.remove(scope)
+  restarted.remove(scope)
+  expect(paths()).toEqual([])
+})
+
+it('旧安装 ID 下的 v1 密文和暂存文件不被读取、认领、覆盖或清理', () => {
+  const { store, storage } = fixture()
+  const legacy = join(root, 'app-drafts-v1')
+  mkdirSync(legacy, { mode: 0o700 })
+  const files = ['1'.repeat(64) + '.draft', uuid(1) + '.tmp']
+  const bytes = Buffer.from('既有不透明的合成文件')
+  for (const file of files) writeFileSync(join(legacy, file), bytes)
+  expect(store.read(scope)).toBeNull()
+  store.remove(scope)
+  expect(storage.decryptString).not.toHaveBeenCalled()
+  store.write(scope, snapshot)
+  expect(store.read(scope)).toStrictEqual(snapshot)
+  store.remove(scope)
+  expect(readdirSync(legacy).sort()).toEqual(files.sort())
+  for (const file of files) expect(readFileSync(join(legacy, file))).toEqual(bytes)
+})
+
 it.each(['basic_text', 'unknown', ''])(
-  '安全存储不可用或不可信不新建文件、不覆盖，允许显式丢弃：%s',
+  '安全存储不可用或不可信不新建、不覆盖，未核实原稿时不删除：%s',
   (backend) => {
     const { store, storage } = fixture()
     storage.isEncryptionAvailable.mockReturnValue(false)
@@ -168,8 +211,9 @@ it.each(['basic_text', 'unknown', ''])(
     expect(() => store.write(scope, snapshot)).toThrow(AppDraftError)
     expect(storage.encryptString).toHaveBeenCalledTimes(1)
     expect(storage.decryptString).not.toHaveBeenCalled()
-    store.remove(scope)
-    expect(paths()).toEqual([])
+    expect(() => store.remove(scope)).toThrow(AppDraftError)
+    storage.getSelectedStorageBackend.mockReturnValue('kwallet6')
+    expect(store.read(scope)).toEqual(snapshot)
   },
 )
 
@@ -224,8 +268,19 @@ it('拒绝越界身份、非法日期、错误请求和凭据字段；超限不�
     { date: '2026-02-29' },
     { pageId: '../foreign' },
     { revision: 'bad' },
+    { revision: uuid(3) },
+    { revision: 'A'.repeat(64) },
+    { revision: 'f'.repeat(63) },
+    { revision: '0'.repeat(65) },
     { instanceId: 'bad' },
-    { installationId: 'bad' },
+    { moduleId: 'bad' },
+    { moduleId: 'example.daylist' },
+    { moduleId: 'example.daylist.main.extra' },
+    { moduleId: 'Example.daylist.main' },
+    { moduleId: 'example..main' },
+    { moduleId: 'example.daylist.main/../../escape' },
+    { moduleId: uuid(2) },
+    { moduleId: 'a'.repeat(65) + '.b.c' },
   ]) {
     expect(() => store.write({ ...scope, ...change }, snapshot)).toThrow(AppDraftError)
   }

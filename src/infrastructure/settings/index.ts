@@ -5,7 +5,7 @@ import { validateSettings } from '../../modules/capture'
 import { scope, StorageError, uuidPattern } from '../storage/identity'
 
 export type Retention = null | 7 | 30 | 90
-export type InstanceBinding = { origin: string; instanceId: string; protocol: 'dev0-1' }
+export type InstanceBinding = { origin: string; instanceId: string; protocol: 'dev0-1' | 'dev0-2' }
 
 export function httpsOrigin(input: string) {
   // Do not silently strip credentials, query strings, or paths when normalizing.
@@ -109,7 +109,7 @@ export class Settings {
     if (
       !instanceId ||
       !uuidPattern.test(instanceId) ||
-      protocol !== 'dev0-1' ||
+      (protocol !== 'dev0-1' && protocol !== 'dev0-2') ||
       binding !== `${instanceId}:${protocol}`
     )
       throw new StorageError('本地服务绑定无效，请重新核对实例。')
@@ -119,12 +119,16 @@ export class Settings {
   // Bootstrapping a known target must never overwrite an existing identity.
   ensureInstance(input: string, instanceId: string, protocol: InstanceBinding['protocol']) {
     const origin = httpsOrigin(input)
-    if (typeof instanceId !== 'string' || !uuidPattern.test(instanceId) || protocol !== 'dev0-1')
+    if (
+      typeof instanceId !== 'string' ||
+      !uuidPattern.test(instanceId) ||
+      (protocol !== 'dev0-1' && protocol !== 'dev0-2')
+    )
       throw new StorageError('实例标识或协议版本无效。')
     // A second host claiming a known UUID must not inherit local data or credentials.
     const alias = this.db
-      .prepare(`SELECT 1 FROM settings WHERE name='binding' AND scope<>? AND value=?`)
-      .get(`instance:${origin}`, `${instanceId}:${protocol}`)
+      .prepare(`SELECT 1 FROM settings WHERE name='binding' AND scope<>? AND value IN (?,?)`)
+      .get(`instance:${origin}`, `${instanceId}:dev0-1`, `${instanceId}:dev0-2`)
     if (alias) throw new StorageError('该实例已绑定其他服务地址，无法自动迁移。')
     this.db
       .prepare(
@@ -133,9 +137,18 @@ export class Settings {
       )
       .run(`instance:${origin}`, `${instanceId}:${protocol}`)
     const current = this.instance(origin)
-    if (current?.instanceId !== instanceId || current.protocol !== protocol)
+    if (current?.instanceId !== instanceId)
       throw new StorageError('已有服务绑定不匹配，未修改设置。')
     return current
+  }
+
+  // A matching /info can raise a binding's floor, never silently lower it.
+  upgradeInstance(input: string, instanceId: string) {
+    const current = this.instance(input)
+    if (!current || current.instanceId !== instanceId)
+      throw new StorageError('目标身份不符，未更新协议。')
+    if (current.protocol === 'dev0-1')
+      this.write(`instance:${current.origin}`, 'binding', `${instanceId}:dev0-2`)
   }
 
   selectedInstance(fallback: InstanceBinding) {
@@ -146,8 +159,13 @@ export class Settings {
     return binding
   }
 
-  selectInstance(origin: string, instanceId: string) {
-    const binding = this.ensureInstance(origin, instanceId, 'dev0-1')
+  selectInstance(
+    origin: string,
+    instanceId: string,
+    protocol: InstanceBinding['protocol'] = 'dev0-1',
+  ) {
+    const binding = this.ensureInstance(origin, instanceId, protocol)
+    if (binding.protocol !== protocol) throw new StorageError('协议版本不匹配，请重新核对。')
     this.write('global', 'active-origin', binding.origin)
     return binding
   }

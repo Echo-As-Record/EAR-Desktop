@@ -115,11 +115,15 @@ export class Identity {
 
   async connect() {
     const epoch = this.epoch
-    this.server = null
+    // Concurrent catalog and transfer polls can read status while /info is in
+    // flight. Keep the last verified display metadata until the check settles;
+    // actual operations still wait for fresh instance and user verification.
+    if (!this.active) this.server = null
     let info: Info
     try {
       info = await this.api.info()
     } catch (error) {
+      if (this.epoch === epoch) this.server = null
       if (this.epoch === epoch && this.active && this.policy?.classify(error) === 'untrusted')
         this.invalidate('实例已变化，已锁定账号。')
       throw error
@@ -128,8 +132,9 @@ export class Identity {
     if (
       info.mode !== 'normal' ||
       info.instance_id !== this.instanceId ||
-      !info.api_versions.includes('dev0-1')
+      !info.api_versions.some((version) => version === 'dev0-2' || version === 'dev0-1')
     ) {
+      this.server = null
       this.invalidate('实例、模式或协议不匹配。')
       throw new SessionError('实例、模式或协议不匹配，已停止连接。')
     }

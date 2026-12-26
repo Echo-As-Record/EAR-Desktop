@@ -104,7 +104,7 @@ function writeRequest(
     : request
 }
 
-// One hook instance per installation ticket and local calendar date. Nothing is
+// One hook instance per application ticket and local calendar date. Nothing is
 // restored until the host has accepted a fresh read for that exact scope.
 export function useAppDocument(
   { view, invoke, close, canLeave, offline }: EditorProps,
@@ -113,10 +113,13 @@ export function useAppDocument(
   const { ticket, page } = view
   const [remote, setRemote] = useState<Loaded | null>(null)
   const [marks, setMarks] = useState<string[] | null>(null)
+  const [marksUnavailable, setMarksUnavailable] = useState(false)
   const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
   const [local, setLocal] = useState('')
   const [feedback, setFeedback] = useState<Feedback | null>(null)
   const [readError, setReadError] = useState('')
+  const [canRequest, setCanRequest] = useState(false)
+  const manualRead = useRef(false)
   const [failures, setFailures] = useState(0)
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -131,7 +134,7 @@ export function useAppDocument(
   const pending = snapshot?.pending ?? null
   const doc = remote?.doc ?? null
   const running = remote?.generation.status === 'running'
-  const readOnly = !!remote?.readOnly
+  const readOnly = page.readonly || !!remote?.readOnly
   const conflict =
     !!draft &&
     (draft.baseRevision === null
@@ -156,38 +159,64 @@ export function useAppDocument(
     return true
   }
 
-  async function load(restore = false) {
+  async function load(restore = false, userInitiated = false) {
     if (!live.current || reading.current) return false
     const epoch = ++readEpoch.current
     const current = () => live.current && epoch === readEpoch.current
     reading.current = true
     setLoading(true)
     try {
-      const value = await invoke(() => window.ear.appCall(ticket, { slot: 'load', date }))
+      const value = await invoke(() =>
+        window.ear.appCall(ticket, {
+          slot: 'load',
+          date,
+          ...(userInitiated && page.readonly && { userInitiated: true }),
+        }),
+      )
       if (!current()) return false
       if (value.slot !== 'load') throw Error()
-      if (restore) {
+      if (restore && !page.readonly) {
         const cached = await invoke(() => window.ear.appDraft(ticket, date))
         if (!current()) return false
         setSnapshot(cached)
         if (cached?.draft) setLocal('已恢复本机草稿')
       }
       setRemote(value)
+      manualRead.current = false
+      setCanRequest(false)
       setFailures(0)
       setReadError('')
+      setMarksUnavailable(false)
       // A date mark failure is not a missing document. Do not clear content.
       try {
         const index = await invoke(() => window.ear.appCall(ticket, { slot: 'index', date }))
         if (!current()) return false
         setMarks(index.slot === 'index' ? index.dates : null)
       } catch (e) {
-        if (!current() || locked(fault(e).code)) return false
+        if (!current()) return false
+        const { code } = fault(e)
+        if (locked(code)) return false
         setMarks(null)
+        setMarksUnavailable(true)
       }
       return true
     } catch (e) {
       const error = fault(e)
       if (current() && !locked(error.code)) {
+        if (page.readonly && (error.code === 'app-permission' || error.code === 'app-granted')) {
+          // Do not retain previously authorized content, or silently try again
+          // when a native permission dialog returns focus to this window.
+          manualRead.current = true
+          setRemote(null)
+          setMarks(null)
+          setMarksUnavailable(false)
+          const granted = error.code === 'app-granted'
+          setCanRequest(!granted)
+          setReadError(granted ? '' : '查看此内容需要额外权限。')
+          setFeedback(granted ? { code: error.code, text: '授权已更新，点击刷新后查看。' } : null)
+          return false
+        }
+        setCanRequest(false)
         setReadError(error.text)
         setFailures((n) => n + 1)
       }
@@ -222,7 +251,7 @@ export function useAppDocument(
   useEffect(() => {
     if (offline || saving || failures >= 5) return
     const refresh = () => {
-      if (!document.hidden && !writing.current) void load(!remote)
+      if (!document.hidden && !writing.current && !manualRead.current) void load(!remote)
     }
     const interval = running ? window.setInterval(refresh, 3000) : undefined
     document.addEventListener('visibilitychange', refresh)
@@ -233,6 +262,7 @@ export function useAppDocument(
   }, [remote, running, saving, failures, offline])
 
   function persist(next: AppSnapshot | null) {
+    if (page.readonly) return Promise.resolve(false)
     const epoch = ++draftEpoch.current
     unsaved.current = true
     setLocal('正在保存本机草稿…')
@@ -409,6 +439,7 @@ export function useAppDocument(
   return {
     remote,
     marks,
+    marksUnavailable,
     doc,
     draft,
     pending,
@@ -420,6 +451,10 @@ export function useAppDocument(
     saving,
     feedback,
     readError,
+    canRequest: canRequest && !offline,
+    requestPermission: () => {
+      if (canRequest && !offline && page.readonly) void load(false, true)
+    },
     local,
     actions,
     enabled,

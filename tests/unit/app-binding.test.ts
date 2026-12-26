@@ -40,12 +40,11 @@ function fixture(alternate = false) {
     name: '合成应用',
     version: '1.0.0',
     enabled: true,
-    availability: 'available',
-    installation_id: uuid(1),
-    app_revision: uuid(2),
-    policy_revision: 'policy-v1',
+    description: null,
+    app_revision: 'a'.repeat(64),
+    policy_revision: 'b'.repeat(64),
     granted_permissions: [],
-    granted_scope_ids: [],
+    granted_scopes: [],
     requested_permissions: [],
     egress_scopes: [],
     ui: {
@@ -81,6 +80,162 @@ function report() {
   const { app, page } = fixture()
   return bindPage(app, page)
 }
+
+// Keep inputs in the shared synthetic E2E fixture; independently specify the
+// directory to catch method/slot mismatches rather than echoing declaration data.
+function datedTemplate(file: 'daylist' | 'stats') {
+  const { app } = fixture()
+  const page = JSON.parse(readFileSync(`tests/fixtures/apps/${file}.page.json`, 'utf8')) as Record<
+    string,
+    unknown
+  >
+  const readonly = file === 'stats'
+  const name = readonly ? 'record_count' : 'daylist'
+  const slots: Record<string, AppSlot> = readonly
+    ? { days: 'index', read: 'load' }
+    : { days: 'index', read: 'load', put: 'save', remove: 'delete' }
+  app.id = `example.${name}.main`
+  app.ui.default!.requires = readonly
+    ? ['dated_list', 'readonly_list']
+    : ['dated_list', 'editable_list', 'protected_draft']
+  app.exports = [
+    { service: `example.${name}`, version: '1.0', slots, methods: Object.keys(slots), needs: {} },
+  ]
+  return { app, page }
+}
+
+describe('dev0-2 按日页面', () => {
+  it.each([uuid(2), 'a'.repeat(63), 'a'.repeat(65), 'F'.repeat(64), 'z'.repeat(64)])(
+    '仅接受完整小写应用指纹，拒绝 %s',
+    (app_revision) => {
+      const { app, page } = datedTemplate('daylist')
+      expect(() => bindPage({ ...app, app_revision }, page)).toThrow()
+    },
+  )
+  it('清单使用业务 UUID、稳定条目键、原日期和独立写请求号，信封无旧安装字段', () => {
+    const { app, page } = datedTemplate('daylist')
+    const binding = bindPage(app, page)
+    expect(binding.page.readonly).toBe(false)
+    const doc = {
+      ...current,
+      revision: '771c23e3-0a91-494d-a167-9b5682e45dc3',
+      items: [
+        { id: uuid(7), text: '事项甲' },
+        { id: uuid(8), text: '事项乙' },
+      ],
+    }
+    expect(checkReply(binding, load, { sheet: doc })).toMatchObject({
+      readOnly: false,
+      doc: { id, revision: doc.revision, list: doc.items },
+    })
+    const list = doc.items.slice().reverse()
+    const action = { ...save, baseRevision: doc.revision, list }
+    expect(makeCall(binding, action)).toStrictEqual({
+      app_id: app.id,
+      app_revision: app.app_revision,
+      service: 'example.daylist',
+      version: '1.0',
+      method: 'put',
+      arguments: { id, date, items: list, base_revision: doc.revision, request_id: requestId },
+    })
+    expect(checkReply(binding, action, { ...doc, revision: 'r2', items: list })).toMatchObject({
+      slot: 'save',
+      doc: { id, revision: 'r2', list },
+    })
+    for (const text of [' ', 'x'.repeat(513)])
+      expect(() => makeCall(binding, { ...action, list: [{ id: uuid(9), text }] })).toThrow()
+    expect(() => checkReply(binding, load, { sheet: { date, items: list } })).toThrow()
+    expect(() => makeCall(binding, { ...load, userInitiated: true })).toThrow()
+  })
+  it('只读数据无需文档身份和修订，接受非 UUID 稳定键，投影已声明字段', () => {
+    const { app, page } = datedTemplate('stats')
+    const binding = bindPage(app, page)
+    expect(binding.page).toMatchObject({
+      readonly: true,
+      operations: [],
+      actions: [],
+      fields: [{ name: 'text', role: 'body', format: 'plain' }],
+    })
+    const rows = [
+      { id: 'total', text: '总数：3' },
+      { id: 'type-audio', text: '音频：3' },
+    ]
+    expect(makeCall(binding, load)).toStrictEqual({
+      app_id: app.id,
+      app_revision: app.app_revision,
+      service: 'example.record_count',
+      version: '1.0',
+      method: 'read',
+      arguments: { date },
+    })
+    const result = checkReply(binding, load, {
+      sheet: { date, items: rows.map((r) => ({ ...r, future: '扩展' })) },
+    })
+    expect(result).toStrictEqual({
+      slot: 'load',
+      doc: null,
+      readonlyRows: rows,
+      readOnly: true,
+      generation,
+      conditions: {},
+    })
+    expect(checkReply(binding, load, { sheet: null })).toMatchObject({
+      readonlyRows: null,
+      readOnly: true,
+    })
+    expect(checkReply(binding, load, { sheet: { date, items: [] } })).toMatchObject({
+      readonlyRows: [],
+      readOnly: true,
+    })
+    expect(makeCall(binding, { slot: 'index', date })).toMatchObject({
+      method: 'days',
+      arguments: { start_date: '2026-12-01', end_date: '2027-01-01' },
+    })
+    for (const slot of ['save', 'delete', 'generate'] as const) {
+      expect(() => makeCall(binding, { ...save, slot })).toThrow()
+      expect(() => checkReply(binding, { ...save, slot }, { deleted: true })).toThrow()
+    }
+    for (const malformed of [
+      undefined,
+      {},
+      { items: rows },
+      { date: '2026-12-20', items: rows },
+      { date, items: [rows[0], rows[0]] },
+      { date, items: [{ id: '', text: '空键' }] },
+      { date, items: [{ id: 'row', text: 1 }] },
+      { date, items: [{ id: 'row', extra: '字段缺失' }] },
+    ])
+      expect(() => checkReply(binding, load, { sheet: malformed })).toThrow()
+  })
+  it.each([
+    ['actions', [{ type: 'Action', intent: 'edit' }]],
+    [listPath + 'operations', ['add']],
+    [listPath + 'edit', [{ type: 'TextField', bind: 'item.text' }]],
+    [listPath + 'bind', 'draft.items'],
+    [listPath + 'bind', 'data.load.other.items'],
+    [listPath + 'read.0.bind', 'item.id'],
+    ['document.generation', 'data.load.task'],
+    ['calls.save', {}],
+    ['calls.delete', {}],
+    ['calls.generate', {}],
+  ] as const)('只读页面拒绝不一致声明 %s', (path, value) => {
+    const { app, page } = datedTemplate('stats')
+    patch(page, path, value)
+    expect(() => bindPage(app, page)).toThrow()
+  })
+  it('只读页面拒绝声明写能力，且不回退到另一变体或忽略导出写槽', () => {
+    const { app, page } = datedTemplate('stats')
+    app.ui.desktop = {
+      schema_version: 1,
+      requires: ['dated_list', 'readonly_list', 'editable_list'],
+    }
+    expect(() => variant(app)).toThrow()
+    delete app.ui.desktop
+    app.exports[0]!.methods.push('mutate')
+    app.exports[0]!.slots.mutate = 'save'
+    expect(() => bindPage(app, page)).toThrow()
+  })
+})
 
 describe('声明式应用页面验证', () => {
   it('优先使用本平台变体，若能力缺失或版本错误，不降级到默认页面', () => {
@@ -165,6 +320,8 @@ describe('声明式应用页面验证', () => {
       'access_token',
       'policy_revision',
       'granted_permissions',
+      'granted_scopes',
+      'module_id',
       'base_revision',
       'request_id',
     ]) {
@@ -189,8 +346,7 @@ describe('声明式应用页面验证', () => {
     patch(page, 'calls.load.method', 'delete')
     expect(makeCall(binding, load)).toStrictEqual({
       app_id: 'ear.daily_report.main',
-      installation_id: uuid(1),
-      app_revision: uuid(2),
+      app_revision: 'a'.repeat(64),
       service: 'ear.reports',
       version: '1.0',
       method: 'get',

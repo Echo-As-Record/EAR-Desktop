@@ -10,8 +10,9 @@ import type {
 
 // This is deliberately a closed profile. No resolver, expression evaluation,
 // arbitrary request paths or executable page resources are supported.
-const core = ['dated_list', 'editable_list', 'protected_draft']
-const supported = [...core, 'async_generation', 'markdown']
+const editable = ['dated_list', 'editable_list', 'protected_draft']
+const readonly = ['dated_list', 'readonly_list']
+const supported = [...editable, 'readonly_list', 'async_generation', 'markdown']
 const reserved = new Set([
   'user_id',
   'user_context',
@@ -27,6 +28,8 @@ const reserved = new Set([
   'policy_revision',
   'granted_permissions',
   'granted_scope_ids',
+  'granted_scopes',
+  'module_id',
   'request_id',
 ])
 const protectedFields = new Set([
@@ -48,7 +51,7 @@ type Source = (typeof sources)[AppSlot][number]
 type Route = Pick<AppCall, 'service' | 'version' | 'method'> & { args: [string, Source][] }
 export type Binding = {
   page: AppPage
-  target: Pick<AppCall, 'app_id' | 'installation_id' | 'app_revision'>
+  target: Pick<AppCall, 'app_id' | 'app_revision'>
   routes: Partial<Record<AppSlot, Route>>
   dateKey: string
   listKey: string
@@ -146,15 +149,17 @@ export function variant(app: AppModule): 'desktop' | 'default' {
   ensure(Object.hasOwn(app.ui, key))
   const info = app.ui[key]
   ensure(info?.schema_version === 1 && Array.isArray(info.requires))
+  const isReadOnly = info.requires.includes('readonly_list')
   ensure(
     new Set(info.requires).size === info.requires.length &&
-      core.every((c) => info.requires.includes(c)) &&
+      (isReadOnly ? readonly : editable).every((c) => info.requires.includes(c)) &&
+      (!isReadOnly || info.requires.every((c) => readonly.includes(c) || c === 'markdown')) &&
       info.requires.every((c) => supported.includes(c)),
   )
   return key
 }
 
-function fieldPairs(list: Record<string, unknown>, key: string): AppField[] {
+function fieldPairs(list: Record<string, unknown>, key: string, isReadOnly: boolean): AppField[] {
   const read = array(list.read, 1, 8).map((item) => {
     const node = shape(item, ['type', 'bind', 'format', 'role'])
     ensure(node.type === 'Text')
@@ -164,6 +169,20 @@ function fieldPairs(list: Record<string, unknown>, key: string): AppField[] {
       role: choice(node.role, ['title', 'body']),
     }
   })
+  if (isReadOnly) {
+    array(list.edit, 0, 0)
+    const names = read.map((f) => f.name)
+    ensure(!names.includes(key) && new Set(names).size === names.length)
+    // The readonly profile declares Text, never an input. Only use the name
+    // and format for presentation; retain the same defensive text size limit.
+    return read.map((f) => ({
+      ...f,
+      label: f.name,
+      multiline: true,
+      required: false,
+      maxChars: 65536,
+    }))
+  }
   const fields = array(list.edit, 1, 8).map((item) => {
     const node = shape(item, ['type', 'bind', 'label', 'multiline', 'required', 'max_chars'])
     const name = keyAt(node.bind, 'item')
@@ -306,10 +325,11 @@ export function bindPage(app: AppModule, input: unknown): Binding {
   ensure(app.role === 'app')
   const spec = app.ui[variant(app)]
   ensure(spec)
+  const isReadOnly = spec.requires.includes('readonly_list')
+  ensure(typeof app.app_revision === 'string' && /^[0-9a-f]{64}$/.test(app.app_revision))
   const target = {
     app_id: identifier(app.id, 3),
-    installation_id: uuid(app.installation_id),
-    app_revision: uuid(app.app_revision),
+    app_revision: app.app_revision,
   }
   const root = shape(input, [
     'type',
@@ -334,19 +354,27 @@ export function bindPage(app: AppModule, input: unknown): Binding {
   const docKey = keyAt(doc.source, 'data.load'),
     listKey = field(doc.list_field)
   const generationKey = Object.hasOwn(doc, 'generation') ? keyAt(doc.generation, 'data.load') : null
-  ensure(docKey !== generationKey && list.bind === `draft.${listKey}`)
+  ensure(docKey !== generationKey)
+  ensure(list.bind === (isReadOnly ? `data.load.${docKey}.${listKey}` : `draft.${listKey}`))
+  if (isReadOnly) {
+    ensure(!generationKey)
+    array(root.actions, 0, 0)
+    array(list.operations, 0, 0)
+  }
   const key = !Object.hasOwn(list, 'key') || list.key === 'id' ? 'id' : field(list.key)
-  const fields = fieldPairs(list, key)
-  const operations: AppPage['operations'] = array(list.operations, 1, 3).map((op) =>
-    choice(op, ['add', 'remove', 'move']),
+  const fields = fieldPairs(list, key, isReadOnly)
+  const operations: AppPage['operations'] = array(list.operations, isReadOnly ? 0 : 1, 3).map(
+    (op) => choice(op, ['add', 'remove', 'move']),
   )
   ensure(new Set(operations).size === operations.length)
-  const needs = [...core]
+  const needs = isReadOnly ? [...readonly] : [...editable]
   if (generationKey) needs.push('async_generation')
   if (fields.some((f) => f.format === 'markdown')) needs.push('markdown')
   same(root.requires, needs)
   same(spec.requires, needs)
-  const calls = shape(root.calls, ['index', 'load', 'save'], ['delete', 'generate'])
+  const calls = isReadOnly
+    ? shape(root.calls, ['index', 'load'])
+    : shape(root.calls, ['index', 'load', 'save'], ['delete', 'generate'])
   ensure(!!generationKey === Object.hasOwn(calls, 'generate'))
   const { routes, dateKey } = routesFor(app, calls, listKey)
   const source = `data.load.${docKey}`
@@ -357,13 +385,14 @@ export function bindPage(app: AppModule, input: unknown): Binding {
     for (const k of ['', '.status', '.reason']) paths.add(`data.load.${generationKey}${k}`)
   const page = {
     id: member(root.id),
+    readonly: isReadOnly,
     title: text(root.title, 80),
     section: text(section.title, 80),
     dateLabel: text(picker.label, 80),
     key,
     fields,
     operations,
-    actions: actions(root.actions, paths, Object.keys(calls)),
+    actions: isReadOnly ? [] : actions(root.actions, paths, Object.keys(calls)),
   }
   ensure(new TextEncoder().encode(JSON.stringify(root)).length <= 128 * 1024)
   return { target, routes, dateKey, listKey, docKey, marksKey, generationKey, page }

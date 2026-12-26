@@ -1,5 +1,13 @@
 import type { Failure } from './errors'
-import type { AppSummary, AppView, AppChange, AppRequest, AppResult, AppSnapshot } from './apps'
+import type {
+  AppSummary,
+  AppGrant,
+  AppView,
+  AppChange,
+  AppRequest,
+  AppResult,
+  AppSnapshot,
+} from './apps'
 export const TEST_ORIGIN = 'https://vps-hw.hangjuan.cn:20002'
 export const TEST_INSTANCE = '01a2876b-0107-700f-a334-300d288c7b2c'
 export type User = { id: number; username: string; display_name: string; is_admin: boolean }
@@ -143,9 +151,11 @@ export interface DesktopBridge {
   download(id: string): Promise<Reply<Receipt | null>>
   cancelDownload(): Promise<Reply<void>>
   appsList(): Promise<Reply<AppSummary[]>>
-  appOpen(installation: string): Promise<Reply<AppView>>
+  appGrants(): Promise<Reply<AppGrant[]>>
+  appRemove(moduleId: string, grantRevision: string): Promise<Reply<void>>
+  appOpen(moduleId: string): Promise<Reply<AppView>>
   appChange(
-    installation: string,
+    moduleId: string,
     delivery: string,
     policy: string,
     action: AppChange,

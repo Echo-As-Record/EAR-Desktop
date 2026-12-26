@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "type": "Page",
+  "id": "record_count",
+  "title": "每日记录统计（UTC）",
+  "requires": ["dated_list", "readonly_list"],
+  "filters": [
+    {"type":"DatePicker", "label":"日期（UTC）", "bind":"view.date", "marks":"data.index.days"}
+  ],
+  "content": [{
+    "type": "Section",
+    "title": "当天开始的记录",
+    "content": [{
+      "type":"List", "bind":"data.load.sheet.items", "key":"id",
+      "read":[{"type":"Text", "bind":"item.text", "format":"plain", "role":"body"}],
+      "edit": [], "operations": []
+    }]
+  }],
+  "actions": [],
+  "document": {"source":"data.load.sheet", "list_field":"items"},
+  "calls": {
+    "index": {"service":"example.record_count", "version":"1.0", "method":"days", "arguments":{"start_date":"view.start_date", "end_date":"view.end_date"}},
+    "load": {"service":"example.record_count", "version":"1.0", "method":"read", "arguments":{"date":"view.date"}}
+  }
+}

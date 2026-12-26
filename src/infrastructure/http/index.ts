@@ -5,12 +5,13 @@ import {
   accessResult,
   appBody,
   appDirectory,
-  appId,
-  appModule,
+  appGrants,
+  moduleId,
+  revision,
   appPermission,
   parseAppJSON,
 } from './apps'
-import type { AppCall, AppModule, AppPolicy, AppSlot } from '../../contracts/apps'
+import type { AppCall, AppGrant, AppModule, AppPolicy, AppSlot } from '../../contracts/apps'
 import type { InstanceBinding } from '../settings'
 import { ApiError, InstanceMismatch } from './errors'
 import {
@@ -34,8 +35,8 @@ import {
   type User,
 } from '../../contracts/desktop'
 
-const version = 'dev0-1'
-const api = `/api/${version}`
+const version = 'dev0-2'
+const grantPath = '/users/me/module-grants'
 const problems = 'https://example.com/problems/'
 const uuid7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const tokenPattern = /^[a-zA-Z0-9._~+/-]+=*$/
@@ -104,7 +105,7 @@ function problem(
   path: string,
 ): ApiError {
   const { status } = response
-  if (path === `${api}/auth/register`) {
+  if (path === '/auth/register') {
     if (status === 403 && type === problems + 'registration-disabled')
       return new ApiError('该实例未开放注册，请联系管理员。', false, 'denied')
     if (status === 409 && type === problems + 'username-taken')
@@ -121,14 +122,14 @@ function problem(
   if (status === 401 && authenticated && type === problems + 'unauthorized') {
     return new ApiError('登录状态已失效，请重新登录。', true)
   }
-  if (status === 401 && path === `${api}/auth/login` && type === problems + 'invalid-credentials') {
+  if (status === 401 && path === '/auth/login' && type === problems + 'invalid-credentials') {
     return new ApiError('用户名或密码错误。', false, 'invalid-credentials')
   }
-  if (path === `${api}/modules` && status === 404) return new ApiError('当前服务器不支持应用目录。')
-  if (path.startsWith(`${api}/modules/`) || path === `${api}/app-calls`) {
+  if (path === '/modules' && status === 404) return new ApiError('当前服务器不支持应用目录。')
+  if (path.startsWith('/modules/') || path === '/app-calls' || path.startsWith(grantPath)) {
     if (status === 404)
       return new ApiError('应用或页面已不可用，请刷新应用列表。', false, 'app-changed')
-    if (status === 409 && type === problems + 'policy-conflict' && path.endsWith('/access'))
+    if (status === 409 && type === problems + 'policy-conflict' && path.startsWith(grantPath))
       return new ApiError('应用权限已变化，请刷新后重新确认。', false, 'app-changed')
     if (status === 409 && type === problems + 'app-revision-mismatch')
       return new ApiError('应用已更新，请重新打开。', false, 'app-changed')
@@ -230,9 +231,12 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
     fileSink?: (response: Response, signal: AbortSignal) => Promise<void>,
     appSlot?: AppSlot,
   ) {
-    const appCall = path === `${api}/app-calls`
-    const app = appCall || path === `${api}/modules` || path.startsWith(`${api}/modules/`)
-    const upload = method === 'PUT' && path.startsWith(`${api}/raw-data/`)
+    const appCall = path === '/app-calls'
+    const app =
+      appCall || path === '/modules' || path.startsWith('/modules/') || path.startsWith(grantPath)
+    const upload = method === 'PUT' && path.startsWith('/raw-data/')
+    if (app && target.protocol !== version)
+      throw new ApiError('当前服务器只支持旧版资料接口，无法使用应用。', false, 'app-unavailable')
     if (app && (typeof token !== 'string' || !token))
       throw new ApiError('请登录后再访问应用。', false, 'session')
     const headers = new Headers()
@@ -246,7 +250,7 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
     let response: Response
     try {
       response = await request({
-        path,
+        path: path === '/info' ? path : `/api/${target.protocol}${path}`,
         method,
         headers,
         signal,
@@ -297,14 +301,14 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
         await fileSink(response, signal)
         return {}
       }
-      if (path === `${api}/auth/logout`) {
+      if (path === '/auth/logout' || method === 'DELETE') {
         if (response.status !== 204) invalid()
         return {}
       }
       const accepted = appCall && appSlot === 'generate' && response.status === 202
       if (
         mime !== 'application/json' ||
-        (path === `${api}/auth/register`
+        (path === '/auth/register'
           ? response.status !== 201
           : response.status !== 200 && !(upload && response.status === 201) && !accepted)
       ) {
@@ -314,13 +318,19 @@ function apiSender(target: TransportTarget, adapter: RequestTransport | typeof f
       const limit =
         app && path.includes('/resources/')
           ? 128 * 1024
-          : app || path.startsWith(`${api}/raw-data?`)
+          : app || path.startsWith('/raw-data?')
             ? 1024 * 1024
             : 64 * 1024
-      const data = await readObject(response, limit, upload, app)
+      // A duplicate API version or instance key must not silently win during
+      // discovery, especially when the result can update a persisted binding.
+      const data = await readObject(response, limit, upload, app || path === '/info')
       if (accepted) {
-        if (data.status !== 'running') invalid()
-        appId(data.task_id)
+        if (
+          data.status !== 'running' ||
+          typeof data.task_id !== 'string' ||
+          !uuid7.test(data.task_id)
+        )
+          invalid()
       }
       return data
     } catch (error) {
@@ -343,9 +353,14 @@ async function readInfo(send: ReturnType<typeof apiSender>): Promise<Info> {
     !api_versions.every((v) => typeof v === 'string')
   )
     invalid()
-  if (!api_versions.includes(version))
-    throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
+  preferredProtocol({ api_versions })
   return { instance_id, mode, server_version, api_versions }
+}
+
+export function preferredProtocol(info: Pick<Info, 'api_versions'>): InstanceBinding['protocol'] {
+  if (info.api_versions.includes(version)) return version
+  if (info.api_versions.includes('dev0-1')) return 'dev0-1'
+  throw new InstanceMismatch('当前服务器不支持所需的 API 版本。')
 }
 
 export async function discoverInstance(
@@ -354,21 +369,26 @@ export async function discoverInstance(
 ): Promise<Info> {
   const endpoint: Endpoint =
     typeof origin === 'string' ? { channel: 'https', address: origin } : origin
-  return readInfo(apiSender({ ...endpoint, instanceId: null, protocol: version }, request))
+  const protocol = typeof request === 'function' ? version : request.target.protocol
+  return readInfo(apiSender({ ...endpoint, instanceId: null, protocol }, request))
 }
 
 export class EarApi {
-  private readonly send: ReturnType<typeof apiSender>
-  private readonly target: BoundTarget
+  private send: ReturnType<typeof apiSender>
+  private target: BoundTarget
   constructor(
-    request: typeof fetch | RequestTransport = fetch,
+    private readonly request: typeof fetch | RequestTransport = fetch,
     target: InstanceBinding | BoundTarget = {
       origin: TEST_ORIGIN,
       instanceId: TEST_INSTANCE,
       protocol: version,
     },
+    private readonly onUpgrade?: () => void,
   ) {
-    if (target.protocol !== version || !uuid7.test(target.instanceId))
+    if (
+      (target.protocol !== version && target.protocol !== 'dev0-1') ||
+      !uuid7.test(target.instanceId)
+    )
       throw new InstanceMismatch('服务器绑定无效。')
     this.target =
       'origin' in target
@@ -382,23 +402,42 @@ export class EarApi {
     this.send = apiSender(this.target, request)
   }
 
+  get protocol() {
+    return this.target.protocol
+  }
+
   async info(): Promise<Info> {
     const info = await readInfo(this.send)
     if (info.instance_id !== this.target.instanceId)
       throw new InstanceMismatch('目标服务实例不匹配，已停止连接。')
+    // The existing binding may move forward only after anonymous discovery on
+    // the same origin and instance. Never renegotiate in response to a 404.
+    if (
+      this.protocol === 'dev0-1' &&
+      preferredProtocol(info) === version &&
+      typeof this.request === 'function'
+    ) {
+      const next = { ...this.target, protocol: version } as const
+      const send = apiSender(next, this.request)
+      this.onUpgrade?.()
+      this.target = next
+      this.send = send
+    }
+    if (!info.api_versions.includes(this.protocol))
+      throw new InstanceMismatch('服务器已不再支持绑定的协议，未降级或改投。')
     return info
   }
 
   async register({ username, password, displayName }: Registration): Promise<User> {
     const body = JSON.stringify({ username, password, display_name: displayName })
-    const data = user(await this.send(`${api}/auth/register`, 'POST', undefined, body))
+    const data = user(await this.send('/auth/register', 'POST', undefined, body))
     if (data.username !== username.toLowerCase() || data.is_admin) invalid()
     return data
   }
 
   async login(username: string, password: string, deviceId: string): Promise<Login> {
     const data = await this.send(
-      `${api}/auth/login`,
+      '/auth/login',
       'POST',
       undefined,
       JSON.stringify({ username, password, device_id: deviceId }),
@@ -418,20 +457,34 @@ export class EarApi {
   }
 
   async me(token: string): Promise<User> {
-    return user(await this.send(`${api}/users/me`, 'GET', token))
+    return user(await this.send('/users/me', 'GET', token))
   }
 
   async logout(token: string): Promise<void> {
-    await this.send(`${api}/auth/logout`, 'POST', token)
+    await this.send('/auth/logout', 'POST', token)
   }
 
   async apps(token: string): Promise<AppModule[]> {
-    return appDirectory(await this.send(`${api}/modules`, 'GET', token))
+    return appDirectory(await this.send('/modules', 'GET', token))
   }
 
-  async appInfo(token: string, installationId: string): Promise<AppModule> {
-    const path = `${api}/modules/${appId(installationId)}`
-    return appModule(await this.send(path, 'GET', token), installationId)
+  async appGrants(token: string): Promise<AppGrant[]> {
+    return appGrants(await this.send(grantPath, 'GET', token))
+  }
+
+  async appRevoke(token: string, id: string, policyRevision: string): Promise<void> {
+    const path = `${grantPath}/${moduleId(id)}?base_policy_revision=${revision(policyRevision)}`
+    await this.send(path, 'DELETE', token)
+  }
+
+  async appInfo(token: string, id: string): Promise<AppModule> {
+    moduleId(id)
+    const found = (await this.apps(token)).find((m) => m.id === id)
+    if (found) return found
+    const error = new ApiError('应用已离线或不再可用，请刷新应用列表。', false, 'app-changed')
+    error.status = 404
+    error.problem = 'not-found'
+    throw error
   }
 
   async appPage(token: string, app: AppModule, variant: 'desktop' | 'default'): Promise<unknown> {
@@ -444,39 +497,34 @@ export class EarApi {
     )
       throw new ApiError('应用尚未启用或没有适用的桌面页面。', false, 'denied')
     return this.send(
-      `${api}/modules/${appId(app.installation_id)}/resources/${appId(app.app_revision)}/${variant}`,
+      `/modules/${moduleId(app.id)}/resources/${revision(app.app_revision)}/${variant}`,
       'GET',
       token,
     )
   }
 
   async appAccess(token: string, app: AppModule, policy: AppPolicy): Promise<AppModule> {
-    const path = `${api}/modules/${appId(app.installation_id)}/access`
+    const path = `${grantPath}/${moduleId(app.id)}`
     const request = accessBody(app, policy)
-    return accessResult(await this.send(path, 'PUT', token, JSON.stringify(request)), app, request)
+    const body = JSON.stringify(request)
+    if (Buffer.byteLength(body) > 16 * 1024)
+      throw new ApiError('应用授权请求过大。', false, 'invalid-input')
+    return accessResult(await this.send(path, 'PUT', token, body), app, request)
   }
 
   async appCall(token: string, call: AppCall, slot?: AppSlot): Promise<unknown> {
-    return this.send(
-      `${api}/app-calls`,
-      'POST',
-      token,
-      appBody(call, slot),
-      undefined,
-      undefined,
-      slot,
-    )
+    return this.send('/app-calls', 'POST', token, appBody(call, slot), undefined, undefined, slot)
   }
 
   async list(token: string, userId: number, cursor?: string) {
     const query = new URLSearchParams({ limit: '20', sort_by: 'uploaded_at', order: 'desc' })
     if (cursor !== undefined) query.set('cursor', cursor)
-    return remotePage(await this.send(`${api}/raw-data?${query}`, 'GET', token), userId)
+    return remotePage(await this.send(`/raw-data?${query}`, 'GET', token), userId)
   }
 
   async detail(token: string, userId: number, id: string) {
     if (!uuid7.test(id)) invalid()
-    const item = remoteItem(await this.send(`${api}/raw-data/${id}`, 'GET', token), userId)
+    const item = remoteItem(await this.send(`/raw-data/${id}`, 'GET', token), userId)
     if (item.id !== id) invalid()
     return item
   }
@@ -491,7 +539,7 @@ export class EarApi {
   ): Promise<Receipt> {
     if (!uuid7.test(item.id)) invalid()
     await this.send(
-      `${api}/raw-data/${item.id}/file`,
+      `/raw-data/${item.id}/file`,
       'GET',
       token,
       undefined,
@@ -543,7 +591,7 @@ export class EarApi {
         },
       })
     }
-    const data = await this.send(`${api}/raw-data/${meta.id}`, 'PUT', token, body, cancel)
+    const data = await this.send(`/raw-data/${meta.id}`, 'PUT', token, body, cancel)
     cancel?.throwIfAborted()
     const { id, file_size_bytes, sha256, uploaded_at } = data
     if (id !== meta.id || file_size_bytes !== meta.file_size_bytes || sha256 !== meta.sha256)

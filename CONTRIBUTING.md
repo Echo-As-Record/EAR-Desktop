@@ -23,7 +23,9 @@
 
 ## 交付
 
-[主程序应用回归](tests/e2e/apps.spec.ts)使用进程内合成目录和两份独立页面声明，覆盖添加、可用性、草稿、冲突、按需授权和移除。配合[宿主测试](tests/unit/app-host.test.ts)、[绑定测试](tests/unit/app-binding.test.ts)、[网络测试](tests/unit/apps-http.test.ts)、[草稿测试](tests/unit/app-drafts.test.ts)与[文本渲染测试](tests/unit/app-markdown.test.ts)。不得在产品代码内嵌测试应用、模拟凭据或回环服务。真实联调另行取得授权后，用专用合成账号核对目录与交付，验证手写、读回、另一端旧修订、拒绝额外授权及退出后隔离。区分原生确认替身与真实系统安全存储。
+[主程序应用回归](tests/e2e/apps.spec.ts)使用合成目录与四份声明，覆盖慢网登录、添加、只读列表、草稿、冲突、按需授权和离线模块撤权。[随手清单](tests/fixtures/apps/daylist.page.json)与[候选统计](tests/fixtures/apps/stats.page.json)保持上游原始字节，不参与格式化。配合[宿主测试](tests/unit/app-host.test.ts)、[绑定测试](tests/unit/app-binding.test.ts)、[网络测试](tests/unit/apps-http.test.ts)、[草稿测试](tests/unit/app-drafts.test.ts)与[文本渲染测试](tests/unit/app-markdown.test.ts)。不得在产品代码内嵌测试应用、模拟凭据或回环服务。真实联调另行取得授权后，用专用合成账号核对目录与契约，选择空白日期，验证手写、读回、另一端旧修订、拒绝额外授权及退出后隔离。区分原生确认替身与真实系统安全存储。
+
+协议升级不更换本机 `desktop-dev0-1` 资料根目录，不改变 SQLite v5。首次在线复核通过后绑定可提升为 `dev0-2`。旧客户端不识别新版绑定；回退前备份新资料和两个版本的加密草稿，再用升级前整套备份恢复，勿直接改写绑定或覆盖新稿。
 
 阶段 6.5 不变更 SQLite 版本。内测不指定正式地址、不继承其他环境的凭据，不对任何 `normal` 实例开放自动清理。[环境回归](tests/unit/environment.test.ts)只使用合成的正式目标。[存储恢复](tests/unit/storage-recovery.test.ts)覆盖只读、拒读、并发审计和旧操作日志；[策略联测](tests/unit/transfer-policy.test.ts)使用 SQLite、合成回执和回收替身。不要用真实资料制造故障。发布前另验应用身份、隔离目录、签名和迁移回滚。
 
@@ -49,7 +51,7 @@
 
 ## 更新类型快照
 
-[HTTP 类型](src/contracts/api.generated.d.ts) 来自 [dev0-1 联调契约](https://vps-hw.hangjuan.cn:20002/openapi.json)。2026-12-25 公开快照含 19 条路径、24 个操作，原始 JSON 的 SHA-256 为 `32fb5ed970e837e5d5c16be4afc012880d25fd6489ad2a41705545da57b2ffe8`。类型覆盖记录、处理任务和应用，不表示 Desktop 已接入或实例已安装具体应用。先检查 `/info` 和契约差异，再按需更新；构建与 CI 不在线拉取。生成工具依赖 TypeScript 5，通过独立 npm 执行缓存运行，不覆盖项目 TypeScript 6。
+[HTTP 类型](src/contracts/api.generated.d.ts) 来自 [Core 0.9.0 联调契约](https://vps-hw.hangjuan.cn:20002/openapi.json)。2026-12-26 公开快照含 27 条路径、35 个操作（公共 2、`dev0-1` 临时兼容 12、`dev0-2` 21），原始 JSON 的 SHA-256 为 `d290bb79382cfde669c1ca1e0e7f4f48c8a3e59cd4db0d4b8a7021e3a577d09b`。生成类型不表示已部署某个应用。先检查 `/info` 和契约差异，再按需更新；构建与 CI 不在线拉取。生成工具依赖 TypeScript 5，通过独立 npm 执行缓存运行，不覆盖项目 TypeScript 6。
 
 ```sh
 npm exec --yes --package=typescript@5.9.3 --package=openapi-typescript@7.13.0 -- openapi-typescript https://vps-hw.hangjuan.cn:20002/openapi.json -o src/contracts/api.generated.d.ts
