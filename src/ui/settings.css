@@ -5,8 +5,8 @@
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 16px;
-  box-shadow: 0 20px 90px #081e1b30;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
   overflow: hidden;
 }
 .settings-dialog[open] {
@@ -14,7 +14,7 @@
   grid-template-columns: clamp(164px, 18vw, 192px) minmax(0, 1fr);
 }
 .settings-dialog::backdrop {
-  background: rgb(11 29 25/0.32);
+  background: #131c293b;
 }
 .settings-nav {
   background: var(--rail);
@@ -26,22 +26,20 @@
   margin: 0 12px 22px;
   font-size: 20px;
 }
-.settings-nav button,
-.sidebar button.settings-trigger {
+.settings-nav button {
   background: transparent;
   color: var(--ink);
   width: 100%;
   justify-content: flex-start;
   gap: 10px;
   font-weight: 450;
-  padding: 10px 11px;
+  padding: 8px 11px;
 }
 .settings-nav button + button {
   margin-top: 4px;
 }
-.settings-nav button:enabled:hover,
-.sidebar button.settings-trigger:enabled:hover {
-  background: var(--surface);
+.settings-nav button:enabled:hover {
+  background: var(--hover);
 }
 .settings-nav button[aria-current='page'] {
   color: var(--green);
@@ -115,7 +113,7 @@ button.link.summary-row {
   height: 22px;
   border: 0;
   border-radius: 20px;
-  background: light-dark(#869a94, #667d76);
+  background: light-dark(#a5abb4, #666c74);
   margin: 0;
   padding: 0;
 }
@@ -129,7 +127,7 @@ button.link.summary-row {
   border-radius: 50%;
 }
 .setting-row input:checked {
-  background: #128066;
+  background: var(--accent);
 }
 .setting-row input:checked::after {
   left: 19px;

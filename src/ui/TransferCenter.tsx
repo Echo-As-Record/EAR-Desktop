@@ -103,7 +103,7 @@ export function TransferCenter({
   session: Session
   openSettings: (group: SettingsGroup) => void
 }) {
-  const { status, problem, editing } = view
+  const { status, problem } = view
   const names = new Map(
     session.snapshot.items.map((item) => [
       item.metadata.id,
@@ -140,19 +140,9 @@ export function TransferCenter({
           )}
         </section>
         <section className="transfer-preferences">
-          <div className="row">
-            <h2>接收方</h2>
-            <button
-              className="link"
-              aria-haspopup="dialog"
-              disabled={session.busy || editing}
-              onClick={() => openSettings('receiver')}
-            >
-              <Icon name="settings" size={15} />
-              传输设置
-            </button>
-          </div>
+          <h2>接收方</h2>
           <p>{session.snapshot.user?.username} · 当前账号</p>
+          <code>{session.snapshot.origin}</code>
           {session.snapshot.collectors.modules.map(({ id, name }) => (
             <div key={id} className="summary-row">
               <span>{name}</span>
@@ -163,7 +153,7 @@ export function TransferCenter({
             className="link summary-row"
             aria-label="本地保存"
             aria-haspopup="dialog"
-            disabled={session.busy || editing}
+            disabled={session.busy || view.editing}
             onClick={() => openSettings('retention')}
           >
             本地保存

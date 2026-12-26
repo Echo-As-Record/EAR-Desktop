@@ -56,6 +56,12 @@ function application(file, id, variant = 'default') {
     entry: {
       id,
       name: page.title,
+      description: {
+        rehearsal: '整理排练顺序，为每首曲子添加提示。',
+        report: '按天整理工作进展，回顾当天的记录。',
+        daylist: '按日期写下几件事，调整顺序，在另一台设备继续编辑。',
+        stats: '按日期查看记录总数和类型分布。',
+      }[file],
       role: 'app',
       version: file === 'daylist' ? '0.1.0' : '0.2.0',
       app_revision: fingerprint(JSON.stringify(page)),

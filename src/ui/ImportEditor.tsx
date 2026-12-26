@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Selection } from '../contracts/desktop'
 import { bytes } from './TransferCenter'
+import { Icon } from './Icon'
 const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || null
 function duration(ms: number) {
   return `${Math.floor(ms / 60000)}:${((ms % 60000) / 1000).toFixed(3).padStart(6, '0')}`
@@ -34,14 +35,21 @@ export function ImportEditor({
     save(time.toISOString(), fields.get('source') === 'voice_recorder', note)
   }
   return (
-    <form className="import-editor" onSubmit={submit}>
-      <div className="selected">
-        <b>{file.fileName}</b>
-        <span>
-          {bytes(file.size)} · 时长 {duration(file.durationMs)}
+    <form className="capture-import" onSubmit={submit}>
+      <div className="capture-summary">
+        <span className="capture-file-icon">
+          <Icon name="audio" size={24} />
         </span>
+        <div>
+          <b title={file.fileName} dir="auto">
+            {file.fileName}
+          </b>
+          <small>
+            M4A · {bytes(file.size)} · 时长 {duration(file.durationMs)}
+          </small>
+        </div>
       </div>
-      <div className="import-options">
+      <div className="capture-fields">
         <div>
           <label htmlFor="start">录音开始时间</label>
           <input
@@ -49,6 +57,7 @@ export function ImportEditor({
             id="start"
             name="start"
             step="0.001"
+            aria-describedby="capture-timezone"
             required
             disabled={busy}
           />
@@ -61,11 +70,20 @@ export function ImportEditor({
           </select>
         </div>
       </div>
-      <small>按本机时区 {timezone} 填写录音开始时间。</small>
+      <small id="capture-timezone">
+        请按本机时区{timezone && `（${timezone}）`}填写录音开始时间。
+      </small>
       <label htmlFor="note">采集说明</label>
-      <textarea id="note" name="note" placeholder="选填，保存后不可修改" rows={2} disabled={busy} />
+      <textarea
+        id="note"
+        name="note"
+        placeholder="选填，例如录音场景或用途。保存后不可修改。"
+        rows={2}
+        disabled={busy}
+      />
       {validation && <div role="alert">{validation}</div>}
-      <div className="actions">
+      <div className="capture-commit">
+        <small>保留源文件，创建本地副本。</small>
         <button type="button" className="quiet" onClick={cancel} disabled={busy}>
           取消
         </button>

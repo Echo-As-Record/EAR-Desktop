@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
-import { Empty, Icon } from './Icon'
+import { Icon } from './Icon'
+import { LibraryBrowser, FileSummary } from './LibraryBrowser'
 import type { Item, Library, Metadata, RemoteItem, Snapshot } from '../contracts/desktop'
 import type { Session } from './useSession'
 
@@ -78,10 +79,15 @@ function Rename({
   )
 }
 
-type LibraryProps = { session: Session; library: Library; onClaim: () => void }
+type LibraryProps = {
+  session: Session
+  library: Library
+  onClaim: (id: string) => void
+  focusItem?: { id: string } | null
+}
 const records = (s: Snapshot, library: Library) => (library === 'local' ? s.localItems : s.items)
 
-function Row({ session, library, item, onClaim }: LibraryProps & { item: Item }) {
+function LocalSummary({ session, library, item, onClaim }: LibraryProps & { item: Item }) {
   const { run, busy, pending, snapshot, sync, feedback } = session
   const { metadata: m, receipt: r, displayName, pendingUpload } = item
   const local = library === 'local'
@@ -132,7 +138,7 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
             current.value.items.some((row) => row.metadata.id === m.id)
           ) {
             sync(current.value)
-            onClaim()
+            onClaim(m.id)
             return {
               ...result,
               error: `已转入账号，上传未确认。${result.error} 可在账号资料中重试。`,
@@ -146,78 +152,37 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
         if (!next.user || next.localItems.some((row) => row.metadata.id === m.id)) return
         const target = next.items.find((row) => row.metadata.id === m.id)
         if (!target) return
-        onClaim()
+        onClaim(m.id)
         if (target.receipt && !target.pendingUpload) feedback('', '已转入账号并上传成功')
         else feedback('已转入账号，上传未确认，请在账号资料中重试。')
       },
     )
   }
   return (
-    <article>
-      <div className="row">
-        <span className="audio-icon">
-          <Icon name={m.source_type === 'microphone' ? 'mic' : 'audio'} size={20} />
-        </span>
-        <div className="file-title">
-          <b>{displayName || m.file_name}</b>
-          <small>
-            <time dateTime={m.started_at} title={new Date(m.started_at).toLocaleString('zh-CN')}>
-              {new Date(m.started_at).toLocaleString('zh-CN', {
-                dateStyle: 'short',
-                timeStyle: 'short',
-              })}
-            </time>{' '}
-            ·{' '}
-            <span>
-              {(m.file_size_bytes / 1024).toLocaleString('zh-CN', { maximumFractionDigits: 1 })} KB
-            </span>{' '}
-            ·{' '}
-            <span>
-              {m.source_type === 'voice_recorder'
-                ? '录音笔'
-                : m.source_type === 'microphone'
-                  ? '麦克风'
-                  : '未知来源'}
-            </span>
-          </small>
-        </div>
+    <>
+      <FileSummary item={item} status={active ? '上传中…' : status} />
+      {snapshot.user && !r && (
+        <small className="lb-destination">
+          上传至 <b>{snapshot.user.username}</b> ·{' '}
+          <span title={snapshot.origin}>{snapshot.origin}</span>
+        </small>
+      )}
+      <div className="lb-actions">
         {snapshot.user && !r && (
-          <button className="quiet" disabled={busy || snapshot.offline} onClick={submit}>
+          <button disabled={busy || snapshot.offline || editing} onClick={submit}>
             <Icon name="upload" size={15} />
             {active ? '上传中…' : local ? '转入并上传' : pendingUpload ? '重试上传' : '上传'}
           </button>
         )}
-      </div>
-      {r && !local ? (
-        <details>
-          <summary>已上传 · {new Date(r.uploaded_at).toLocaleString('zh-CN')} · 查看回执</summary>
-          <code>
-            原始数据 ID：{r.id}
-            <br />
-            大小：{r.file_size_bytes} 字节
-            <br />
-            SHA-256：{r.sha256}
-            <br />
-            上传时间：{r.uploaded_at}
-          </code>
-          <button className="link" disabled={busy || snapshot.offline} onClick={submit}>
-            <Icon name="refresh" size={14} />
-            重传验证
-          </button>
-        </details>
-      ) : (
-        <small className={pendingUpload ? 'awaiting' : ''}>{status}</small>
-      )}
-      <div className="row-actions">
         <button
-          className="link"
+          className="quiet"
           disabled={busy}
           aria-expanded={details}
           onClick={() => setDetails(!details)}
         >
           {details ? '收起详情' : '详情'}
         </button>
-        <button className="link" disabled={busy || editing} onClick={() => setEditing(true)}>
+        <button className="quiet" disabled={busy || editing} onClick={() => setEditing(true)}>
           改名
         </button>
       </div>
@@ -239,6 +204,30 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
           }
         />
       )}
+      {r && !local && (
+        <details className="lb-receipt">
+          <summary>查看回执 · {new Date(r.uploaded_at).toLocaleString('zh-CN')}</summary>
+          <code>
+            原始数据 ID：{r.id}
+            <br />
+            大小：{r.file_size_bytes} 字节
+            <br />
+            SHA-256：{r.sha256}
+            <br />
+            上传时间：{r.uploaded_at}
+          </code>
+          {snapshot.user && (
+            <small className="lb-destination">
+              重传至 <b>{snapshot.user.username}</b> ·{' '}
+              <span title={snapshot.origin}>{snapshot.origin}</span>
+            </small>
+          )}
+          <button className="link" disabled={busy || snapshot.offline || editing} onClick={submit}>
+            <Icon name="refresh" size={14} />
+            重传验证
+          </button>
+        </details>
+      )}
       {details && (
         <>
           <Details metadata={m} />
@@ -256,7 +245,7 @@ function Row({ session, library, item, onClaim }: LibraryProps & { item: Item })
           )}
         </>
       )}
-    </article>
+    </>
   )
 }
 
@@ -264,20 +253,6 @@ export function LibraryList(props: LibraryProps) {
   const { session, library } = props
   const { snapshot, busy, pending, run, sync, feedback } = session
   const items = records(snapshot, library)
-  const local = library === 'local'
-  const [query, setQuery] = useState('')
-  const [source, setSource] = useState('all')
-  const [state, setState] = useState('all')
-  const normalized = query.trim().toLocaleLowerCase()
-  const visible = items.filter(
-    ({ metadata: m, displayName, receipt }) =>
-      (source === 'all' || source === (m.source_type ?? 'unknown')) &&
-      (state === 'all' || state === (receipt ? 'uploaded' : 'pending')) &&
-      (!normalized ||
-        [displayName, m.file_name, m.capture_note, m.id].some((v) =>
-          v?.toLocaleLowerCase().includes(normalized),
-        )),
-  )
   function audit() {
     void run(
       'audit',
@@ -292,54 +267,18 @@ export function LibraryList(props: LibraryProps) {
     )
   }
   return (
-    <section>
-      <div className="row library-heading">
-        <h2>
-          {local ? '仅此电脑' : '我的文件'}{' '}
-          <span className="count">
-            {visible.length === items.length ? items.length : `${visible.length}/${items.length}`}
-          </span>
-        </h2>
-        <button className="quiet" disabled={busy} onClick={audit}>
+    <LibraryBrowser
+      scope={library}
+      items={items}
+      focusItem={props.focusItem}
+      tools={
+        <button className="link" disabled={busy} onClick={audit}>
           <Icon name="check" size={15} />
           {pending === 'audit' ? '正在检查…' : '检查副本'}
         </button>
-      </div>
-      {items.length > 0 && (
-        <div className="filters">
-          <div className="search">
-            <Icon name="search" size={16} />
-            <input
-              aria-label="搜索资料"
-              type="search"
-              value={query}
-              placeholder="搜索名称、说明或 ID"
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <select aria-label="筛选来源" value={source} onChange={(e) => setSource(e.target.value)}>
-            <option value="all">全部来源</option>
-            <option value="voice_recorder">录音笔</option>
-            <option value="microphone">麦克风</option>
-            <option value="unknown">未知来源</option>
-          </select>
-          {!local && (
-            <select aria-label="筛选状态" value={state} onChange={(e) => setState(e.target.value)}>
-              <option value="all">全部状态</option>
-              <option value="pending">待上传</option>
-              <option value="uploaded">已上传</option>
-            </select>
-          )}
-        </div>
-      )}
-      {visible.length === 0 ? (
-        <Empty
-          title={items.length ? '没有匹配的资料' : '还没有音频'}
-          hint={items.length ? '请调整搜索或筛选条件' : '点上方「录音」或「导入 M4A」开始采集'}
-        />
-      ) : (
-        visible.map((item) => <Row key={item.metadata.id} {...props} item={item} />)
-      )}
-    </section>
+      }
+    >
+      {(item) => <LocalSummary item={item} {...props} />}
+    </LibraryBrowser>
   )
 }

@@ -1,3 +1,4 @@
+import './styles.css'
 import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Brand, Wave, Warning } from './Brand'
@@ -5,7 +6,6 @@ import { Icon } from './Icon'
 import { Connection, ServerForm } from './Connection'
 import { Workspace } from './Workspace'
 import { useSession, type Session } from './useSession'
-import './styles.css'
 
 function App() {
   const session = useSession()
@@ -49,8 +49,8 @@ function SignedOut({
       <section className="art">
         <Brand />
         <div className="intro">
-          <h1>你的工作台</h1>
-          <p>采集音频、管理资料，使用你的应用</p>
+          <h1>从一段声音开始</h1>
+          <p>录下此刻，随时回来翻阅。</p>
           <div className="graphic">
             <Wave />
           </div>
@@ -63,7 +63,7 @@ function SignedOut({
         >
           <Icon name="local" size={22} />
           <span>
-            本机资料<small>无需登录，直接录音或导入 M4A</small>
+            打开本机资料<small>无需登录，录音或导入 M4A</small>
           </span>
           <Icon name="forward" size={20} />
         </button>

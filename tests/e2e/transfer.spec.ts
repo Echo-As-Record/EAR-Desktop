@@ -40,10 +40,28 @@ test('授权后新文件自动入队、暂停恢复、查询详情与校验另�
     await button('资料').click()
     await button('服务器').click()
     await expect(page.locator('article')).toContainText('ear-synthetic.m4a')
+    const search = page.getByLabel('搜索资料', { exact: true })
+    await expect(search).toHaveAttribute('placeholder', '搜索已加载的资料')
+    await expect(page.getByRole('listbox').getByRole('option', { selected: true })).toContainText(
+      'ear-synthetic.m4a',
+    )
+    await expect(page.locator('article dt')).toHaveCount(0)
+    await search.fill('不存在的文件')
+    await expect(page.getByText('没有匹配的资料')).toBeVisible()
+    await expect(button('下载原件')).toHaveCount(0)
+    await button('清除筛选').click()
+    await expect(button('下载原件')).toBeEnabled()
+    await expect(readFile(join(profile, 'verified.m4a'))).rejects.toMatchObject({ code: 'ENOENT' })
     await button('详情').click()
     await expect(page.locator('article dt')).toHaveCount(14)
+    await expect(page.locator('article')).toContainText('服务器保存时间')
+    await button('刷新').click()
+    await expect(button('详情')).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('article dt')).toHaveCount(0)
     await button('下载原件').click()
     await expect(page.getByRole('status')).toContainText('SHA-256 校验通过')
+    await page.getByText('下载校验回执').click()
+    await expect(page.locator('article code')).toContainText('SHA-256')
     expect(await readFile(join(profile, 'verified.m4a'))).toEqual(
       await readFile('tests/fixtures/ear-synthetic.m4a'),
     )

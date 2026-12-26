@@ -105,6 +105,7 @@ test('启动本地 React 窗口，不暴露 Node 或特权接口', async () => {
     await page.getByRole('button', { name: '重传验证' }).click()
     await expect(page.getByRole('status')).toHaveText('上传成功')
     expect(await page.locator('article code').textContent()).toEqual(receipt)
+    await page.getByRole('button', { name: '账号菜单' }).click()
     await page.getByRole('button', { name: '退出登录' }).click()
     await expect(page.getByLabel('用户名')).toBeVisible()
     expect(await page.evaluate(() => window.ear.state())).toMatchObject({

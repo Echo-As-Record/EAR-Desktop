@@ -2,12 +2,12 @@ export function Brand() {
   return (
     <div className="brand">
       <svg width="38" height="38" viewBox="0 0 40 40" fill="none" aria-hidden="true">
-        <rect width="40" height="40" rx="13" fill="#146657" />
+        <rect width="40" height="40" rx="12" fill="#0d7962" />
         <path
-          stroke="#c1f9d6"
-          strokeWidth="3.4"
+          stroke="#f1fffb"
+          strokeWidth="3.2"
           strokeLinecap="round"
-          d="M8 18v5m6-11v16m6-20v24m6-17v10m6-8v5"
+          d="M8 17v6m6-11v16m6-21v26m6-19v12m6-9v6"
         />
       </svg>
       <b>
@@ -45,7 +45,7 @@ export function Wave() {
 
 export function Warning() {
   return (
-    <aside>
+    <aside className="beta-warning">
       <svg
         width="18"
         height="18"
@@ -59,7 +59,7 @@ export function Warning() {
         <path d="M10 7v5m0 1.5V15" />
       </svg>
       <div>
-        <strong>内测版</strong> 请使用测试账号和合成样本，勿导入或上传真实录音及个人信息。
+        <strong>内测版</strong> 仅使用测试账号和合成样本，请勿导入或上传真实录音及个人信息。
       </div>
     </aside>
   )

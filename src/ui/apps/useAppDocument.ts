@@ -43,6 +43,13 @@ export function newId() {
   ].join('-')
 }
 
+export function newRow(page: AppView['page']): AppRow {
+  return {
+    [page.key]: newId(),
+    ...Object.fromEntries(page.fields.map((field) => [field.name, ''])),
+  }
+}
+
 export function invalidField(field: AppField, value: string) {
   if (field.required && !value.trim()) return '请填写此项'
   if ([...value].length > field.maxChars) return '超出字数限制'
@@ -233,6 +240,23 @@ export function useAppDocument(
     if (writing.current) return false
     return !unsaved.current || window.confirm('本机草稿尚未保存，离开后可能丢失更改。仍要离开吗？')
   }
+
+  // Browsing a month must not change the active date, draft or action flags.
+  // Never prefetch a protected index before the current page has loaded.
+  async function monthMarks(first: string) {
+    if (!live.current || offline || !remote || readError || writing.current || manualRead.current)
+      return null
+    const epoch = readEpoch.current
+    try {
+      const value = await invoke(() => window.ear.appCall(ticket, { slot: 'index', date: first }))
+      return live.current && epoch === readEpoch.current && value.slot === 'index'
+        ? value.dates
+        : null
+    } catch (e) {
+      if (live.current) locked(fault(e).code)
+      return null
+    }
+  }
   useLayoutEffect(() => {
     live.current = true
     canLeave.current = leave
@@ -422,14 +446,15 @@ export function useAppDocument(
     if (a.intent === 'save') return valid && dirty && !conflict
     return a.intent !== 'generate' || !running
   }
-  function act(a: PageAction) {
-    if (!enabled(a) || writing.current || !live.current) return
+  function act(a: PageAction, append = false) {
+    if (!actions.includes(a) || !enabled(a) || writing.current || !live.current) return
     if (a.intent === 'edit') {
       const list = doc?.list ?? []
+      if (append && (!page.operations.includes('add') || list.length >= 100)) return
       change({
         id: doc?.id ?? newId(),
         baseRevision: doc?.revision ?? null,
-        list: structuredClone(list),
+        list: append ? [...structuredClone(list), newRow(page)] : structuredClone(list),
         original: structuredClone(list),
       })
     } else if (a.intent === 'discard') void finishLocal(false)
@@ -439,6 +464,7 @@ export function useAppDocument(
   return {
     remote,
     marks,
+    monthMarks,
     marksUnavailable,
     doc,
     draft,

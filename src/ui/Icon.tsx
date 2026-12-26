@@ -1,6 +1,27 @@
 const shapes = {
+  more: 'M4 12h.2m7.7 0h.2m7.7 0h.2',
+  dots: 'M12 4v.2m0 7.7v.2m0 7.7v.2',
+  chevron: 'M9 5l7 7-7 7',
+  left: 'M15 5l-7 7 7 7',
+  right: 'M9 5l7 7-7 7',
+  down: 'M5 9l7 7 7-7',
+  expand: 'M8 8l4-4 4 4M8 16l4 4 4-4',
+  sidebar: 'M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2z M9 4v16',
+  calendar:
+    'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2zM7 3v4M17 3v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3h1m3 0h1',
+  tick: 'M4 12l5 5L20 6',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+  filter: 'M3 6h18M6 12h12M9 18h6',
+  arrowUp: 'M12 20V4m-7 7 7-7 7 7',
+  arrowDown: 'M12 4v16m-7-7 7 7 7-7',
+  grip: 'M9 5h.1M15 5h.1M9 12h.1M15 12h.1M9 19h.1M15 19h.1',
+  trash: 'M3 6h18M9 6V3h6v3m4 0-1 13q0 2-2 2H8q-2 0-2-2L5 6m5 4v7m4-7v7',
+  gear: 'M10 2.7h4l.6 2.3 2.2.95 2.2-1.1 2 3.5-1.8 1.6v4.1l1.8 1.6-2 3.5-2.2-1.1-2.2.95-.6 2.3h-4l-.6-2.3-2.2-.95L5 19.15l-2-3.5 1.8-1.6v-4.1L3 8.35l2-3.5 2.2 1.1L9.4 5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+  enter: 'M20 5v10H4m5-5-5 5 5 5',
+  info: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 11v5M12 7.8v.2',
   apps: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M17.5 14v7m-3.5-3.5h7',
-  library: 'M3 6h7l2 2h9v11H3z M3 11h18',
+  library:
+    'M3 8V6a2 2 0 0 1 2-2h4l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8ZM3 10h18',
   capture: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
   account: 'M4 5h4v14H4z M11 5h3v14h-3z M17 5l3 14',
   local: 'M3 4h18v13H3z M12 17v3 M8 20h8',
@@ -36,7 +57,7 @@ export function Icon({ name, size = 17 }: { name: keyof typeof shapes; size?: nu
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.75"
+      strokeWidth={name === 'more' || name === 'dots' || name === 'grip' ? 3 : 1.75}
       strokeLinecap="round"
       strokeLinejoin="round"
     >

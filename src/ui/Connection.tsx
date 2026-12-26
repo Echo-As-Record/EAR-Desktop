@@ -1,6 +1,15 @@
 import { useState, type FormEvent } from 'react'
 import type { Info, Snapshot } from '../contracts/desktop'
 import type { Session } from './useSession'
+import { Icon } from './Icon'
+
+export function environmentLabel(snapshot: Snapshot) {
+  return snapshot.environment === 'staging'
+    ? '联调实例'
+    : snapshot.environment === 'production'
+      ? '正式实例'
+      : '用途未核实'
+}
 
 export function Target({ snapshot }: { snapshot: Snapshot }) {
   const { offline, info, origin } = snapshot
@@ -10,13 +19,7 @@ export function Target({ snapshot }: { snapshot: Snapshot }) {
         {offline ? '离线' : info ? '已连接' : '未连接'}
       </span>
       <code title={origin}>{origin}</code>
-      <small>
-        {snapshot.environment === 'staging'
-          ? '联调实例'
-          : snapshot.environment === 'production'
-            ? '正式实例'
-            : '用途未核实'}
-      </small>
+      <small>{environmentLabel(snapshot)}</small>
     </div>
   )
 }
@@ -26,7 +29,16 @@ export function Message({ session }: { session: Session }) {
   return (
     <>
       {snapshot.warning && <aside>{snapshot.warning}</aside>}
-      {error ? <div role="alert">{error}</div> : notice ? <div role="status">{notice}</div> : null}
+      {error ? (
+        <div role="alert">{error}</div>
+      ) : notice ? (
+        <div role="status" className="session-notice">
+          {notice}
+          <button className="plain" aria-label="关闭提示" onClick={() => session.feedback('')}>
+            <Icon name="close" size={14} />
+          </button>
+        </div>
+      ) : null}
     </>
   )
 }
@@ -244,9 +256,7 @@ export function Connection({ session }: { session: Session }) {
         </button>
       )}
       <small>
-        {registering
-          ? '注册不会保存密码或自动登录。'
-          : '仅在私人电脑上记住登录。只保护会话令牌，不保存密码。'}
+        {registering ? '注册不会保存密码或自动登录。' : '仅在私人电脑上记住登录。EAR 不保存密码。'}
       </small>
       <button
         className="link switch"

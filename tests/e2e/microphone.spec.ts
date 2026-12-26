@@ -12,10 +12,25 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
   try {
     const page = await app.firstWindow()
     const button = (name: string) => page.getByRole('button', { name, exact: true })
+    const preview = async (name: string) => {
+      if (process.env.EAR_UI_PREVIEW === '1')
+        await page.screenshot({
+          path: `.cache/ui-check/${name}.png`,
+          scale: 'css',
+          animations: 'disabled',
+        })
+    }
+    await page.emulateMedia({ colorScheme: 'light' })
     await page.getByLabel('用户名').fill('test_user')
     await page.getByLabel('密码').fill('synthetic-only')
     await button('登录').click()
     await button('采集').click()
+    await expect(page.locator('.rec-peaks line')).toHaveCount(0)
+    await preview('capture-ready')
+    await button('文件导入').click()
+    await expect(button('选择 M4A 文件')).toBeEnabled()
+    await preview('capture-import')
+    await button('麦克风').click()
     await button('采集设置').click()
     await page.getByLabel('启用麦克风').uncheck()
     await page.getByLabel('自动封段').selectOption('5')
@@ -39,7 +54,17 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
           const context = new AudioContext({ sampleRate: 16000 })
           const tone = context.createOscillator()
           const output = context.createMediaStreamDestination()
-          tone.connect(output)
+          // Exercise the level history with real changes in a synthetic input.
+          const gain = context.createGain()
+          gain.gain.setValueCurveAtTime(
+            [
+              0.03, 0.5, 0.08, 0.35, 0.7, 0.1, 0.04, 0.4, 0.8, 0.12, 0.1, 0.32, 0.03, 0.13, 0.5,
+              0.1, 0.3, 0.12,
+            ],
+            context.currentTime,
+            1.8,
+          )
+          tone.connect(gain).connect(output)
           tone.start()
           await context.resume()
           return output.stream
@@ -53,7 +78,17 @@ test('内置麦克风：权限取消、拒绝、合成音源录制、共用账�
     await expect(page.locator('article')).toHaveCount(0)
     await button('开始录音').click()
     await expect(page.getByRole('timer')).not.toHaveText('00:00:00', { timeout: 8500 })
-    await expect(button('退出登录')).toBeDisabled()
+    await expect(button('账号菜单')).toBeDisabled()
+    await expect(page.locator('.rec-peaks line').first()).toBeAttached()
+    await expect(page.getByLabel('保存到', { exact: true })).toBeDisabled()
+    await expect(button('采集设置')).toBeDisabled()
+    if (process.env.EAR_UI_PREVIEW === '1') {
+      await expect(page.locator('.rec-peaks line').nth(19)).toBeAttached()
+      await preview('recording')
+      await page.emulateMedia({ colorScheme: 'dark' })
+      await preview('recording-dark')
+      await page.emulateMedia({ colorScheme: 'light' })
+    }
     await button('停止录音').click()
     await expect(page.getByRole('status')).toHaveText('录音已保存到本地')
     const result = await page.evaluate(() => window.ear.state())

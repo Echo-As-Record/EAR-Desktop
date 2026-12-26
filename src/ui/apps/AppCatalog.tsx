@@ -160,104 +160,155 @@ export function AppCatalog({
   catalog,
   open,
   busy,
+  inspect,
 }: {
   catalog: ReturnType<typeof useCatalog>
   open: (app: AppSummary) => void
   busy: boolean
+  inspect: string | null
 }) {
-  const { items, grants, issue, pending, refresh, change, remove } = catalog
-  const retained = grants.filter((g) => !items.some((app) => app.id === g.id && app.enabled))
-  return (
-    <div className="app-catalog">
-      <div className="row">
-        <p>添加到侧栏即可使用。需要额外权限时，应用会单独询问。</p>
-        <button className="quiet" disabled={busy || pending} onClick={() => void refresh()}>
-          <Icon name="refresh" size={15} />
-          刷新
-        </button>
-      </div>
-      {issue ? (
-        <div role="alert">{issue}</div>
-      ) : items.length === 0 && retained.length === 0 ? (
-        <Empty
-          icon="apps"
-          title={pending ? '正在查找应用…' : '这台服务器还没有可用应用'}
-          hint={pending ? '' : '服务器提供应用后，可在这里添加。'}
-        />
-      ) : null}
-      <div className="app-grid">
-        {items.map((app) => {
-          const disabled = busy || pending
+  const { items, grants, issue, pending, change, remove } = catalog
+  const [query, setQuery] = useState('')
+  const [expanded, setExpanded] = useState(inspect)
+  const term = query.trim().toLowerCase()
+  const visible = items.filter((m) =>
+    [m.name, m.description, m.id].some((text) => text?.toLowerCase().includes(term)),
+  )
+  const retained = grants.filter(
+    (g) => !items.some((app) => app.id === g.id && app.enabled) && g.id.includes(term),
+  )
+  function group(enabled: boolean) {
+    const list = visible.filter((app) => app.enabled === enabled)
+    if (!list.length) return null
+    return (
+      <section className="catalog-group">
+        <h3>
+          {enabled ? '已添加' : '可添加'}
+          <span>{list.length}</span>
+        </h3>
+        {list.map((app) => {
           const grant = grants.find((g) => g.id === app.id)
+          const disabled = busy || pending
+          const details = expanded === app.id
           return (
             <article key={app.id}>
-              <div className="catalog-title">
+              <div className="catalog-line">
                 <AppMark app={app} />
-                <div>
+                <div className="catalog-title">
                   <h2>{app.name}</h2>
-                  <small>
-                    版本 {app.version} · {app.enabled ? '已添加' : '可添加'}
-                  </small>
+                  <small>{app.description || `版本 ${app.version}`}</small>
                 </div>
-              </div>
-              {app.description && <small>{app.description}</small>}
-              <Permissions grant={app} />
-              <div className="actions">
-                {app.enabled ? (
-                  <>
-                    <button
-                      className="link danger"
-                      disabled={disabled || !grant}
-                      onClick={() => grant && void remove(grant)}
-                    >
-                      移除
-                    </button>
-                    {app.granted_permissions.length > 0 && (
-                      <button
-                        className="link"
-                        disabled={disabled}
-                        onClick={() => void change(app, 'revoke')}
-                      >
-                        撤回授权
-                      </button>
-                    )}
-                    <button disabled={disabled} onClick={() => open(app)}>
-                      打开
-                    </button>
-                  </>
+                {enabled ? (
+                  <button className="quiet" disabled={disabled} onClick={() => open(app)}>
+                    打开
+                  </button>
                 ) : (
-                  <button disabled={disabled} onClick={() => void change(app, 'add')}>
+                  <button
+                    className="add-choice"
+                    disabled={disabled}
+                    onClick={() => void change(app, 'add')}
+                  >
                     <Icon name="plus" size={15} />
                     添加
                   </button>
                 )}
+                <button
+                  className="plain inspect"
+                  aria-label="应用详情"
+                  title="详情与权限"
+                  aria-expanded={details}
+                  onClick={() => setExpanded(details ? null : app.id)}
+                >
+                  <Icon name="more" size={18} />
+                </button>
               </div>
+              {details && (
+                <div className="catalog-details">
+                  <small>
+                    <code>{app.id}</code> · 版本 {app.version}
+                  </small>
+                  <Permissions grant={app} />
+                  {enabled ? (
+                    <div className="actions">
+                      {!!app.granted_permissions.length && (
+                        <button
+                          className="link"
+                          disabled={disabled}
+                          onClick={() => void change(app, 'revoke')}
+                        >
+                          撤回授权
+                        </button>
+                      )}
+                      <button
+                        className="danger link"
+                        disabled={disabled || !grant}
+                        onClick={() => grant && void remove(grant)}
+                      >
+                        移除
+                      </button>
+                    </div>
+                  ) : (
+                    <small>添加不会授予额外权限。需要使用其他数据时，会单独向你确认。</small>
+                  )}
+                </div>
+              )}
             </article>
           )
         })}
+      </section>
+    )
+  }
+  return (
+    <div className="app-catalog">
+      <div className="search">
+        <Icon name="search" />
+        <input
+          type="search"
+          aria-label="搜索应用"
+          placeholder="搜索应用"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
       </div>
+      {issue ? (
+        <div role="alert">{issue}</div>
+      ) : visible.length === 0 && retained.length === 0 ? (
+        <Empty
+          icon="apps"
+          title={pending ? '正在查找应用…' : term ? '没有匹配的应用' : '这台服务器还没有可用应用'}
+          hint={pending ? '' : term ? '试试应用名称或关键词' : '服务器提供应用后，可在这里添加。'}
+        />
+      ) : null}
+      {group(true)}
+      {group(false)}
       {!!retained.length && (
-        <>
-          <h2>已保留的授权</h2>
+        <section className="catalog-group">
+          <h3>
+            已保留的授权<span>{retained.length}</span>
+          </h3>
           <p>应用未启用或暂时不在线。撤销授权不会删除文档和草稿。</p>
-          <div className="app-grid">
-            {retained.map((grant) => (
-              <article key={grant.id}>
+          {retained.map((grant) => (
+            <article key={grant.id} className="catalog-line">
+              <div className="catalog-title">
                 <b>{grant.id}</b>
                 <Permissions grant={grant} />
-                <div className="actions">
-                  <button
-                    className="link danger"
-                    disabled={pending || busy}
-                    onClick={() => void remove(grant)}
-                  >
-                    撤销授权
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </>
+              </div>
+              <button
+                className="link danger"
+                disabled={pending || busy}
+                onClick={() => void remove(grant)}
+              >
+                撤销授权
+              </button>
+            </article>
+          ))}
+        </section>
+      )}
+      {!!visible.length && (
+        <p className="catalog-note">
+          <Icon name="check" size={15} />
+          添加到侧栏即可使用。需要额外权限时，应用会单独询问。
+        </p>
       )}
     </div>
   )

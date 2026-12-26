@@ -1,8 +1,10 @@
 .app-markdown {
   min-width: 0;
   overflow-wrap: anywhere;
-  line-height: 1.7;
+  line-height: 1.8;
   user-select: text;
+  color: var(--ink);
+  font-size: 15px;
 }
 .app-markdown :is(p, ul, ol, pre, blockquote, hr, h1, h2, h3, h4, h5, h6) {
   margin: 0.6em 0;
@@ -26,7 +28,8 @@
   white-space: pre-wrap;
 }
 .app-markdown blockquote {
-  border-inline-start: 3px solid var(--line);
+  border-inline-start: 3px solid var(--selected);
+  margin-inline: 0;
   padding-inline-start: 1em;
   color: var(--muted);
 }
@@ -43,6 +46,11 @@
   padding: 10px;
   background: var(--rail);
   border-radius: 8px;
+}
+.app-markdown :not(pre) > code {
+  background: var(--rail);
+  border-radius: 4px;
+  padding: 0.08em 0.25em;
 }
 .app-markdown > :first-child {
   margin-top: 0;

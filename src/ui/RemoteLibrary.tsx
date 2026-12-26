@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Receipt, RemoteItem } from '../contracts/desktop'
 import { Details } from './LibraryList'
-import { Empty, Icon } from './Icon'
-import { bytes, Progress } from './TransferCenter'
+import { FileSummary, LibraryBrowser } from './LibraryBrowser'
+import { Icon } from './Icon'
+import { Progress } from './TransferCenter'
 import type { Session } from './useSession'
 import type { TransferView } from './useTransfers'
 
@@ -62,72 +63,78 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
       setCanceling(false)
     }
   }
+  const unavailable = snapshot.offline
+    ? '当前离线，无法查询服务器或下载原件。'
+    : !rows
+      ? pending === 'remoteList' || !loaded.current
+        ? '正在读取服务器…'
+        : '暂时无法读取服务器资料'
+      : undefined
   return (
-    <div className="panels server-panel">
-      <section>
-        <div className="row library-heading">
-          <h2>服务器上的原始数据 {rows && <span className="count">已加载 {rows.length}</span>}</h2>
-          <button className="quiet" disabled={disabled} onClick={() => list()}>
-            <Icon name="refresh" size={15} />
-            刷新
-          </button>
+    <div className="panels server-panel library">
+      {snapshot.offline && !!rows?.length && <aside>{unavailable}</aside>}
+      {downloadActive && (
+        <div className="lb-progress">
+          <div className="row">
+            <b>{downloading ? '下载并核验原件' : '准备下载…'}</b>
+            <button className="quiet" disabled={canceling} onClick={() => void cancel()}>
+              取消下载
+            </button>
+          </div>
+          {downloading && <Progress done={downloading.received} total={downloading.total} />}
         </div>
-        <p>当前账号在服务器上保存的原始数据。下载仅导出原件，不会新建本地资料。</p>
-        {snapshot.offline && <aside>当前离线，无法查询服务器或下载原件。</aside>}
-        {downloadActive && (
-          <div className="selected">
-            <div className="row">
-              <b>{downloading ? '下载并核验原件' : '准备下载…'}</b>
-              <button className="quiet" disabled={canceling} onClick={() => void cancel()}>
-                取消下载
+      )}
+      <LibraryBrowser
+        scope="remote"
+        items={rows ?? []}
+        unavailable={unavailable}
+        tools={
+          <button className="link" disabled={disabled} onClick={() => list()}>
+            <Icon name="refresh" size={15} />
+            {pending === 'remoteList' ? '正在读取服务器…' : '刷新'}
+          </button>
+        }
+        more={
+          cursor !== null && (
+            <button className="quiet wide" disabled={disabled} onClick={() => list(cursor)}>
+              加载更多
+            </button>
+          )
+        }
+      >
+        {(row) => (
+          <>
+            <FileSummary item={row} status="已保存到服务器" />
+            <small>下载仅导出原件，不会新建本地资料。</small>
+            <div className="lb-actions">
+              <button disabled={disabled} onClick={() => download(row.id)}>
+                <Icon name="download" size={15} />
+                下载原件
+              </button>
+              <button
+                className="quiet"
+                disabled={disabled}
+                aria-expanded={details?.id === row.id}
+                onClick={() => {
+                  if (details?.id === row.id) setDetails(null)
+                  else void run('detail', () => window.ear.remoteDetail(row.id), setDetails)
+                }}
+              >
+                {details?.id === row.id ? '收起详情' : '详情'}
               </button>
             </div>
-            {downloading && <Progress done={downloading.received} total={downloading.total} />}
-          </div>
-        )}
-        {receipt && (
-          <div className="selected">
-            <b>下载校验回执</b>
-            <small>
-              原始数据 ID：{receipt.id} · {receipt.file_size_bytes} 字节
-            </small>
-            <code>SHA-256：{receipt.sha256}</code>
-          </div>
-        )}
-        {rows?.length === 0 && !cursor && (
-          <Empty icon="remote" title="服务器尚无原始数据" hint="可从账号资料中选择资料上传" />
-        )}
-        {rows?.map((row) => (
-          <article key={row.id}>
-            <div className="row">
-              <span className="audio-icon">
-                <Icon name={row.type === 'audio' ? 'audio' : 'remote'} size={20} />
-              </span>
-              <div className="file-title">
-                <b>{row.file_name ?? row.id}</b>
-                <small>
-                  {new Date(row.started_at).toLocaleString('zh-CN')} · {row.type} ·{' '}
-                  {bytes(row.file_size_bytes)}
-                </small>
-              </div>
-              <div className="actions">
-                <button
-                  className="quiet"
-                  disabled={disabled}
-                  aria-expanded={details?.id === row.id}
-                  onClick={() => {
-                    if (details?.id === row.id) setDetails(null)
-                    else void run('detail', () => window.ear.remoteDetail(row.id), setDetails)
-                  }}
-                >
-                  {details?.id === row.id ? '收起详情' : '详情'}
-                </button>
-                <button disabled={disabled} onClick={() => download(row.id)}>
-                  <Icon name="download" size={15} />
-                  下载原件
-                </button>
-              </div>
-            </div>
+            {receipt?.id === row.id && (
+              <details className="lb-receipt">
+                <summary>下载校验回执</summary>
+                <code>
+                  原始数据 ID：{receipt.id}
+                  <br />
+                  {receipt.file_size_bytes} 字节
+                  <br />
+                  SHA-256：{receipt.sha256}
+                </code>
+              </details>
+            )}
             {details?.id === row.id && (
               <>
                 <small>
@@ -136,15 +143,9 @@ export function RemoteLibrary({ session, view }: { session: Session; view: Trans
                 <Details metadata={details} />
               </>
             )}
-          </article>
-        ))}
-        {pending === 'remoteList' && <div className="empty">正在读取服务器…</div>}
-        {cursor !== null && (
-          <button className="quiet wide" disabled={disabled} onClick={() => list(cursor)}>
-            加载更多
-          </button>
+          </>
         )}
-      </section>
+      </LibraryBrowser>
     </div>
   )
 }

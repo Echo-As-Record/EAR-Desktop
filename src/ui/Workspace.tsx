@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AppSummary, AppView } from '../contracts/apps'
 import type { CollectorId, Library, Selection } from '../contracts/desktop'
 import { Brand, Warning } from './Brand'
 import { Icon } from './Icon'
-import { Target, Message } from './Connection'
+import { Target, Message, environmentLabel } from './Connection'
+import { QuickFind } from './QuickFind'
 import type { Session } from './useSession'
 import { LibraryList } from './LibraryList'
 import { CaptureCenter } from './CaptureCenter'
@@ -47,7 +48,13 @@ export function Workspace({
   const [method, setMethod] = useState<CollectorId>('microphone')
   const [file, setFile] = useState<Selection | null>(null)
   const [settings, setSettings] = useState<SettingsGroup | null>(null)
+  const [collapsed, setCollapsed] = useState(false)
+  const [search, setSearch] = useState(false)
+  const [focusItem, setFocusItem] = useState<{ id: string } | null>(null)
+  const [inspectApp, setInspectApp] = useState<string | null>(null)
+  const accountPanel = useRef<HTMLDivElement>(null)
   const [active, setActive] = useState<AppView | null>(null)
+  const [opening, setOpening] = useState<AppSummary | null>(null)
   const canLeave = useRef(() => true)
   const catalog = useCatalog(session)
   const view = useTransfers(session)
@@ -55,12 +62,35 @@ export function Workspace({
   const transferring = /^[a-f0-9-]{36}$/.test(pending)
   const selected = page === 'library' ? location : page
   const enabled = catalog.items.filter((m) => m.enabled)
-  const activeName = active?.app.name
+  const displayed = active?.app ?? opening
+  const activeName = displayed?.name
+  const canSearch = !busy && !settings && !view.editing
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        !canSearch ||
+        e.isComposing ||
+        e.repeat ||
+        e.altKey ||
+        (!e.metaKey && !e.ctrlKey) ||
+        e.key.toLowerCase() !== 'k'
+      )
+        return
+      if (document.querySelector('dialog[open]') && !search) return
+      e.preventDefault()
+      accountPanel.current?.hidePopover()
+      setSearch(!search)
+    }
+    document.addEventListener('keydown', shortcut)
+    return () => document.removeEventListener('keydown', shortcut)
+  }, [canSearch, search])
   function leave() {
     if (!canLeave.current()) return false
     if (file && !window.confirm('放弃本次导入？已填写的信息不会保留，源文件不会被修改。'))
       return false
     setFile(null)
+    setFocusItem(null)
+    setInspectApp(null)
     if (active) {
       void window.ear.appClose(active.ticket)
       setActive(null)
@@ -68,15 +98,20 @@ export function Workspace({
     feedback('')
     return true
   }
-  function go(next: Page) {
+  function go(next: Page, inspect: string | null = null) {
     if (next === page && next !== 'catalog') return
     if (!leave()) return
     setPage(next)
-    if (next === 'catalog') void catalog.refresh()
+    if (next === 'catalog') {
+      setInspectApp(inspect)
+      void catalog.refresh()
+    }
     if (next === 'capture' && location === 'remote') setLocation('account')
   }
   function openApp(app: AppSummary) {
+    if (app.id === active?.app.id) return
     if (busy || !leave()) return
+    setOpening(app)
     setPage('catalog')
     void run(
       'appOpen',
@@ -85,7 +120,7 @@ export function Workspace({
         setActive(view)
         setPage('app')
       },
-    )
+    ).finally(() => setOpening(null))
   }
   function closeApp() {
     if (active) void window.ear.appClose(active.ticket)
@@ -114,6 +149,7 @@ export function Workspace({
   }
   function saved() {
     setFile(null)
+    setFocusItem(null)
     setLocation(destination)
     setPage('library')
   }
@@ -123,20 +159,53 @@ export function Workspace({
     void run(localOnly ? 'local' : 'logout', () => window.ear.logout(localOnly), sync)
   }
   const syncStatus = syncLabel(view, offline)
+  const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏'
+  const accountAction = (fn: () => void) => {
+    accountPanel.current?.hidePopover()
+    fn()
+  }
   return (
-    <div className="workspace">
+    <div className="workspace" data-collapsed={collapsed}>
       <div className="sidebar">
-        <Brand />
+        <div className="rail-head">
+          <Brand />
+          <button
+            type="button"
+            className="plain rail-switch"
+            aria-label={toggleLabel}
+            title={toggleLabel}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            <Icon name="sidebar" size={17} />
+          </button>
+        </div>
         <nav aria-label="主导航">
           <button
+            className="find-trigger"
+            aria-label="快速查找"
+            aria-haspopup="dialog"
+            aria-keyshortcuts="Meta+K Control+K"
+            title="快速查找 (⌘ / Ctrl + K)"
+            disabled={!canSearch}
+            onClick={() => setSearch(true)}
+          >
+            <Icon name="search" size={18} />
+            <span className="rail-text">快速查找</span>
+            <kbd>{navigator.platform.startsWith('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
+          </button>
+          <button
+            aria-label="资料"
+            title="资料"
             aria-current={page === 'library' ? 'page' : undefined}
             disabled={busy}
             onClick={() => go('library')}
           >
             <Icon name="library" size={19} />
-            资料
+            <span className="rail-text">资料</span>
           </button>
           <button
+            aria-label="采集"
+            title="采集"
             aria-current={page === 'capture' ? 'page' : undefined}
             disabled={busy}
             onClick={() => {
@@ -145,7 +214,7 @@ export function Workspace({
             }}
           >
             <Icon name="capture" size={19} />
-            采集
+            <span className="rail-text">采集</span>
           </button>
           {user && catalog.supported && (
             <>
@@ -156,22 +225,24 @@ export function Workspace({
                   aria-label={app.name}
                   title={app.name}
                   className="app-link"
-                  aria-current={active?.app.id === app.id ? 'page' : undefined}
+                  aria-current={displayed?.id === app.id ? 'page' : undefined}
                   disabled={busy || offline}
                   onClick={() => openApp(app)}
                 >
                   <AppMark app={app} />
-                  <span>{app.name}</span>
+                  <span className="rail-text">{app.name}</span>
                 </button>
               ))}
               <button
                 className="add-app"
-                aria-current={page === 'catalog' ? 'page' : undefined}
+                aria-label="添加应用"
+                title="添加应用"
+                aria-current={page === 'catalog' && !opening ? 'page' : undefined}
                 disabled={busy}
                 onClick={() => go('catalog')}
               >
                 <Icon name="plus" size={19} />
-                添加应用
+                <span className="rail-text">添加应用</span>
               </button>
             </>
           )}
@@ -180,54 +251,153 @@ export function Workspace({
           <button
             className="sync-link"
             aria-label="同步"
-            title={syncStatus}
+            title={`同步 · ${syncStatus}`}
             aria-current={page === 'sync' ? 'page' : undefined}
             disabled={busy && !transferring}
             onClick={() => go('sync')}
           >
-            <Icon name="transfers" size={18} />
-            同步<small>{syncStatus}</small>
+            <Icon name="remote" size={19} />
+            <span className="rail-text">同步</span>
+            <small>{syncStatus}</small>
           </button>
         )}
         <button
           className="settings-trigger"
+          title="设置"
+          aria-label="设置"
           disabled={busy || view.editing || !!file}
           aria-haspopup="dialog"
           onClick={() => openSettings('account')}
         >
-          <Icon name="settings" size={18} />
-          设置
+          <Icon name="gear" size={18} />
+          <span className="rail-text">设置</span>
         </button>
         <footer>
           {user ? (
-            <div className="profile">
-              <span aria-hidden="true">{user.username[0]?.toUpperCase()}</span>
-              <div>
-                <b title={user.username}>{user.username}</b>
-                <small>{snapshot.remembered ? '已记住登录' : '仅本次登录'}</small>
-              </div>
+            <>
               <button
-                className="exit"
-                title="退出登录"
-                aria-label="退出登录"
-                disabled={busy}
-                onClick={() => logout(false)}
+                className="profile"
+                aria-label="账号菜单"
+                aria-haspopup="dialog"
+                title={`${user.username} · ${snapshot.origin}`}
+                popoverTarget="current-account"
+                disabled={busy || view.editing}
               >
-                <Icon name="logout" />
+                <span className="avatar" aria-hidden="true">
+                  {user.username[0]?.toUpperCase()}
+                </span>
+                <span className="rail-text">
+                  <b>{user.username}</b>
+                  <small data-online={!!snapshot.info && !offline}>
+                    {offline ? '离线' : environmentLabel(snapshot)}
+                  </small>
+                </span>
+                <Icon name="expand" size={15} />
               </button>
-            </div>
+              <div
+                ref={accountPanel}
+                popover="auto"
+                id="current-account"
+                className="account-pop"
+                role="dialog"
+                aria-label="当前账号"
+              >
+                <div>
+                  <b>{user.username}</b>
+                  <small>{snapshot.remembered ? '已记住登录' : '仅本次登录'}</small>
+                </div>
+                <Target snapshot={snapshot} />
+                <button
+                  disabled={busy || !!file}
+                  onClick={() => accountAction(() => openSettings('account'))}
+                >
+                  <Icon name="person" />
+                  账号设置
+                </button>
+                <button disabled={busy} onClick={() => accountAction(() => session.refresh())}>
+                  <Icon name="refresh" />
+                  重新验证
+                </button>
+                <button disabled={busy} onClick={() => accountAction(() => logout(false))}>
+                  <Icon name="logout" />
+                  退出登录
+                </button>
+              </div>
+            </>
           ) : (
-            <button className="quiet wide" disabled={busy && pending !== 'init'} onClick={back}>
+            <button
+              className="quiet wide"
+              title="返回登录"
+              aria-label="返回登录"
+              disabled={busy && pending !== 'init'}
+              onClick={() => {
+                if (leave()) back()
+              }}
+            >
               <Icon name="back" />
-              返回登录
+              <span className="rail-text">返回登录</span>
             </button>
           )}
         </footer>
       </div>
-      <div className="page">
+      <div className="page" data-page={page}>
         <header>
-          <h1 title={activeName}>{activeName ?? titles[page]}</h1>
-          {user ? <Target snapshot={snapshot} /> : <span className="guest">未登录 · 仅本机</span>}
+          <div className="page-title">
+            {displayed && <AppMark app={displayed} />}
+            <h1 title={activeName}>{activeName ?? titles[page]}</h1>
+            {!user && <span className="guest">仅本机</span>}
+          </div>
+          <div id="page-actions">
+            {page === 'library' && location !== 'remote' && (
+              <>
+                <button
+                  className="quiet"
+                  disabled={busy}
+                  onClick={() => {
+                    if (snapshot.collectors.settings['file-import'].enabled) chooseFile()
+                    else {
+                      setMethod('file-import')
+                      go('capture')
+                    }
+                  }}
+                >
+                  <Icon name="import" />
+                  导入 M4A
+                </button>
+                <button
+                  disabled={busy}
+                  onClick={() => {
+                    setMethod('microphone')
+                    go('capture')
+                  }}
+                >
+                  <Icon name="mic" />
+                  录音
+                </button>
+              </>
+            )}
+            {page === 'catalog' && user && !offline && !opening && (
+              <button
+                className="plain"
+                disabled={busy || catalog.pending}
+                onClick={() => void catalog.refresh()}
+              >
+                <Icon name="refresh" size={16} />
+                刷新
+              </button>
+            )}
+            {page === 'sync' && user && (
+              <button
+                className="plain"
+                disabled={busy || view.editing}
+                onClick={() => openSettings('receiver')}
+                aria-haspopup="dialog"
+              >
+                <Icon name="settings" size={16} />
+                传输设置
+              </button>
+            )}
+          </div>
         </header>
         <div className="content" key={active?.ticket ?? selected}>
           {offline && (
@@ -241,7 +411,7 @@ export function Workspace({
           {!user && pending === 'init' ? (
             <div role="status">正在读取本机资料…</div>
           ) : (
-            <Message session={session} />
+            !settings && <Message session={session} />
           )}
           {session.localExit && (
             <div className="fallback">
@@ -263,43 +433,19 @@ export function Workspace({
                         disabled={busy}
                         onClick={() => {
                           feedback('')
+                          setFocusItem(null)
                           setLocation(k)
                         }}
                       >
+                        <Icon name={k} size={16} />
                         {locations[k]}
                       </button>
                     ))}
                   </nav>
                 ) : (
-                  <b>本机资料</b>
-                )}
-                {location !== 'remote' && (
-                  <div className="quick-capture">
-                    <button
-                      className="quiet"
-                      disabled={busy}
-                      onClick={() => {
-                        setMethod('microphone')
-                        go('capture')
-                      }}
-                    >
-                      <Icon name="mic" />
-                      录音
-                    </button>
-                    <button
-                      disabled={busy}
-                      onClick={() => {
-                        if (snapshot.collectors.settings['file-import'].enabled) chooseFile()
-                        else {
-                          setMethod('file-import')
-                          go('capture')
-                        }
-                      }}
-                    >
-                      <Icon name="import" />
-                      导入 M4A
-                    </button>
-                  </div>
+                  <b className="local-title">
+                    <Icon name="local" /> 本机资料
+                  </b>
                 )}
               </div>
               {destination === 'local' && (
@@ -315,7 +461,11 @@ export function Workspace({
                   <LibraryList
                     session={session}
                     library={destination}
-                    onClaim={() => setLocation('account')}
+                    focusItem={focusItem}
+                    onClaim={(id: string) => {
+                      setFocusItem({ id })
+                      setLocation('account')
+                    }}
                   />
                 </div>
               )}
@@ -339,9 +489,16 @@ export function Workspace({
           {page === 'sync' && user && (
             <TransferCenter session={session} view={view} openSettings={openSettings} />
           )}
-          {page === 'catalog' && user && !offline && (
-            <AppCatalog catalog={catalog} open={openApp} busy={busy} />
-          )}
+          {page === 'catalog' &&
+            user &&
+            !offline &&
+            (opening ? (
+              <div className="empty" aria-live="polite">
+                正在打开应用…
+              </div>
+            ) : (
+              <AppCatalog catalog={catalog} open={openApp} busy={busy} inspect={inspectApp} />
+            ))}
           {page === 'app' && active && user && (
             <AppEditor
               key={active.ticket}
@@ -350,12 +507,39 @@ export function Workspace({
               invoke={catalog.invoke}
               canLeave={canLeave}
               close={closeApp}
-              manage={() => go('catalog')}
+              manage={() => go('catalog', active.app.id)}
             />
           )}
         </div>
         <Warning />
       </div>
+      {search && canSearch && (
+        <QuickFind
+          snapshot={snapshot}
+          close={() => setSearch(false)}
+          apps={offline ? [] : enabled}
+          openApp={openApp}
+          openItem={(library, id) => {
+            if (!leave()) return
+            setLocation(library)
+            setFocusItem({ id })
+            setPage('library')
+          }}
+          pages={[
+            { label: '资料', icon: 'library', select: () => go('library') },
+            { label: '采集', icon: 'capture', select: () => go('capture') },
+            ...(user && catalog.supported && !offline
+              ? [{ label: '添加应用', icon: 'apps' as const, select: () => go('catalog') }]
+              : []),
+            ...(user
+              ? [{ label: '同步', icon: 'transfers' as const, select: () => go('sync') }]
+              : []),
+            ...(!file
+              ? [{ label: '设置', icon: 'gear' as const, select: () => openSettings('account') }]
+              : []),
+          ]}
+        />
+      )}
       {settings && (
         <SettingsDialog
           initial={settings}

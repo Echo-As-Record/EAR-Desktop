@@ -16,6 +16,7 @@
 
 ## 阶段 7 界面与验收
 
+- [x] 桌面界面第一版：可折叠侧栏、账号菜单和[本机快速查找](src/ui/QuickFind.tsx)；[按日分栏与键盘选中](tests/e2e/library.spec.ts)、[录音电平与分段提示](tests/e2e/microphone.spec.ts)、[应用目录、月历与就地编辑](tests/e2e/apps.spec.ts)。以合成资料验收浅色、深色和最小窗口；列表摘要不含音频回放或编辑功能。新版 UI 的实机反馈和跨设备体验另验。
 - [x] 依据会后方向重组[工作台](src/ui/Workspace.tsx)：资料按位置切换、采集独立、同步状态下沉、应用动态加入侧栏。删除独立服务器记录页和专属接口，不删除用户资料。
 - [x] [主程序声明式应用](README.md#使用声明式应用)：`dev0-2` 模块发现、空权限添加、本人授权独立撤销、加密草稿和冲突恢复。候选 `readonly_list` 只在[合成窗口](tests/e2e/apps.spec.ts)验证，未接入真实统计业务。
 - [x] 2026-12-26 macOS 26.7.3 arm64，Electron 45.8.2，独立用户目录，在 [20002 / Core 0.9.0](https://github.com/Echo-As-Record/Echo-As-Record/issues/116#issuecomment-8064990988) 通过真实登录发现随手清单，零权限添加，空白日期新增两项、重排、保护本机草稿、保存一次、离开页面再打开，正文、顺序、条目 ID 一致，退出联调会话。未清理原件或文档。

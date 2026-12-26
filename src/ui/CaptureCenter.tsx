@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { CollectorId, Library, Policy, Selection } from '../contracts/desktop'
 import { ImportEditor } from './ImportEditor'
-import { Wave } from './Brand'
 import { Microphone, type MicView } from './microphone'
 import { Icon } from './Icon'
 import type { Session } from './useSession'
+import './capture.css'
 
 type Props = { session: Session; library: Library }
 
@@ -14,10 +15,62 @@ function clock(seconds: number) {
     .join(':')
 }
 
+// Keep only the peaks reported by the audio graph. Never use wall time to
+// position samples: a delayed renderer can receive several blocks at once.
+const span = 8
+type Peak = Pick<MicView, 'seconds' | 'level'>
+
+function LevelHistory({ peaks, seconds }: { peaks: Peak[]; seconds: number }) {
+  const start = Math.max(0, seconds - span * 0.75)
+  const x = (time: number) => `${((time - start) / span) * 100}%`
+  const firstTick = Math.ceil(start * 10)
+  return (
+    <svg className="rec-history" aria-hidden="true">
+      <line className="rec-baseline" x1="0" x2="100%" y1="44%" y2="44%" />
+      <g className="rec-peaks">
+        {peaks.map(({ seconds: at, level }) => {
+          if (at <= start) return null
+          const amplitude = 30 * Math.sqrt(Math.min(1, level))
+          const position = x(at - 0.05)
+          return amplitude > 0 ? (
+            <line
+              key={at}
+              x1={position}
+              x2={position}
+              y1={`${44 - amplitude}%`}
+              y2={`${44 + amplitude}%`}
+            />
+          ) : null
+        })}
+      </g>
+      <g className="rec-scale">
+        {Array.from({ length: span * 10 + 1 }, (_, index) => {
+          const tick = firstTick + index
+          const major = tick % 10 === 0
+          const position = x(tick / 10)
+          const label = major ? clock(tick / 10) : ''
+          return (
+            <g key={tick}>
+              <line x1={position} x2={position} y1={major ? '76%' : '80%'} y2="84%" />
+              {major && (
+                <text x={position} y="100%" dy="-2" textAnchor="middle">
+                  {tick < 36000 ? label.slice(3) : label}
+                </text>
+              )}
+            </g>
+          )
+        })}
+      </g>
+      <line className="rec-head" x1={x(seconds)} x2={x(seconds)} y1="4%" y2="84%" />
+      <circle className="rec-handle" cx={x(seconds)} cy="4%" r="3" />
+    </svg>
+  )
+}
+
 function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
   const recording = useRef<Microphone | null>(null)
   const [view, setView] = useState<MicView | null>(null)
-  const [levels, setLevels] = useState<number[]>([])
+  const [peaks, setPeaks] = useState<Peak[]>([])
   const { busy, run, snapshot, sync, feedback } = session
   useEffect(() => {
     const stop = () => recording.current?.stop()
@@ -36,8 +89,11 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
       async () => {
         const microphone = new Microphone((next) => {
           setView(next)
-          if (next.phase === 'running')
-            setLevels((previous) => [...previous.slice(-55), next.level])
+          if (next.phase === 'running' && next.seconds > 0)
+            setPeaks((history) => [
+              ...history.filter((sample) => sample.seconds > next.seconds - span),
+              next,
+            ])
         })
         recording.current = microphone
         try {
@@ -45,7 +101,7 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
         } finally {
           recording.current = null
           setView(null)
-          setLevels([])
+          setPeaks([])
         }
       },
       (next) => {
@@ -56,8 +112,8 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
     )
   }
   return (
-    <div className="microphone">
-      <span className={view?.phase === 'running' ? 'is-recording' : ''} aria-live="polite">
+    <div className="rec-stage" data-phase={view?.phase ?? 'ready'}>
+      <span className="rec-state" aria-live="polite">
         {view?.phase === 'running'
           ? '录音中'
           : view?.phase === 'starting'
@@ -69,45 +125,24 @@ function MicPanel({ session, library, saved }: Props & { saved: () => void }) {
       <output role="timer" aria-label="录音时长">
         {clock(view?.seconds ?? 0)}
       </output>
-      <div className="mic-wave" aria-hidden="true">
-        {view ? (
-          <svg viewBox="0 0 336 52">
-            {Array.from({ length: 56 }, (_, i) => {
-              const height = 1 + 23 * Math.sqrt(Math.min(1, levels[i + levels.length - 56] ?? 0))
-              return (
-                <path
-                  key={i}
-                  d={`M${i * 6 + 3} ${26 - height}v${height * 2}`}
-                  stroke="currentColor"
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                />
-              )
-            })}
-          </svg>
-        ) : (
-          <Wave />
-        )}
+      <div className="rec-strip">
+        <LevelHistory peaks={peaks} seconds={view?.seconds ?? 0} />
+        <meter aria-label="麦克风电平" value={view?.level ?? 0} min="0" max="1" />
       </div>
-      <meter aria-label="麦克风电平" value={view?.level ?? 0} min="0" max="1" />
-      <small>
-        使用默认麦克风 · 每 {snapshot.collectors.settings.microphone.segmentMinutes} 分钟保存一段
-      </small>
-      {view ? (
-        <button
-          className="stop-recording"
-          disabled={view.phase === 'saving'}
-          onClick={() => recording.current?.stop()}
-        >
-          停止录音
-        </button>
-      ) : (
-        <button disabled={busy} onClick={start}>
-          <Icon name="mic" />
-          开始录音
-        </button>
-      )}
-      <small>窗口隐藏或输入中断时自动停止。请先取得录音同意。</small>
+      <div className="rec-source">
+        <Icon name="mic" size={15} />
+        默认麦克风 <span>·</span> 每 {snapshot.collectors.settings.microphone.segmentMinutes}{' '}
+        分钟保存一段
+      </div>
+      <button
+        className="rec-control"
+        disabled={view ? view.phase === 'saving' : busy}
+        onClick={view ? () => recording.current?.stop() : start}
+      >
+        <span className="rec-ring" aria-hidden="true" />
+        {view ? '停止录音' : '开始录音'}
+      </button>
+      <small className="rec-privacy">请先取得录音同意。窗口隐藏或输入中断时会自动停止。</small>
     </div>
   )
 }
@@ -137,27 +172,37 @@ export function CaptureCenter({
 }) {
   const { snapshot, busy, feedback, run, sync } = session
   const { modules, settings } = snapshot.collectors
+  const [actions, setActions] = useState<HTMLElement | null>(null)
+  useLayoutEffect(() => {
+    setActions(document.getElementById('page-actions'))
+  }, [])
+  const settingsButton = (
+    <button
+      className="capture-settings"
+      type="button"
+      disabled={busy || !!file}
+      aria-haspopup="dialog"
+      onClick={openSettings}
+    >
+      <Icon name="settings" size={16} />
+      采集设置
+    </button>
+  )
   return (
-    <div className="panels server-panel capture-page">
-      <section className="capture-center">
-        <div className="row">
-          <h2>{selected === 'microphone' ? '录制音频' : '导入音频'}</h2>
-          <button
-            className="link"
-            disabled={busy || !!file}
-            aria-haspopup="dialog"
-            onClick={openSettings}
-          >
-            <Icon name="settings" size={15} />
-            采集设置
-          </button>
-        </div>
-        {!file && (
-          <nav aria-label="采集器" className="space-switch">
+    <section
+      className="capture-studio"
+      aria-label={selected === 'microphone' ? '录制音频' : '导入音频'}
+    >
+      {actions ? createPortal(settingsButton, actions) : settingsButton}
+      <div className="capture-options">
+        {file ? (
+          <h2>导入音频</h2>
+        ) : (
+          <nav aria-label="采集器" className="capture-modes">
             {[...modules].reverse().map((module) => (
               <button
                 key={module.id}
-                disabled={busy || !!file}
+                disabled={busy}
                 aria-pressed={module.id === selected}
                 title={module.name}
                 onClick={() => {
@@ -171,81 +216,100 @@ export function CaptureCenter({
             ))}
           </nav>
         )}
-        <div className="capture-location row">
-          <span>保存到</span>
-          {snapshot.user ? (
-            <select
-              aria-label="保存到"
-              value={library}
-              disabled={busy || !!file}
-              onChange={(event) => {
-                feedback('')
-                changeLibrary(event.target.value === 'local' ? 'local' : 'account')
-              }}
-            >
-              <option value="account">账号资料 · {snapshot.user.username}</option>
-              <option value="local">本机资料 · 不归属账号</option>
-            </select>
-          ) : (
-            <strong>本机资料</strong>
-          )}
+        <div className="capture-destination">
+          <div className="capture-target">
+            <span>保存到</span>
+            {snapshot.user ? (
+              <select
+                aria-label="保存到"
+                aria-describedby="capture-policy"
+                title={
+                  library === 'account'
+                    ? `账号资料 · ${snapshot.user.username}`
+                    : '本机资料 · 不归属账号'
+                }
+                value={library}
+                disabled={busy || !!file}
+                onChange={(event) => {
+                  feedback('')
+                  changeLibrary(event.target.value === 'local' ? 'local' : 'account')
+                }}
+              >
+                <option value="account">账号资料 · {snapshot.user.username}</option>
+                <option value="local">本机资料 · 不归属账号</option>
+              </select>
+            ) : (
+              <strong>本机资料</strong>
+            )}
+          </div>
+          <small id="capture-policy" className="capture-policy">
+            {library === 'local'
+              ? '不会自动上传。同一系统账户的使用者也能查看。'
+              : !policy
+                ? '请在「同步」中确认是否自动上传。'
+                : policy.auto[selected]
+                  ? `${policy.paused || snapshot.offline ? '恢复后自动上传至' : '自动上传至'} ${snapshot.origin}`
+                  : '不会自动上传。'}
+          </small>
         </div>
-        <p className="destination">
-          {library === 'local'
-            ? '不会自动上传。同一系统账户的使用者也能查看。'
-            : !policy
-              ? '请在「同步」中确认是否自动上传。'
-              : policy.auto[selected]
-                ? `已开启自动上传，${policy.paused || snapshot.offline ? '待传输恢复后发送。' : '新资料将发送至当前服务器。'}`
-                : '不会自动上传。'}
-        </p>
-        {!settings[selected].enabled ? (
-          <div className="empty">此采集器已停用，请在采集设置中启用。</div>
-        ) : selected === 'microphone' ? (
-          <MicPanel session={session} library={library} saved={saved} />
-        ) : file ? (
-          <ImportEditor
-            file={file}
-            busy={busy}
-            cancel={cancel}
-            save={(startedAt, voiceRecorder, note) =>
-              void run(
-                'save',
-                () =>
-                  window.ear.save(
-                    {
-                      startedAt,
-                      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
-                      voiceRecorder,
-                      note,
-                    },
-                    library,
-                  ),
-                (next) => {
-                  sync(next)
-                  feedback(
-                    '',
-                    '已保存到本地' +
-                      (library === 'account' && next.items[0]?.pendingUpload
-                        ? '，已按授权加入上传队列'
-                        : ''),
-                  )
-                  saved()
-                },
-              )
-            }
-          />
-        ) : (
-          <button className="pick" disabled={busy} aria-label="选择 M4A 文件" onClick={chooseFile}>
-            <Wave />
-            <span>
-              <Icon name="import" />
-              选择 M4A 文件
-            </span>
-            <small>保留源文件，创建本地副本</small>
+      </div>
+      {!settings[selected].enabled ? (
+        <div className="capture-blank">
+          <Icon name={selected === 'microphone' ? 'mic' : 'import'} size={28} />
+          <h2>{selected === 'microphone' ? '麦克风' : '文件导入'}已停用</h2>
+          <p>在「采集设置」中启用后即可使用。</p>
+        </div>
+      ) : selected === 'microphone' ? (
+        <MicPanel session={session} library={library} saved={saved} />
+      ) : file ? (
+        <ImportEditor
+          file={file}
+          busy={busy}
+          cancel={cancel}
+          save={(startedAt, voiceRecorder, note) =>
+            void run(
+              'save',
+              () =>
+                window.ear.save(
+                  {
+                    startedAt,
+                    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || null,
+                    voiceRecorder,
+                    note,
+                  },
+                  library,
+                ),
+              (next) => {
+                sync(next)
+                feedback(
+                  '',
+                  '已保存到本地' +
+                    (library === 'account' && next.items[0]?.pendingUpload
+                      ? '，已按授权加入上传队列'
+                      : ''),
+                )
+                saved()
+              },
+            )
+          }
+        />
+      ) : (
+        <div className="capture-blank">
+          <span className="capture-file-icon">
+            <Icon name="audio" size={31} />
+          </span>
+          <h2>导入已有录音</h2>
+          <p>
+            选择一个 M4A 文件，填写录音开始时间。
+            <br />
+            请先确认保存位置和自动上传设置。
+          </p>
+          <button disabled={busy} aria-label="选择 M4A 文件" onClick={chooseFile}>
+            <Icon name="import" />
+            选择 M4A 文件
           </button>
-        )}
-      </section>
-    </div>
+        </div>
+      )}
+    </section>
   )
 }

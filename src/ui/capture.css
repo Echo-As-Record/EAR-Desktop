@@ -1,0 +1,352 @@
+.content > .capture-studio {
+  --record: light-dark(#e83e37, #ff6158);
+  width: 100%;
+  max-width: 790px;
+  margin-inline: auto;
+  container-type: inline-size;
+}
+.capture-studio:has(.capture-import) {
+  max-width: 640px;
+}
+.capture-options,
+.capture-modes,
+.capture-target,
+.rec-source,
+.capture-summary,
+.capture-commit {
+  display: flex;
+  align-items: center;
+}
+button.capture-settings {
+  padding: 6px 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  background: transparent;
+}
+button.capture-settings:enabled:hover {
+  color: var(--ink);
+  background: var(--rail);
+}
+.capture-options {
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 54px;
+}
+.capture-modes {
+  background: var(--rail);
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+}
+.capture-modes button {
+  color: var(--muted);
+  border: 0;
+  border-radius: 7px;
+  min-height: 31px;
+  padding: 5px 15px;
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+}
+.capture-modes button:enabled:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+.capture-modes button[aria-pressed='true'] {
+  color: var(--ink);
+  opacity: 1;
+  background: light-dark(white, #383a3c);
+  box-shadow:
+    0 1px 3px #00000014,
+    0 0 0 1px #00000006;
+}
+.capture-destination {
+  min-width: 0;
+  max-width: 58%;
+  text-align: right;
+}
+.capture-target {
+  justify-content: flex-end;
+  gap: 9px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.capture-target > span {
+  color: var(--muted);
+}
+.capture-target select {
+  width: fit-content;
+  min-width: min(184px, calc(100% - 52px));
+  padding: 4px 7px;
+  max-width: calc(100% - 52px);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  background: var(--paper);
+}
+.capture-target select:disabled {
+  color: var(--ink);
+  opacity: 1;
+}
+.capture-policy {
+  margin-top: 4px;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+/* A quiet, full-width instrument. Only the current recording drives its bars. */
+.rec-stage {
+  text-align: center;
+  padding-block: clamp(18px, 6vh, 72px) 8px;
+}
+.rec-state {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+.rec-stage[data-phase='running'] .rec-state {
+  color: var(--danger);
+}
+.rec-stage[data-phase='running'] .rec-state::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: var(--record);
+  vertical-align: 2px;
+}
+.rec-stage output {
+  display: block;
+  margin-block: 3px 15px;
+  font-size: clamp(48px, 8.5cqw, 66px);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+  line-height: 1.18;
+}
+.rec-strip {
+  overflow: hidden;
+  padding-inline: 28px;
+  position: relative;
+}
+.rec-history {
+  display: block;
+  width: 100%;
+  height: clamp(112px, 19vh, 204px);
+  overflow: visible;
+}
+.rec-strip meter {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+.rec-baseline {
+  stroke: color-mix(in srgb, var(--muted) 42%, transparent);
+  stroke-width: 1.5;
+  stroke-dasharray: 0.4 4;
+  stroke-linecap: round;
+}
+.rec-peaks {
+  stroke: var(--ink);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+.rec-scale line {
+  stroke: color-mix(in srgb, var(--muted) 35%, transparent);
+}
+.rec-scale text {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--muted);
+}
+.rec-head {
+  stroke: var(--record);
+  stroke-width: 1.5;
+}
+.rec-handle {
+  fill: var(--record);
+}
+.rec-source {
+  justify-content: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--muted);
+  margin: clamp(13px, 3.8vh, 40px) 0 clamp(15px, 3.4vh, 32px);
+}
+button.rec-control,
+button.rec-control:enabled:hover {
+  display: flex;
+  flex-direction: column;
+  margin-inline: auto;
+  padding: 0 8px;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink);
+  font-weight: 550;
+  background: none;
+  border: none;
+}
+.rec-ring {
+  display: grid;
+  place-items: center;
+  width: 70px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--muted) 50%, transparent);
+  transition: border-color 0.15s;
+}
+.rec-ring::before {
+  content: '';
+  width: calc(100% - 8px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--record);
+  transition:
+    width 0.15s,
+    border-radius 0.15s,
+    filter 0.15s;
+}
+.rec-stage:not([data-phase='ready']) .rec-ring::before {
+  width: 43%;
+  border-radius: 5px;
+}
+.rec-control:enabled:hover .rec-ring {
+  border-color: var(--record);
+}
+.rec-control:enabled:active .rec-ring::before {
+  filter: brightness(0.86);
+}
+.rec-privacy {
+  text-wrap: balance;
+  margin-top: 10px;
+}
+
+/* Import uses the same locked destination but independent metadata controls. */
+.capture-blank {
+  padding: clamp(48px, 15vh, 142px) 0 20px;
+  text-align: center;
+  color: var(--muted);
+}
+.capture-blank h2 {
+  color: var(--ink);
+  margin-block: 19px 7px;
+  font-size: 20px;
+}
+.capture-blank p {
+  font-size: 14px;
+  line-height: 1.7;
+}
+.capture-blank button {
+  margin-top: 21px;
+}
+.capture-file-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 60px;
+  aspect-ratio: 1;
+  background: var(--tint);
+  color: var(--green);
+  border-radius: 16px;
+}
+.capture-summary {
+  gap: 13px;
+  padding: 20px 0;
+  margin: 19px 0 22px;
+  border-block: 1px solid var(--line);
+}
+.capture-summary > div {
+  min-width: 0;
+}
+.capture-summary b {
+  display: block;
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.capture-summary small {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.capture-summary .capture-file-icon {
+  width: 46px;
+  border-radius: 12px;
+}
+.capture-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  gap: 18px;
+}
+.capture-import label {
+  font-size: 14px;
+  margin: 18px 0 7px;
+}
+.capture-fields label {
+  margin-top: 0;
+}
+.capture-fields input,
+.capture-fields select {
+  height: 39px;
+  padding-block: 5px;
+}
+.capture-import textarea {
+  min-height: 80px;
+}
+.capture-commit {
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 21px;
+}
+.capture-commit small {
+  margin: 0 auto 0 0;
+}
+@container (max-width: 610px) {
+  .capture-modes button {
+    padding-inline: 11px;
+  }
+  .capture-modes {
+    flex: none;
+  }
+  .capture-fields {
+    grid-template-columns: minmax(285px, 1.8fr) minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+@media (max-height: 690px) {
+  .rec-stage {
+    padding-block: 14px 0;
+  }
+  .rec-stage output {
+    font-size: 50px;
+    margin-block: 1px 7px;
+  }
+  .rec-history {
+    height: 105px;
+  }
+  .rec-source {
+    margin-block: 13px 16px;
+  }
+  .rec-ring {
+    width: 60px;
+  }
+  .capture-summary {
+    padding-block: 12px;
+    margin-block: 12px;
+  }
+  .capture-import textarea {
+    min-height: 60px;
+  }
+  .capture-commit {
+    margin-top: 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec-ring,
+  .rec-ring::before {
+    transition: none;
+  }
+}

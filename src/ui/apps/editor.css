@@ -1,334 +1,646 @@
-.app-editor {
-  display: grid;
-  gap: 16px;
-  min-width: 0;
-  grid-template-columns: minmax(0, 1fr);
+.content > .app-editor {
+  width: 100%;
+  max-width: 748px;
+  margin-inline: auto;
+  padding-top: clamp(6px, 1.6vh, 22px);
+  color: var(--ink);
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
-.app-editor .ae-calendar,
-.app-editor .ae-sheet {
-  padding: 18px 22px;
-  background: var(--surface);
-  border-radius: 14px;
-  border: 1px solid var(--line);
-  min-width: 0;
-}
-.app-editor .ae-calendar {
-  padding-bottom: 14px;
-}
-.app-editor .ae-toolbar,
-.app-editor .ae-heading,
-.app-editor .ae-row-tools,
-.app-editor .ae-controls,
-.app-editor .ae-add {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
-.app-editor .ae-toolbar {
-  gap: 14px;
-}
-.app-editor .ae-picker {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-.app-editor .ae-picker input {
-  width: 150px;
+.app-editor > h2 {
+  color: var(--muted);
   font-size: 14px;
-  font-weight: 550;
-  padding: 6px 10px;
+  margin-bottom: 8px;
 }
-.app-editor .ae-picker button {
-  width: 32px;
-  padding: 8px 0;
-  border-color: transparent;
-}
-.app-editor button.ae-refresh {
-  margin-left: auto;
-}
-.app-editor .ae-toolbar > button.quiet {
-  padding: 6px 13px;
-  font-size: 13px;
-}
-.app-editor .ae-week {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
-  margin-top: 13px;
-}
-.app-editor .ae-week button.quiet {
-  position: relative;
+.ae-app-actions,
+.ae-date-line,
+.ae-date-nav,
+.ae-heading,
+.ae-controls,
+.ae-add,
+.ae-row-tools,
+.ae-month-title,
+.ae-month form,
+.ae-month small {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
+}
+.ae-app-actions {
+  gap: 3px;
+}
+.ae-app-actions button,
+.app-editor :is(.ae-calendar, .ae-row-tools) button,
+.app-editor button.ae-edit-row,
+.app-editor button.ae-new {
+  border: 0;
   background: transparent;
   color: var(--muted);
-  padding: 10px 2px 12px;
-  border: 0;
-  font-size: 12px;
-  font-weight: 450;
+  padding: 6px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: none;
+  min-height: 30px;
 }
-.app-editor .ae-week button.quiet:enabled:hover {
-  background: var(--tint);
-  color: var(--green);
+.ae-app-actions button:enabled:hover,
+.app-editor :is(.ae-calendar, .ae-row-tools) button:enabled:hover,
+.app-editor button.ae-edit-row:enabled:hover,
+.app-editor button.ae-new:enabled:hover {
+  background: var(--rail);
+  color: var(--ink);
+  text-decoration: none;
 }
-.app-editor .ae-week button.quiet[aria-current] {
-  background: var(--selected);
-  color: var(--green);
+.ae-app-actions > button {
+  width: 32px;
+  height: 32px;
 }
-.app-editor .ae-week b {
-  font-size: 15px;
-  line-height: 1.4;
+.ae-app-actions > .ae-more {
+  anchor-name: --ae-more;
+}
+.ae-menu,
+.ae-month {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 6px 28px #101b231c,
+    0 1px 5px #101b230a;
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  top: calc(anchor(bottom) + 6px);
+  max-height: calc(100vh - 170px);
+  overflow: auto;
+}
+.ae-menu {
+  position-anchor: --ae-more;
+  right: anchor(right);
+  width: max-content;
+  min-width: 168px;
+  max-width: min(300px, 65vw);
+  padding: 5px;
+}
+.ae-app-actions .ae-menu button {
+  color: var(--ink);
+  justify-content: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 8px 11px;
+  width: 100%;
+  display: flex;
+  overflow-wrap: anywhere;
+}
+.ae-app-actions .ae-menu button.ae-danger,
+.app-editor .ae-row-tools button.ae-danger:enabled:hover {
+  color: var(--danger);
+}
+.ae-app-actions .ae-menu button.ae-danger:enabled:hover,
+.app-editor .ae-row-tools button.ae-danger:enabled:hover {
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+}
+
+/* Titles are civil dates; the month grid is on demand, not a second toolbar. */
+.app-editor .ae-calendar .ae-date-title {
+  anchor-name: --ae-date;
+  font-size: clamp(22px, 3.8cqw, 28px);
+  line-height: 1.35;
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  gap: 10px;
+  color: var(--ink);
+  margin-left: -6px;
+  padding: 4px 6px;
+}
+.ae-date-title svg {
+  color: var(--muted);
+}
+.ae-date-line > span {
+  font-size: 14px;
+  color: var(--muted);
+  margin-left: 3px;
+}
+.ae-date-line {
+  flex-wrap: wrap;
+}
+.ae-date-nav {
+  margin-left: auto;
+  gap: 1px;
+}
+.app-editor .ae-date-nav button {
+  padding: 4px 8px;
+  min-width: 30px;
+  line-height: 20px;
+}
+.app-editor .ae-date-nav button:disabled {
+  opacity: 0.65;
+}
+.ae-week,
+.ae-month-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: center;
+}
+.ae-week {
+  margin-top: 18px;
+  gap: 6px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.app-editor .ae-calendar .ae-week button,
+.app-editor .ae-calendar .ae-month-days button {
+  position: relative;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.2;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
+  color: var(--ink);
 }
-.app-editor .ae-week i {
-  position: absolute;
-  bottom: 4px;
+.app-editor .ae-calendar .ae-week button {
+  padding: 8px 2px 12px;
+  min-height: 43px;
+  border-radius: 9px;
+}
+.ae-week button > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.ae-week button > b {
+  font-size: 16px;
+  font-weight: 550;
+}
+.ae-week i,
+.ae-month i {
+  display: block;
   width: 4px;
   height: 4px;
   background: var(--green);
   border-radius: 50%;
 }
-.app-editor .ae-heading {
+.ae-calendar button i {
+  position: absolute;
+  bottom: 4px;
+  left: calc(50% - 2px);
+}
+.app-editor .ae-calendar button[data-date][data-today] {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 48%, transparent);
+  color: var(--green);
+}
+.app-editor .ae-calendar button[data-date][aria-current='date'],
+.app-editor .ae-calendar button[data-date][aria-current='date']:enabled:hover {
+  color: var(--paper);
+  background: var(--green);
+}
+.ae-week [aria-current='date'] > span,
+.ae-week [data-today] > span {
+  color: inherit;
+}
+.ae-calendar button[aria-current='date'] i {
+  background: currentColor;
+}
+.ae-month {
+  position-anchor: --ae-date;
+  left: anchor(left);
+  width: 319px;
+  max-width: calc(100vw - 24px);
+  padding: 14px 16px;
+}
+.ae-month-title strong {
+  font-size: 16px;
+  margin-right: auto;
+}
+.ae-month-days {
+  row-gap: 2px;
+  margin-top: 8px;
+}
+.ae-month-days > span {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 24px;
+  text-align: center;
+}
+.app-editor .ae-calendar .ae-month-days button {
+  min-height: 32px;
+  padding: 5px 0 8px;
+}
+.ae-month-days b {
+  font-weight: 500;
+}
+.ae-month-days button i {
+  bottom: 3px;
+}
+.ae-month small {
+  font-size: 12px;
+  justify-content: center;
+  min-height: 22px;
+  margin: 7px 0 9px;
+}
+.ae-month form {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+  gap: 8px;
   justify-content: space-between;
-  min-height: 36px;
+}
+.ae-month form label {
+  min-width: 0;
+  margin: 0;
+  max-width: 100px;
+  color: var(--muted);
+}
+.ae-month form input {
+  width: 130px;
+  min-width: 120px;
+  font-size: 13px;
+  padding: 5px 7px;
+  flex: 1;
+}
+.ae-month form input::-webkit-calendar-picker-indicator {
+  display: none;
+}
+.app-editor .ae-calendar .ae-month form button {
+  padding: 6px 10px;
+  color: var(--green);
+  background: var(--tint);
+}
+
+/* Shared reading and editing geometry: only the active item expands. */
+.ae-sheet {
+  min-width: 0;
+  margin-top: 20px;
+}
+.ae-heading {
   position: sticky;
   top: 0;
   z-index: 1;
-  padding-block: 8px;
-  margin-block: -8px;
-  background: var(--surface);
-  box-shadow: 0 -12px 0 var(--surface);
+  min-height: 44px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: var(--paper);
+  padding-block: 6px;
+  margin-bottom: 7px;
 }
-.app-editor .ae-heading h2 {
+.ae-heading h2 {
+  font-size: 18px;
+  line-height: 1.55;
+  letter-spacing: -0.01em;
   flex: 1 1 135px;
-  line-height: 1.65;
 }
-.app-editor .ae-heading .count {
+.ae-heading h2 > span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+  margin-left: 10px;
   white-space: nowrap;
-  margin-left: 8px;
+  letter-spacing: 0;
 }
-.app-editor .ae-controls {
-  justify-content: flex-end;
+.ae-controls,
+.ae-add {
+  flex-wrap: wrap;
+  gap: 10px;
   min-width: 0;
 }
-.app-editor .ae-controls button {
+.ae-controls {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+.ae-controls button,
+.ae-sheet [data-request-permission] {
   font-size: 13px;
+  padding: 5px 13px;
+  min-height: 31px;
   max-width: 100%;
-  padding: 7px 14px;
 }
-.app-editor button.ae-danger {
-  color: var(--danger);
-}
-.app-editor .ae-controls button.link {
+.ae-controls button.link {
   padding-inline: 6px;
-}
-.app-editor [data-request-permission] {
-  font-size: 13px;
-  margin-inline-start: 12px;
-}
-.app-editor .ae-local,
-.app-editor .ae-progress {
-  font-size: 12px;
-  line-height: 1.6;
-  margin-top: 9px;
   color: var(--muted);
 }
-.app-editor .ae-progress,
-.app-editor .ae-local[role='alert'] {
+.ae-sheet [data-request-permission] {
+  margin-left: 12px;
+}
+.ae-sheet :is(.ae-local, .ae-progress, .ae-conflict, [data-app-notice]) {
+  margin: 4px 0 14px;
+}
+.ae-sheet .ae-local,
+.ae-sheet .ae-progress {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.ae-sheet .ae-local[role='alert'],
+.ae-sheet .ae-progress {
   color: var(--amber);
 }
-.app-editor .ae-conflict[role='alert'] {
+.ae-sheet .ae-conflict[role='alert'],
+.ae-sheet aside {
   color: var(--amber);
   background: var(--warning);
-  padding: 14px 16px;
+  padding: 12px 15px;
+  border-radius: 8px;
 }
-.app-editor .ae-conflict p {
+.ae-sheet .ae-conflict p {
   margin-top: 6px;
 }
-.app-editor .ae-conflict button {
+.ae-conflict details {
+  margin-top: 8px;
+}
+.ae-sheet .ae-conflict button {
   font-size: 13px;
   margin-top: 12px;
 }
-.app-editor .ae-empty {
-  min-height: 220px;
-  padding: 32px 12px;
+.ae-empty {
   display: flex;
+  gap: 9px;
+  align-items: center;
   flex-direction: column;
   justify-content: center;
-  align-items: center;
-  text-align: center;
-  border-top: 1px solid var(--line);
-  margin-top: 15px;
+  min-height: clamp(165px, 31vh, 340px);
   color: var(--muted);
+  text-align: center;
 }
-.app-editor .ae-empty svg {
-  margin-bottom: 14px;
-  color: var(--green);
-}
-.app-editor .ae-empty b {
+.ae-empty b {
   color: var(--ink);
-  font-size: 16px;
+  font-weight: 500;
+  font-size: 15px;
 }
-.app-editor .ae-reading {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 14px;
-  padding: 20px 0 6px;
-  border-top: 1px solid var(--line);
-  margin-top: 16px;
-  color: var(--ink);
-  user-select: text;
+.ae-empty > svg {
+  color: var(--muted);
+  opacity: 0.65;
+  margin-bottom: 3px;
 }
-.app-editor .ae-reading h3 {
-  margin: 0;
-  font-size: 16px;
-  line-height: 1.7;
-  font-weight: 600;
-  white-space: pre-wrap;
-}
-.app-editor .ae-reading p {
-  margin: 6px 0 0;
-  line-height: 1.85;
-  white-space: pre-wrap;
-  font-size: 14px;
-}
-.app-editor .ae-number {
-  display: inline-grid;
-  place-items: center;
+.app-editor .ae-empty button.ae-new {
+  margin-left: 0;
   color: var(--green);
   background: var(--tint);
-  border-radius: 7px;
-  font-size: 12px;
-  line-height: 1.5;
-  font-weight: 600;
-  padding: 5px 7px;
-  font-variant-numeric: tabular-nums;
+  padding: 7px 13px;
 }
-.app-editor .ae-draft {
+.app-editor .ae-empty button.ae-new:enabled:hover {
+  background: var(--selected);
+  color: var(--green);
+}
+.ae-draft {
   padding: 0;
+  margin: 0;
   border: 0;
   min-width: 0;
+}
+.app-editor .ae-reading,
+.app-editor .ae-draft article {
+  display: grid;
+  grid-template-columns: 23px minmax(0, 1fr) auto;
+  align-items: start;
+  min-width: 0;
+  column-gap: 13px;
+  padding: 10px 11px;
+  margin: 0 -11px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--ink);
+  user-select: text;
+  position: relative;
+}
+.ae-number,
+.ae-leading {
+  min-height: 28px;
+  display: grid;
+  place-content: center;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  position: relative;
+}
+.ae-number {
+  opacity: 0.8;
+}
+.ae-text {
+  font-size: 16px;
+  line-height: 1.75;
+  color: var(--ink);
+  min-width: 0;
+}
+.ae-text:empty::after {
+  content: '空白条目';
+  font-size: 14px;
+  color: var(--muted);
+}
+.ae-text > :is(p, h3) {
+  font: inherit;
   margin: 0;
+  color: inherit;
+  white-space: pre-wrap;
 }
-.app-editor .ae-row-tools .ae-number {
-  margin-right: auto;
+.ae-text > h3 {
+  font-weight: 600;
 }
-.app-editor .ae-row-tools button {
-  font-weight: 500;
-  padding-inline: 4px;
+.ae-text > :is(p, h3, .app-markdown) + :is(p, h3, .app-markdown) {
+  margin-top: 5px;
+}
+.ae-summary small,
+.ae-field small span {
+  color: var(--danger);
+}
+.ae-reading[data-editable],
+.ae-draft:enabled article:not([data-editing]) {
+  cursor: text;
+}
+.ae-reading[data-editable]:is(:hover, :focus-within),
+.ae-draft:enabled article:not([data-editing]):is(:hover, :focus-within) {
+  background: var(--rail);
+}
+.ae-reading:not(:hover, :focus-within) .ae-edit-row,
+.ae-draft article:not(:hover, :focus-within, [data-editing]) .ae-row-tools {
+  opacity: 0;
+}
+.ae-row-tools {
+  gap: 2px;
+  user-select: none;
+}
+.app-editor .ae-row-tools button,
+.app-editor button.ae-edit-row {
+  padding: 4px 6px;
+  min-height: 27px;
+  min-width: 27px;
+}
+.app-editor .ae-row-tools button:enabled:hover,
+.app-editor button.ae-edit-row:enabled:hover {
+  background: var(--paper);
+}
+.app-editor .ae-draft article[data-editing] {
+  padding-block: 12px;
+  background: var(--rail);
+  margin-block: 4px;
+}
+.ae-draft [data-drop='above'] {
+  box-shadow: 0 -2px var(--green);
+}
+.ae-draft [data-drop='below'] {
+  box-shadow: 0 2px var(--green);
+}
+.ae-grip {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  opacity: 0;
+  cursor: grab;
+  user-select: none;
+}
+.ae-grip:active {
+  cursor: grabbing;
+}
+.ae-draft article:hover .ae-leading:has(.ae-grip) .ae-number {
+  opacity: 0;
+}
+.ae-draft article:hover .ae-grip {
+  opacity: 1;
+}
+.ae-inputs {
+  display: grid;
+  gap: 11px;
+  min-width: 0;
 }
 .app-editor .ae-field label {
-  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 1.55;
+  margin: 0;
+  color: var(--muted);
 }
-.app-editor .ae-field label > span:first-child {
-  display: inline-block;
-  max-width: 100%;
+.ae-field label > span {
+  display: block;
+  margin-bottom: 5px;
 }
-.app-editor .ae-field input,
-.app-editor .ae-field textarea {
-  font-size: 14px;
-  line-height: 1.6;
+.app-editor .ae-field :is(input, textarea) {
+  color: var(--ink);
+  font-size: 15px;
   font-weight: 400;
-  margin-top: 5px;
-  padding: 8px 11px;
+  line-height: 1.65;
+  padding: 7px 10px;
+  border-radius: 7px;
   resize: vertical;
 }
 .app-editor .ae-field textarea {
-  min-height: 100px;
+  field-sizing: content;
+  min-height: 85px;
+  max-height: clamp(140px, 38vh, 400px);
+}
+.app-editor .ae-field:only-child :is(input, textarea) {
+  font-size: 16px;
+  min-height: 41px;
 }
 .app-editor .ae-field small {
-  text-align: right;
-  margin: 3px 0 0;
-  font-variant-numeric: tabular-nums;
+  font-size: 12px;
   font-weight: 400;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  margin: 4px 0 0;
 }
-.app-editor .ae-field:has(.ae-preview) small {
+.ae-field:has(.ae-preview) small {
   padding-left: 90px;
   min-height: 20px;
 }
-.app-editor .ae-field small span {
-  color: var(--danger);
+.ae-preview {
+  margin-top: -21px;
 }
-.app-editor .ae-preview {
-  margin-top: -22px;
-}
-.app-editor .ae-preview summary {
-  width: max-content;
+.ae-preview summary {
+  width: fit-content;
   line-height: 1.65;
-  margin-top: 5px;
 }
-.app-editor .ae-preview .app-markdown {
-  padding: 12px 15px;
-  margin-top: 10px;
+.ae-preview .app-markdown {
+  margin-top: 8px;
   background: var(--paper);
-  border-radius: 8px;
+  padding: 10px 14px;
+  border-radius: 7px;
 }
-.app-editor .ae-add {
-  margin-top: 16px;
-  padding: 12px 0 0;
-  border-top: 1px solid var(--line);
+.ae-add {
+  margin-top: 9px;
+  padding-left: 29px;
+  min-height: 32px;
 }
-.app-editor .ae-add .quiet {
-  font-size: 13px;
+.app-editor button.ae-new {
+  gap: 8px;
+  font-size: 14px;
+  margin-left: -7px;
+  padding: 6px 9px;
+  color: var(--muted);
 }
-.app-editor .ae-confirm {
-  padding: 22px 24px;
+.app-editor button.ae-new:enabled:hover {
+  background: var(--tint);
+  color: var(--green);
+}
+.ae-add small {
+  margin-top: 0;
+}
+.ae-add .ae-shortcut {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.ae-confirm {
+  margin: auto;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);
+  border-radius: 13px;
+  width: min(410px, 85vw);
+  padding: 23px;
   box-shadow: 0 14px 48px #092d2326;
-  border-radius: 15px;
-  width: min(420px, 85vw);
 }
-.app-editor .ae-confirm::backdrop {
+.ae-confirm::backdrop {
   background: #081f1c66;
 }
-.app-editor .ae-confirm p {
+.ae-confirm p {
   margin: 9px 0 20px;
 }
-@container (max-width:650px) {
-  .app-editor .ae-calendar,
-  .app-editor .ae-sheet {
-    padding: 14px;
-  }
-  .app-editor .ae-toolbar {
-    gap: 10px;
-  }
-  .app-editor .ae-week {
+@container (max-width:600px) {
+  .ae-week {
     gap: 3px;
-    margin-top: 10px;
+    margin-top: 14px;
+    padding-bottom: 15px;
   }
-  .app-editor .ae-week button.quiet {
+  .app-editor .ae-calendar .ae-week button {
     gap: 4px;
-    padding-block: 8px 10px;
   }
-  .app-editor .ae-controls {
-    gap: 8px;
+  .ae-heading h2 {
+    font-size: 16px;
   }
-  .app-editor .ae-controls button {
-    padding: 6px 10px;
+  .ae-sheet {
+    margin-top: 14px;
   }
-  .app-editor .ae-reading {
-    gap: 10px;
-  }
-  .app-editor .ae-empty {
-    min-height: 160px;
+  .app-editor .ae-reading,
+  .app-editor .ae-draft article {
+    column-gap: 8px;
+    padding-inline: 6px;
+    margin-inline: -6px;
   }
 }
-@container (max-width:490px) {
-  .app-editor .ae-week button.quiet {
+@container (max-width:480px) {
+  .ae-date-line > span {
+    display: none;
+  }
+  .app-editor .ae-calendar .ae-week button {
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
-  .app-editor .ae-picker input {
-    width: 134px;
+  .ae-draft article .ae-row-tools {
+    justify-self: end;
+    grid-column: 2/-1;
+    grid-row: 1;
   }
-  .app-editor button.ae-refresh {
-    margin-left: 0;
+  .ae-draft .ae-inputs,
+  .ae-draft .ae-summary {
+    grid-column: 2/-1;
+    grid-row: 2;
+  }
+  .ae-add .ae-shortcut {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ae-edit-row,
+  .ae-row-tools,
+  .ae-number,
+  .ae-grip {
+    transition: opacity 0.12s ease;
   }
 }

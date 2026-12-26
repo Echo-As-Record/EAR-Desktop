@@ -23,7 +23,16 @@ async function login(page: Page) {
   await page.getByLabel('密码').fill('synthetic-only')
   await page.getByLabel('记住登录').check()
   await page.getByRole('button', { name: '登录', exact: true }).click()
-  await expect(page.getByText(/已记住登录/)).toBeVisible()
+  await checkRemembered(page)
+}
+
+async function checkRemembered(page: Page, expected?: string) {
+  const menu = page.getByRole('dialog', { name: '当前账号' })
+  await page.getByRole('button', { name: '账号菜单' }).click()
+  await expect(menu.getByText('已记住登录', { exact: true })).toBeVisible()
+  if (expected) await expect(menu.getByText(expected, { exact: true })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(menu).toBeHidden()
 }
 
 test('更换服务必须先核验并确认，已登录不能直接更换，重启仅恢复原目标', async () => {
@@ -41,7 +50,7 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
     await page.getByRole('button', { name: '确认切换' }).click()
     await expect(page.getByText('服务器已切换，请登录。')).toBeVisible()
     await login(page)
-    await expect(page.getByText('用途未核实', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: '账号菜单' })).toContainText('用途未核实')
     expect(await page.evaluate(() => window.ear.transfers())).toMatchObject({
       ok: true,
       value: { cleanupAllowed: false },
@@ -63,8 +72,7 @@ test('更换服务必须先核验并确认，已登录不能直接更换，重�
     )
   })
   await launch('online', async (page) => {
-    await expect(page.getByText(/已记住登录/)).toBeVisible()
-    await expect(page.getByText(alt, { exact: true })).toBeVisible()
+    await checkRemembered(page, alt)
     await expect(page.getByRole('button', { name: '添加应用' })).toBeVisible()
   })
   await launch('revoked', async (page) => {
@@ -91,7 +99,7 @@ test('自定义目标只提供 dev0-1：重启复核后保留基础资料能力�
   })
   await launch('legacy-alt', async (page) => {
     const button = (name: string) => page.getByRole('button', { name, exact: true })
-    await expect(page.getByText(/已记住登录/)).toBeVisible()
+    await checkRemembered(page)
     await expect(button('添加应用')).toHaveCount(0)
     await expect(page.getByText('我的应用', { exact: true })).toHaveCount(0)
     await button('导入 M4A').click()
@@ -120,7 +128,7 @@ test('服务维护锁定资料，重启后不能借离线解锁；显式在线�
   })
   await launch('maintenance', async (page) => {
     await page.getByRole('button', { name: '重新验证已保存的登录' }).click()
-    await expect(page.getByText(/已记住登录/)).toBeVisible()
+    await checkRemembered(page)
     await expect(page.getByRole('button', { name: '账号资料' })).toBeVisible()
   })
 })
@@ -134,8 +142,8 @@ test('离线仅开放已有会话的本地副本；确认本地退出后不再�
     await expect(page.getByRole('status')).toHaveText('已保存到本地')
   })
   await launch('offline', async (page) => {
-    await expect(page.getByText('离线', { exact: true })).toBeVisible()
-    await expect(page.getByText('ear-synthetic.m4a')).toBeVisible()
+    await expect(page.getByRole('button', { name: '账号菜单' })).toContainText('离线')
+    await expect(page.getByRole('article')).toContainText('ear-synthetic.m4a')
     await expect(page.getByRole('button', { name: '上传', exact: true })).toBeDisabled()
     await page.getByRole('button', { name: '设置', exact: true }).click()
     const panel = page.getByRole('dialog')
@@ -145,6 +153,7 @@ test('离线仅开放已有会话的本地副本；确认本地退出后不再�
     await panel.getByRole('button', { name: '接收方' }).click()
     await expect(panel.getByLabel('麦克风自动上传')).not.toBeChecked()
     await panel.getByRole('button', { name: '关闭设置' }).click()
+    await page.getByRole('button', { name: '账号菜单' }).click()
     await page.getByRole('button', { name: '退出登录' }).click()
     await page.getByRole('button', { name: '仅退出本机' }).click()
     await expect(page.getByLabel('用户名')).toBeVisible()
